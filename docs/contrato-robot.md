@@ -7,13 +7,13 @@ Versión 1. Lo implementan dos sesiones en paralelo: «Datos y API» (el servido
 | Término | Qué es | Valores |
 |---|---|---|
 | Empresa | Empresa de SAP | `SGX` (esquema `SEGUREX`), `SDC` (esquema `HBT_SDERIVADOS`) |
-| Conjunto | Grupo de datos con su propia base MySQL | `MAESTROS` (`maestros_sap`), `CARTERA` (`cartera_sap`), `VENTAS` (`ventas_sap`), `PEDIDOS` (también en `ventas_sap`, §11), `PRODUCCION` (también en `ventas_sap`, solo `SGX`, §12) |
-| Parte | Tabla lógica dentro de un conjunto (§5, §6, §10, §11 y §12) | `clientes`, `proveedores`, `direcciones`, `contactos`, `articulos`, `grupos_articulos`, `marcas`, `precios`, `vendedores`, `grupos_clientes`, `condiciones_pago`, `municipios`, `cartera`, `ventas`, `pedidos`, `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico` |
+| Conjunto | Grupo de datos con su propia base MySQL | `MAESTROS` (`maestros_sap`), `CARTERA` (`cartera_sap`), `VENTAS` (`ventas_sap`), `PEDIDOS` (también en `ventas_sap`, §11), `PRODUCCION` (también en `ventas_sap`, solo `SGX`, §12), `CUENTAS_POR_PAGAR` (también en `cartera_sap`, §14) |
+| Parte | Tabla lógica dentro de un conjunto (§5, §6, §10, §11, §12 y §14) | `clientes`, `proveedores`, `direcciones`, `contactos`, `articulos`, `grupos_articulos`, `marcas`, `precios`, `vendedores`, `grupos_clientes`, `condiciones_pago`, `municipios`, `cartera`, `ventas`, `pedidos`, `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico`, `cuentas_por_pagar`, `saldos_favor` |
 | Corrida | Un envío completo del robot: iniciar, lotes y cerrar (§4) | Tipo `completa`, `solicitud`, `historico` (solo `VENTAS`, §10.4) o `complemento` (solo `VENTAS`, §10.5) |
 | Lote | Hasta 1.000 filas de una sola parte | Numerados desde 1 en cada corrida |
 | Solicitud | Pedido de actualización de una app o del panel (§7) | Estados en §7.2 |
 | Versión | El commit que corre el servidor, al que el robot se actualiza (§13.1, `POST /api/robot/v1/version`) | 40 caracteres hexadecimales en minúscula, o `null` |
-| Totales | Filas, sumas exactas y nulos de MySQL por grupo, para comparar con SAP (§13.2, `POST /api/robot/v1/totales`) | Solo `MAESTROS`, `CARTERA` y `VENTAS` |
+| Totales | Filas, sumas exactas y nulos de MySQL por grupo, para comparar con SAP (§13.2, `POST /api/robot/v1/totales`) | Solo `MAESTROS`, `CARTERA`, `VENTAS` y `CUENTAS_POR_PAGAR` |
 | Comparación | Lo que el robot informa al comparar sus totales de SAP con los de MySQL; se guarda y nunca se aplica (§13.3, `POST /api/robot/v1/comparaciones`) | `cuadra` `true` o `false`, con sus `diferencias` |
 
 Solo existen los conjuntos y partes de esta tabla. Las tablas que van solo a la carpeta (plan §5) **nunca** se envían: la API responde 422 a cualquier conjunto o parte desconocidos.
@@ -237,6 +237,7 @@ Tipos: `slp_code`, `total_plazos`, `no_plazo` y `dias`, enteros; las `fecha_*`, 
 | `VENTAS` | `null` | `ventas` |
 | `PEDIDOS` | `null` | `pedidos` |
 | `PRODUCCION` | `null` | `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico` |
+| `CUENTAS_POR_PAGAR` | `null` | `cuentas_por_pagar`, `saldos_favor` |
 | `MAESTROS` | `null` | Todas, cada una en su modo de §5.1 |
 | `MAESTROS` | `clientes` | `clientes`, `direcciones`, `contactos` |
 | `MAESTROS` | `proveedores` | `proveedores`, `direcciones`, `contactos` |
@@ -315,6 +316,8 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 | Robot | `BASES_SAP_API_URL` | Base de la app, p. ej. `https://<subdominio>` |
 | Robot | `BASES_SAP_ROBOT_KEY_ID`, `BASES_SAP_ROBOT_SECRET` | Su llave |
 | Robot | `BASES_SAP_CSV_DIR` | Carpeta de CSV, fuera del repo |
+| Robot | `HANA_<EMP>_CUENTAS_CXP` | Cuentas de proveedores de CUENTAS_POR_PAGAR, separadas por comas (§14.1). Opcional: sin ella, las de §14.1 |
+| Robot | `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` | `TransId` que CUENTAS_POR_PAGAR no trae, separados por comas (§14.1). Opcional: sin ella, los de §14.1 |
 
 ## 10. VENTAS
 
@@ -671,7 +674,7 @@ Solo lee. Cuerpo:
 {"conjunto": "VENTAS", "empresa": "SGX", "desde": "2025-01-01", "hasta": "2026-11-26"}
 ```
 
-- `conjunto`: `MAESTROS`, `CARTERA` o `VENTAS`. `PEDIDOS`, `PRODUCCION` o cualquier otro, 422 (por ahora no tienen totales).
+- `conjunto`: `MAESTROS`, `CARTERA`, `VENTAS` o `CUENTAS_POR_PAGAR` (sus grupos, en §14.5). `PEDIDOS`, `PRODUCCION` o cualquier otro, 422 (por ahora no tienen totales).
 - `empresa`: `SGX` o `SDC`.
 - `desde` y `hasta`: fechas `AAAA-MM-DD`, cada una opcional, **solo en `VENTAS`**. Filtran `fecha_contabilizacion`, las dos incluidas. `null` es lo mismo que no enviarla.
 
@@ -712,7 +715,7 @@ En `MAESTROS`: un grupo por parte (§5), todas y en el orden de §1, también la
 - 422 (`{"message": "La consulta no cumple el contrato.", "errors": {...}}`, como en §4.2):
   - `conjunto` que falta, desconocido o sin totales (`PEDIDOS`, `PRODUCCION`);
   - `empresa` que falta o desconocida;
-  - `desde` o `hasta` en `MAESTROS` o `CARTERA`;
+  - `desde` o `hasta` en `MAESTROS`, `CARTERA` o `CUENTAS_POR_PAGAR`;
   - `desde` o `hasta` que no es una fecha `AAAA-MM-DD` real (un número, una hora o `2026-02-30`);
   - `desde` posterior a `hasta` (el error va en `hasta`).
 
@@ -759,3 +762,65 @@ Respuesta 201: `{"id": 17}`.
 - una diferencia que no es un objeto o trae otra llave (`diferencias.N`); una llave que falta (`sap` y `mysql` deben venir aunque sean `null`), que no es texto, vacía en `clave` o `campo`, o más larga de lo permitido (`diferencias.N.clave`…).
 
 Con un 422 no se guarda nada.
+
+## 14. CUENTAS_POR_PAGAR
+
+Aprobado por el usuario el 2026-11-30 («si y verificalo contra sap»).
+
+Lo que se debe a los proveedores de cada empresa, para reemplazar a CxPWeb-ETL (plan §2). Es una foto de los saldos abiertos en el momento de la extracción, como CARTERA (§6) del lado de los proveedores. Se guarda en `cartera_sap` (conexión `cartera`, sin base nueva ni variables de servidor nuevas). Cada parte tiene su tabla y su vista `v_<parte>`, con `empresa`, sus columnas y `sincronizado_en`. Primera app que la lee: cuentas por pagar (hoy CxPWeb, que sigue con su robot hasta mudarse).
+
+### 14.1 Filtro de SAP
+
+Origen: `etl/queries/cxp.sql` de CxPWeb, copiada con dos cambios: las cuentas y los asientos excluidos salen de la configuración de cada empresa, y se agrega `trans_id` al final. Una línea del diario (`JDT1`, unida a `OCRD`) entra si cumple todo:
+
+- `OCRD."CardType" = 'S'` y `CardCode` empieza por `PN` o `PI`.
+- `JDT1."Account"` está en las cuentas de proveedores de la empresa. Por defecto:
+  - `SGX`: `22050505` (proveedores nacionales) y `22100505` (proveedores del exterior);
+  - `SDC`: `22050550` (proveedor nacional) y `22100505` (proveedor extranjero).
+
+  Se cambian con `HANA_<EMP>_CUENTAS_CXP` (§9). Las demás cuentas 22 (recibo de materiales sin factura) no entran.
+- `cuentas_por_pagar`: saldo abierto **negativo**, `(BalDueDeb - BalDueCred) < 0` (lo que se debe). `saldos_favor`: saldo **positivo**, `> 0` (anticipos, pagos y notas crédito sin cruzar).
+- `JDT1."TransId"` no está entre los asientos excluidos de la empresa. Por defecto `SGX` excluye `143851` (decisión de tesorería: un asiento de PN900689026 en `22100505`) y `SDC` ninguno. Se cambian con `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` (§9).
+
+Prohibido unir `OCRB` o traer cuentas bancarias, `IBAN`, `DflAccount`, `TrsfrAcct` o `TrsfrRef`.
+
+### 14.2 Columnas
+
+Las dos partes tienen las mismas columnas, con los nombres de `etl/esquema.py` de CxPWeb para que su app lea de aquí sin traducir. En este orden; obligatorias en **negrita**:
+
+**`codigo_sn`**, `nombre_sn`, `nit`, `grupo`, `municipio`, **`cuenta`**, `tipo_doc`, `documento`, `documento_base`, `referencia_1`, `no_referencia`, `comprador`, `total_plazos`, **`no_plazo`**, `condicion_pago`, **`fecha_contabilizacion`**, `fecha_vencimiento`, `fecha_documento`, `dias`, `limite_credito`, `importe_original`, `saldo_vencido`, `valor_abonado`, `sin_vencer`, `valor_cheques`, `d_0_30`, `d_31_60`, `d_61_90`, `d_91_120`, `d_121_150`, `d_151_180`, `d_mas_180`, **`saldo`**, `rango`, **`por_pagar`**, `documento_original`, **`trans_id`**.
+
+Tipos: `total_plazos`, `no_plazo`, `dias` y `trans_id`, enteros; las `fecha_*`, fechas; `limite_credito` a `d_mas_180`, `saldo` y `por_pagar`, montos; lo demás, texto.
+
+- **Signo.** Como en SAP: en `cuentas_por_pagar`, `saldo` y las edades `d_*` son **negativos** y `por_pagar` es el mismo saldo en positivo, lo que muestra la app. En `saldos_favor` es al revés: `saldo` positivo y `por_pagar` negativo.
+- `no_plazo` es `JDT1.Line_ID` y `trans_id` es `JDT1.TransId`. `dias` = `DAYS_BETWEEN(fecha_vencimiento, CURRENT_DATE)`: positivo si ya venció. Las edades y `rango` salen de `dias` como en `cxp.sql`: `sin_vencer` si es negativo, `d_0_30` de 0 a 30 (incluidos) y así hasta `d_mas_180`.
+- **Llave.** `trans_id` + `no_plazo`, única por empresa y parte. No puede repetirse en la corrida (§4.2).
+
+### 14.3 Corridas y cierre
+
+- Siempre en modo `todo`. `ventana_desde` no aplica: si llega, 422.
+- Al cerrar, en una transacción, la API **reemplaza todas** las filas de esa parte y empresa por las recibidas. Lo que se pagó o se cruzó desaparece con el reemplazo.
+- **`cuentas_por_pagar` nunca vacía.** Un cierre con 0 filas en `cuentas_por_pagar` falla (§4.3) y los datos anteriores se quedan. `saldos_favor` sí puede llegar vacía.
+- **`fecha_corte` y foto diaria**, como CARTERA (§6): `v_cuentas_por_pagar` trae al final `fecha_corte`, la fecha en Bogotá de `extraida_en`; en la corrida `completa` de las 02:00 la API guarda además una foto de `cuentas_por_pagar` con la `fecha_corte` de la corrida (el día anterior), una por empresa y día, que no se borra. `saldos_favor` no tiene foto.
+- **Conteo nocturno.** `conteo_sap.<parte>` es el `COUNT(*)` de la misma consulta, en la misma conexión, justo después de extraer.
+- **Solicitudes (§7.1).** `CUENTAS_POR_PAGAR` | `null` | `cuentas_por_pagar`, `saldos_favor`. Tesorería pide la actualización del mediodía con una solicitud.
+
+### 14.4 Carpeta
+
+`CUENTAS_POR_PAGAR\<empresa>\aaaa-mm-dd_hhmm_<parte>.csv` dentro de `BASES_SAP_CSV_DIR`, uno por parte y corrida. Se borran a los 90 días.
+
+### 14.5 Totales y comparación (§13.2)
+
+En `CUENTAS_POR_PAGAR`, sin `desde` ni `hasta`, un grupo por parte y cuenta, de menor a mayor: `clave` = `cxp-<cuenta>` o `sf-<cuenta>` (p. ej. `cxp-22050505`). `filas` son las filas de la empresa; `sumas.saldo`, la suma de `saldo` con 2 decimales; `nulos.fecha_vencimiento`, las filas con esa columna en `null`. Una cuenta sin filas no sale.
+
+```json
+{"conjunto": "CUENTAS_POR_PAGAR", "empresa": "SDC", "grupos": [{"clave": "cxp-22050550", "filas": 210, "sumas": {"saldo": "-123456789.01"}, "nulos": {"fecha_vencimiento": 0}}]}
+```
+
+El robot compara con la regla de §13.2 en `--comparar --conjunto CUENTAS_POR_PAGAR` y después de cada corrida `completa` bien cerrada, como los demás conjuntos.
+
+### 14.6 Validación con SAP (antes de dar el conjunto por bueno)
+
+- **`--comparar`** debe cuadrar en las dos empresas: prueba que lo que hay en MySQL es lo que trae la consulta de SAP.
+- **`SGX` contra CxPWeb.** Misma consulta y mismo SAP: a la misma hora, filas y `por_pagar` por cuenta deben ser iguales.
+- **`SDC` contra el informe de SAP.** Nunca pasó por CxPWeb: el usuario saca «Antigüedad de saldos de proveedores» a la hora de una corrida y se comparan, por cuenta, el total por pagar y los proveedores con saldo. Las diferencias se explican antes de darlo por bueno (prefijos distintos de `PN` y `PI`, asientos manuales, otras cuentas 22).
