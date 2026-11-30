@@ -19,7 +19,8 @@
 #     spaces; no key repeats. Any bad line: exit 65 with .env untouched, and the message names
 #     the line number and the key, never the value.
 #   - Each key's line is replaced, or appended when missing; every other byte of .env stays.
-#     A value is quoted with double quotes only when it has a space.
+#     A value is quoted with double quotes only when it has a space. A line that already holds
+#     the value stays byte for byte, also as `KEY=value # note` (unquoted, whitespace, then #).
 #   - Writes are atomic: a temp file next to .env (umask 077) with the mode of .env, then mv.
 #   - Before changing anything, the current .env is saved to storage/app/deploy/env.previous
 #     (mode 600). A DEPLOY_MODE=revert deploy restores it.
@@ -37,6 +38,9 @@ VALUE_PATTERN='^[A-Za-z0-9_.,:/@+ -]*$'
 PLAIN_PATTERN='^[A-Za-z0-9_.,:/@+-]*$'
 # A .env assignment: optional `export`, the name, `=` and the spaces around it, then the value.
 ASSIGNMENT_PATTERN='^([[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.]*)[[:space:]]*=[[:space:]]*)(.*)$'
+# A trailing comment after an unquoted value: whitespace, then #.
+COMMENT_PATTERN='[[:space:]]#'
+
 declare -A ALLOWED=()
 declare -a KEYS=()
 declare -A VALUE=()
@@ -146,9 +150,16 @@ render_value() { # <value>
 }
 
 # Whether the text after `KEY=` already holds <value>, so the line can stay byte for byte.
+# An unquoted value followed by whitespace and `#` is a value with a comment: dotenv reads only
+# the part before the whitespace. A quoted value must match whole.
 same_value() { # <current text> <value>
-    local current="$1" value="$2"
+    local current="$1" value="$2" bare
     [ "$current" = "$(render_value "$value")" ] && return 0
+    if [[ $current != [\"\']* && $current =~ $COMMENT_PATTERN && $value =~ $PLAIN_PATTERN ]]; then
+        bare="${current%%[[:space:]]#*}"
+        bare="${bare%"${bare##*[![:space:]]}"}"
+        [ "$bare" = "$value" ] && return 0
+    fi
     [[ $value =~ $VALUE_PATTERN ]] || return 1
     [ "$current" = "\"$value\"" ] || [ "$current" = "'$value'" ]
 }

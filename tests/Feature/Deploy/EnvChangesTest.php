@@ -231,6 +231,36 @@ describe('aplicar-env.sh', function () {
             ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBeNull();
     });
 
+    it('treats an unquoted value followed by a comment as unchanged', function () {
+        // dotenv reads an unquoted value up to the whitespace before #.
+        $dotenv = "APP_NAME=Demo # set by hand\nLOG_LEVEL=warning\t# tab before\nAPP_TIMEZONE=UTC   #no space after\n";
+        envPut($this->fx, '.env', $dotenv);
+        envPut($this->fx, 'deploy/env-cambios', "APP_NAME=Demo\nLOG_LEVEL=warning\nAPP_TIMEZONE=UTC\n");
+
+        $process = envRun($this->fx, ['deploy/aplicar-env.sh']);
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getOutput())->toBe("APP_NAME: igual\nLOG_LEVEL: igual\nAPP_TIMEZONE: igual\n")
+            ->and(envGet($this->fx, '.env'))->toBe($dotenv)
+            ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBeNull();
+    });
+
+    it('still rewrites a commented line whose value differs, or that is not a plain value with a comment', function (string $line) {
+        envPut($this->fx, '.env', "{$line}\n");
+        envPut($this->fx, 'deploy/env-cambios', "APP_NAME=Demo\n");
+
+        $process = envRun($this->fx, ['deploy/aplicar-env.sh']);
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getOutput())->toBe("APP_NAME: cambia\n")
+            ->and(envGet($this->fx, '.env'))->toBe("APP_NAME=Demo\n")
+            ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBe("{$line}\n");
+    })->with([
+        'other value' => ['APP_NAME=Other # note'],
+        'hash with no space before it' => ['APP_NAME=Demo#note'],
+        'quoted value with a comment' => ['APP_NAME="Demo" # note'],
+    ]);
+
     it('keeps every other line byte for byte', function () {
         // CRLF endings, a comment with trailing spaces, blank lines, `export`, spaces around
         // the equals sign and no newline at the end of the file.
