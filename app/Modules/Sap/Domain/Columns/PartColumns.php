@@ -6,7 +6,7 @@ use App\Modules\Sap\Contracts\Enums\Part;
 
 /**
  * The columns of each part, exactly as docs/contrato-robot.md lists them
- * (sections 5.2, 6, 10 and 11.2), with the SAP source in the comments. Changing this
+ * (sections 5.2, 6, 10, 11.2, 12.2 and 14.2), with the SAP source in the comments. Changing this
  * list changes the contract: the user approves it first.
  */
 final class PartColumns
@@ -137,6 +137,7 @@ final class PartColumns
             Part::Receivables => self::receivables(),
             Part::Sales => self::sales(),
             Part::Orders => self::orders(),
+            Part::AccountsPayable, Part::SupplierCredits => self::payables(),
             Part::ProductionFinished => [
                 Column::integer('doc_entry', required: true),          // OIGN.DocEntry
                 Column::integer('numero_documento', required: true),   // OIGN.DocNum
@@ -378,6 +379,50 @@ final class PartColumns
             // Code of the shipping address (OINV/ORIN.ShipToCode); in SDC, the
             // distribution centre. Omittable until the robot sends it (section 4.2).
             Column::text('codigo_envio', 50, omittable: true),
+        ];
+    }
+
+    /**
+     * One journal line of a supplier account (contract section 14.2), with
+     * the names of etl/esquema.py of CxPWeb plus trans_id, so its app reads
+     * from here unchanged. Both parts share them; amounts keep the SAP sign
+     * (negative saldo and ages in cuentas_por_pagar, por_pagar the opposite).
+     *
+     * @return list<Column>
+     */
+    private static function payables(): array
+    {
+        $amounts = [
+            'limite_credito', 'importe_original', 'saldo_vencido', 'valor_abonado', 'sin_vencer', 'valor_cheques',
+            'd_0_30', 'd_31_60', 'd_61_90', 'd_91_120', 'd_121_150', 'd_151_180', 'd_mas_180',
+        ];
+
+        return [
+            Column::text('codigo_sn', 50, required: true),             // OCRD.CardCode, PN or PI
+            Column::text('nombre_sn'),                                 // CardName
+            Column::text('nit', 50),                                   // LicTradNum
+            Column::text('grupo'),
+            Column::text('municipio'),
+            Column::text('cuenta', 50, required: true),                // JDT1.Account
+            Column::text('tipo_doc', 50),
+            Column::text('documento', 50),
+            Column::text('documento_base', 50),
+            Column::text('referencia_1'),
+            Column::text('no_referencia'),
+            Column::text('comprador'),
+            Column::integer('total_plazos'),
+            Column::integer('no_plazo', required: true),               // JDT1.Line_ID
+            Column::text('condicion_pago'),
+            Column::date('fecha_contabilizacion', required: true),
+            Column::date('fecha_vencimiento'),
+            Column::date('fecha_documento'),
+            Column::integer('dias'),                                   // DAYS_BETWEEN(fecha_vencimiento, CURRENT_DATE)
+            ...array_map(fn (string $name): Column => Column::decimal($name), $amounts),
+            Column::decimal('saldo', required: true),
+            Column::text('rango', 50),
+            Column::decimal('por_pagar', required: true),
+            Column::text('documento_original'),
+            Column::integer('trans_id', required: true),               // JDT1.TransId
         ];
     }
 

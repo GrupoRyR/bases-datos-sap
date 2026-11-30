@@ -7,9 +7,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /*
-| The tables and v_* views of MAESTROS (maestros_sap), CARTERA (cartera_sap),
-| VENTAS, PEDIDOS and PRODUCCION (all in ventas_sap): docs/plan-bases-sap.md, section 4,
-| docs/arquitectura.md, section 4, and docs/contrato-robot.md, sections 11 and 12.
+| The tables and v_* views of MAESTROS (maestros_sap), CARTERA and
+| CUENTAS_POR_PAGAR (cartera_sap), VENTAS, PEDIDOS and PRODUCCION (all in
+| ventas_sap): docs/plan-bases-sap.md, section 4, docs/arquitectura.md,
+| section 4, and docs/contrato-robot.md, sections 11, 12 and 14.
 */
 
 /** @return list<string> */
@@ -35,8 +36,8 @@ function expectedViewColumns(Part $part): array
         $columns = [...$columns, 'activo', 'actualizado_en_sap'];
     }
 
-    if ($part === Part::Receivables) {
-        // The day the overdue days are counted to (contract section 6).
+    if (in_array($part, [Part::Receivables, Part::AccountsPayable], true)) {
+        // The day the overdue days are counted to (contract sections 6 and 14.3).
         $columns[] = 'fecha_corte';
     }
 
@@ -384,4 +385,86 @@ it('rolls kilos back, leaving ventas and v_ventas as they were', function () {
     DB::usingConnection('ventas', fn () => $later->up());
 
     expect($listing('v_ventas'))->toBe($full);
+});
+
+it('keeps one row per company, part, entry and line in CUENTAS_POR_PAGAR', function (Part $part) {
+    $table = DB::connection('cartera')->table($part->table());
+    $row = fn (string $company, int $line): array => [
+        ...inventedRow($part, $company), 'trans_id' => 501, 'no_plazo' => $line,
+        ...($part === Part::AccountsPayable ? ['fecha_corte' => '2026-11-30'] : []),
+    ];
+
+    // Another line of the entry and the same key in the other company are other rows.
+    $table->insert([$row('SGX', 0), $row('SGX', 1), $row('SDC', 0)]);
+
+    expect($table->count())->toBe(3)
+        ->and(fn () => $table->insert($row('SGX', 1)))->toThrow(QueryException::class);
+})->with([Part::AccountsPayable, Part::SupplierCredits]);
+
+it('stores signed CUENTAS_POR_PAGAR amounts and reads them through the views without internal columns', function () {
+    DB::connection('cartera')->table('cuentas_por_pagar')->insert([
+        ...inventedRow(Part::AccountsPayable, 'SGX'),
+        'saldo' => '-1234567.89', 'por_pagar' => '1234567.89', 'd_mas_180' => '-0.01', 'dias' => -3,
+        'fecha_corte' => '2026-11-30', 'corrida_id' => 42,
+    ]);
+    DB::connection('cartera')->table('saldos_favor')->insert([
+        ...inventedRow(Part::SupplierCredits, 'SDC'),
+        'saldo' => '500.00', 'por_pagar' => '-500.00', 'corrida_id' => 42,
+    ]);
+
+    $owed = (array) DB::connection('cartera')->table('v_cuentas_por_pagar')->sole();
+    $credit = (array) DB::connection('cartera')->table('v_saldos_favor')->sole();
+
+    expect((float) $owed['saldo'])->toBe(-1234567.89)
+        ->and((float) $owed['por_pagar'])->toBe(1234567.89)
+        ->and((float) $owed['d_mas_180'])->toBe(-0.01)
+        ->and((int) $owed['dias'])->toBe(-3)
+        ->and((float) $credit['por_pagar'])->toBe(-500.0)
+        ->and($credit['empresa'])->toBe('SDC')
+        ->and($owed)->not->toHaveKeys(['id', 'corrida_id'])
+        ->and($credit)->not->toHaveKeys(['id', 'corrida_id', 'fecha_corte']);
+});
+
+it('lists the columns of v_cuentas_por_pagar and v_saldos_favor in contract order, fecha_corte last', function () {
+    $columns = ['empresa', ...array_keys(Part::AccountsPayable->columns()), 'sincronizado_en'];
+
+    expect(Schema::connection('cartera')->getColumnListing('v_cuentas_por_pagar'))->toBe([...$columns, 'fecha_corte'])
+        ->and(Schema::connection('cartera')->getColumnListing('v_saldos_favor'))->toBe($columns);
+});
+
+it('stores the daily photo of cuentas_por_pagar by cut-off date, once per company, day and key', function () {
+    $photos = DB::connection('cartera')->table('cuentas_por_pagar_fotos');
+    $photo = fn (string $company, string $day): array => [
+        ...inventedRow(Part::AccountsPayable, $company), 'trans_id' => 501, 'no_plazo' => 0, 'fecha_corte' => $day,
+    ];
+
+    $photos->insert([$photo('SGX', '2026-11-28'), $photo('SGX', '2026-11-29'), $photo('SDC', '2026-11-29')]);
+
+    $row = (array) DB::connection('cartera')->table('v_cuentas_por_pagar_fotos')->where('empresa', 'SDC')->sole();
+
+    expect(Schema::connection('cartera')->getColumnListing('v_cuentas_por_pagar_fotos'))
+        ->toBe(['empresa', 'fecha_corte', ...array_keys(Part::AccountsPayable->columns()), 'sincronizado_en'])
+        ->and($row['fecha_corte'])->toStartWith('2026-11-29')
+        ->and($row)->not->toHaveKeys(['id', 'corrida_id'])
+        ->and(fn () => $photos->insert($photo('SGX', '2026-11-29')))->toThrow(QueryException::class);
+});
+
+it('rolls the CUENTAS_POR_PAGAR tables and views back and brings them up again', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000020_create_cuentas_por_pagar_tables.php');
+    $schema = Schema::connection('cartera');
+    $names = ['cuentas_por_pagar', 'saldos_favor', 'cuentas_por_pagar_fotos', 'v_cuentas_por_pagar', 'v_saldos_favor', 'v_cuentas_por_pagar_fotos'];
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $before = array_map(fn (string $name): array => $schema->getColumnListing($name), $names);
+
+    DB::usingConnection('cartera', fn () => $migration->down());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->each->toBe([])
+        ->and($schema->getColumnListing('cartera'))->not->toBe([]);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('cartera', fn () => $migration->up());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->toBe($before);
 });

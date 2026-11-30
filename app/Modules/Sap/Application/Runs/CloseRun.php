@@ -4,12 +4,14 @@ namespace App\Modules\Sap\Application\Runs;
 
 use App\Modules\Sap\Application\Apply\ApplyCartera;
 use App\Modules\Sap\Application\Apply\ApplyComplemento;
+use App\Modules\Sap\Application\Apply\ApplyCuentasPorPagar;
 use App\Modules\Sap\Application\Apply\ApplyMaestros;
 use App\Modules\Sap\Application\Apply\ApplyPedidos;
 use App\Modules\Sap\Application\Apply\ApplyProduccion;
 use App\Modules\Sap\Application\Apply\ApplyVentas;
 use App\Modules\Sap\Application\Apply\CountRun;
 use App\Modules\Sap\Contracts\Enums\Dataset;
+use App\Modules\Sap\Contracts\Enums\Part;
 use App\Modules\Sap\Domain\Runs\PartMode;
 use App\Modules\Sap\Domain\Runs\RunState;
 use App\Modules\Sap\Domain\Runs\RunType;
@@ -35,6 +37,7 @@ final class CloseRun
         private readonly ApplyPedidos $pedidos,
         private readonly ApplyProduccion $produccion,
         private readonly ApplyComplemento $complemento,
+        private readonly ApplyCuentasPorPagar $payables,
         private readonly CountRun $counts,
     ) {}
 
@@ -61,7 +64,8 @@ final class CloseRun
             }
 
             $rows = $this->checkReceived($run, $batches, $declared);
-            $empty = array_keys(array_filter($rows, fn (int $count, string $part): bool => $count === 0 && $run->partes[$part] === PartMode::Full->value, ARRAY_FILTER_USE_BOTH));
+            $empty = array_keys(array_filter($rows, fn (int $count, string $part): bool => $count === 0
+                && $run->partes[$part] === PartMode::Full->value && ! Part::from($part)->mayArriveEmpty(), ARRAY_FILTER_USE_BOTH));
 
             if ($empty !== []) {
                 return [$empty, [], null];
@@ -91,6 +95,7 @@ final class CloseRun
                 Dataset::Ventas => $run->tipo === RunType::Complement ? $this->complemento->apply($run) : $this->ventas->apply($run, $appliedAt),
                 Dataset::Pedidos => $this->pedidos->apply($run, $appliedAt),
                 Dataset::Produccion => $this->produccion->apply($run, $appliedAt),
+                Dataset::CuentasPorPagar => $this->payables->apply($run, $appliedAt),
             });
 
             $run->finish(RunState::Closed, null, [
@@ -256,7 +261,9 @@ final class CloseRun
 
     /**
      * An empty read of SAP never empties a table: a part in "todo" with no
-     * rows fails the run (422) and the previous data stays.
+     * rows fails the run (422) and the previous data stays. Only a part that
+     * may legitimately be empty (Part::mayArriveEmpty(), saldos_favor) is
+     * applied with no rows.
      *
      * @param  list<string>  $empty
      */

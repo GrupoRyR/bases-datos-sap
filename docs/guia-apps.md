@@ -108,6 +108,9 @@ Nunca escribas en estas bases: el usuario es de solo lectura y los datos los pon
 | | `v_vendedores`, `v_grupos_clientes`, `v_condiciones_pago`, `v_municipios` | `codigo` |
 | `cartera_sap` | `v_cartera` (la actual) | — |
 | | `v_cartera_fotos` (una por empresa y `fecha_corte`) | — |
+| | `v_cuentas_por_pagar` (lo que se debe a proveedores) | `trans_id`, `no_plazo` |
+| | `v_cuentas_por_pagar_fotos` (una por empresa y `fecha_corte`) | `trans_id`, `no_plazo` |
+| | `v_saldos_favor` (saldos a favor de la empresa) | `trans_id`, `no_plazo` |
 | `ventas_sap` | `v_ventas` (una fila por línea de factura o nota crédito) | `tipo_objeto`, `doc_entry`, `linea` |
 | | `v_pedidos` (una fila por línea abierta de pedido de clientes) | `doc_entry`, `linea` |
 | | `v_produccion_terminado` (solo SGX) | `doc_entry`, `linea` |
@@ -115,7 +118,7 @@ Nunca escribas en estas bases: el usuario es de solo lectura y los datos los pon
 | | `v_produccion_despiece`, `v_produccion_rutas` (solo SGX) | sin llave |
 | | `v_produccion_costeo_teorico` (solo SGX) | `codigo_articulo` |
 
-Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11 y §12), con estas reglas:
+Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11, §12 y §14), con estas reglas:
 
 - **`empresa`** es `SGX` o `SDC`. Filtra siempre por empresa: un mismo código puede existir en las dos.
 - **`activo`** (maestros): nunca se borran filas. Lo que se inactiva en SAP, o deja de llegar en la corrida completa, queda con `activo = 0`. Muestra solo los activos salvo que la pantalla necesite el histórico (por ejemplo, el cliente de una factura vieja).
@@ -166,6 +169,19 @@ Los datos del tablero «Producción mes a mes»: órdenes de producción de BEAS
 - `v_produccion_terminado` trae una fila por línea de la entrada a bodega, sin agrupar: suma `cantidad` y `valor` por día y artículo.
 - En `v_produccion_rutas`, el tiempo unitario de una operación es `tiempo / cantidad_base`. En `v_produccion_carga_planta`, `horas` ya viene en horas y `estado_ot` es `J` o `N`.
 - `v_produccion_despiece` y `v_produccion_rutas` no tienen llave: agrupa o suma, no supongas una fila por par.
+
+#### `v_cuentas_por_pagar` (`cartera_sap`)
+
+Lo que cada empresa debe a sus proveedores: una fila por línea del diario de las cuentas de proveedores con saldo abierto negativo. Es una **foto de los saldos abiertos** en el momento de la extracción: cada cierre bueno reemplaza todas las filas de la empresa, así que lo que se pagó o se cruzó desaparece. Llave: `empresa`, `trans_id` y `no_plazo`. Además de `empresa` y `sincronizado_en`, trae estas columnas de `contrato-robot.md` §14.2, en este orden: `codigo_sn`, `nombre_sn`, `nit`, `grupo`, `municipio`, `cuenta`, `tipo_doc`, `documento`, `documento_base`, `referencia_1`, `no_referencia`, `comprador`, `total_plazos`, `no_plazo`, `condicion_pago`, `fecha_contabilizacion`, `fecha_vencimiento`, `fecha_documento`, `dias`, `limite_credito`, `importe_original`, `saldo_vencido`, `valor_abonado`, `sin_vencer`, `valor_cheques`, `d_0_30`, `d_31_60`, `d_61_90`, `d_91_120`, `d_121_150`, `d_151_180`, `d_mas_180`, `saldo`, `rango`, `por_pagar`, `documento_original`, `trans_id`. Al final, después de `sincronizado_en`, trae `fecha_corte`.
+
+- **Signo.** Como en SAP: `saldo` y las edades `d_*` son negativos; `por_pagar` es el mismo saldo en positivo, lo que muestra la app. **Total por pagar** = `SUM(por_pagar)`.
+- **`fecha_corte`** es, como en `v_cartera`, el día contra el que se cuentan sus `dias`: la fecha de extracción de la última corrida, hoy después de la nocturna. `dias` es positivo si la línea ya venció; `sin_vencer`, las edades y `rango` salen de él. `fecha_vencimiento` y `dias` pueden venir `null`.
+- **`v_cuentas_por_pagar_fotos`** guarda la foto de cada día (una por empresa y `fecha_corte`, el día anterior a la nocturna), con `fecha_corte` justo después de `empresa` y `dias` contados a esa fecha, como `v_cartera_fotos`. Úsala para el histórico.
+- `cuenta` es la cuenta de proveedores: `22050505` y `22100505` en `SGX`, `22050550` y `22100505` en `SDC` (contrato §14.1). Filtra siempre por empresa.
+
+#### `v_saldos_favor` (`cartera_sap`)
+
+Los saldos a favor de la empresa con sus proveedores (anticipos, pagos y notas crédito sin cruzar): las mismas columnas, el mismo orden y la misma llave que `v_cuentas_por_pagar`, sin `fecha_corte` ni foto. Aquí el signo va al revés: `saldo` positivo y `por_pagar` negativo. Cada cierre bueno la reemplaza completa y puede quedar vacía si ningún proveedor tiene saldo a favor.
 
 #### Nombres que cambian entre vistas
 

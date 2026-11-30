@@ -10,8 +10,9 @@ use Tests\TestCase;
 /*
 | POST /api/robot/v1/totales (docs/contrato-robot.md, section 13.2): the
 | totals the robot compares with SAP. Read only: rows, exact sums and null
-| counts per month in VENTAS, the current receivables in CARTERA and the
-| active rows per part in MAESTROS.
+| counts per month in VENTAS, the current receivables in CARTERA, the
+| active rows per part in MAESTROS and, in CUENTAS_POR_PAGAR, rows, balance
+| and null due dates per part and account (section 14.5).
 */
 
 const TOTALS_PATH = '/api/robot/v1/totales';
@@ -49,6 +50,20 @@ function totalsReceivable(string $balance, string $company = 'SGX'): void
     DB::connection('cartera')->table('cartera')->insert([
         'empresa' => $company, 'codigo_sn' => 'C1', 'documento' => 'F1', 'fecha_vencimiento' => '2026-10-01',
         'dias' => 10, 'saldo' => $balance, 'sincronizado_en' => now(),
+    ]);
+}
+
+/** A CUENTAS_POR_PAGAR row of a part, with invented required columns. */
+function totalsPayable(string $table, string $account, string $balance, ?string $dueDate = '2026-11-15', string $company = 'SGX'): void
+{
+    static $entry = 0;
+    $entry++;
+
+    DB::connection('cartera')->table($table)->insert([
+        'empresa' => $company, 'codigo_sn' => 'PN1', 'cuenta' => $account, 'no_plazo' => 0, 'trans_id' => $entry,
+        'fecha_contabilizacion' => '2026-11-01', 'fecha_vencimiento' => $dueDate, 'saldo' => $balance,
+        'por_pagar' => str_starts_with($balance, '-') ? substr($balance, 1) : "-{$balance}", 'sincronizado_en' => now(),
+        ...($table === 'cuentas_por_pagar' ? ['fecha_corte' => '2026-11-30'] : []),
     ]);
 }
 
@@ -162,6 +177,48 @@ it('counts the active MAESTROS rows of the company per part, every part in order
         ->and($response->getContent())->toContain('{"clave":"proveedores","filas":0,"sumas":{},"nulos":{}}');
 });
 
+it('groups CUENTAS_POR_PAGAR by part and account, cxp before sf, accounts ascending', function () {
+    totalsPayable('cuentas_por_pagar', '22100505', '-500.25');
+    totalsPayable('cuentas_por_pagar', '22050505', '-1000.10', null);
+    totalsPayable('cuentas_por_pagar', '22050505', '-0.20');
+    totalsPayable('cuentas_por_pagar', '22050505', '-9.99', company: 'SDC');
+    totalsPayable('saldos_favor', '22100505', '30.00');
+    totalsPayable('saldos_favor', '22050505', '15.50', null);
+    totalsPayable('saldos_favor', '22050505', '-0.50');
+
+    totals($this, ['conjunto' => 'CUENTAS_POR_PAGAR', 'empresa' => 'SGX'])->assertOk()->assertExactJson([
+        'conjunto' => 'CUENTAS_POR_PAGAR',
+        'empresa' => 'SGX',
+        'grupos' => [
+            ['clave' => 'cxp-22050505', 'filas' => 2, 'sumas' => ['saldo' => '-1000.30'], 'nulos' => ['fecha_vencimiento' => 1]],
+            ['clave' => 'cxp-22100505', 'filas' => 1, 'sumas' => ['saldo' => '-500.25'], 'nulos' => ['fecha_vencimiento' => 0]],
+            ['clave' => 'sf-22050505', 'filas' => 2, 'sumas' => ['saldo' => '15.00'], 'nulos' => ['fecha_vencimiento' => 1]],
+            ['clave' => 'sf-22100505', 'filas' => 1, 'sumas' => ['saldo' => '30.00'], 'nulos' => ['fecha_vencimiento' => 0]],
+        ],
+    ]);
+});
+
+it('adds CUENTAS_POR_PAGAR balances exactly and leaves out accounts and parts without rows', function () {
+    // -0.10 - 0.20 drifts as a float; a thousand of them reach -150.00 only if exact.
+    foreach (range(1, 500) as $i) {
+        totalsPayable('cuentas_por_pagar', '22050550', '-0.10', company: 'SDC');
+        totalsPayable('cuentas_por_pagar', '22050550', '-0.20', company: 'SDC');
+    }
+    totalsPayable('cuentas_por_pagar', '22050550', '-12345678901.23', company: 'SDC');
+    totalsPayable('saldos_favor', '22100505', '1.00');
+
+    $groups = totals($this, ['conjunto' => 'CUENTAS_POR_PAGAR', 'empresa' => 'SDC'])->assertOk()->json('grupos');
+
+    expect($groups)->toBe([
+        ['clave' => 'cxp-22050550', 'filas' => 1001, 'sumas' => ['saldo' => '-12345679051.23'], 'nulos' => ['fecha_vencimiento' => 0]],
+    ]);
+});
+
+it('answers no groups for a company without CUENTAS_POR_PAGAR rows', function () {
+    totals($this, ['conjunto' => 'CUENTAS_POR_PAGAR', 'empresa' => 'SGX'])->assertOk()
+        ->assertExactJson(['conjunto' => 'CUENTAS_POR_PAGAR', 'empresa' => 'SGX', 'grupos' => []]);
+});
+
 it('changes nothing', function () {
     totalsSale('2026-10-05', '1.00');
     $before = DB::connection('ventas')->table('ventas')->get()->toArray();
@@ -181,6 +238,8 @@ it('refuses what the contract does not allow with 422', function (array $body, s
     'no dataset' => [['empresa' => 'SGX'], 'conjunto'],
     'PEDIDOS' => [['conjunto' => 'PEDIDOS', 'empresa' => 'SGX'], 'conjunto'],
     'PRODUCCION' => [['conjunto' => 'PRODUCCION', 'empresa' => 'SGX'], 'conjunto'],
+    'from on CUENTAS_POR_PAGAR' => [['conjunto' => 'CUENTAS_POR_PAGAR', 'empresa' => 'SGX', 'desde' => '2026-10-01'], 'desde'],
+    'until on CUENTAS_POR_PAGAR' => [['conjunto' => 'CUENTAS_POR_PAGAR', 'empresa' => 'SDC', 'hasta' => '2026-10-01'], 'hasta'],
     'lowercase dataset' => [['conjunto' => 'ventas', 'empresa' => 'SGX'], 'conjunto'],
     'unknown company' => [['conjunto' => 'VENTAS', 'empresa' => 'XYZ'], 'empresa'],
     'no company' => [['conjunto' => 'VENTAS'], 'empresa'],

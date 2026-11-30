@@ -36,6 +36,7 @@ final class ComputeTotals
             'grupos' => match ($scope->dataset) {
                 Dataset::Ventas => $this->sales($scope),
                 Dataset::Cartera => $this->receivables($scope->company),
+                Dataset::CuentasPorPagar => $this->payables($scope->company),
                 default => $this->masters($scope->company),
             },
         ];
@@ -108,6 +109,45 @@ final class ComputeTotals
             'sumas' => (object) ['saldo' => $this->exact($db, $row->suma_saldo, self::AMOUNT)],
             'nulos' => (object) [],
         ]];
+    }
+
+    /**
+     * One group per part and account with rows (contract section 14.5):
+     * cuentas_por_pagar first (cxp-<cuenta>), then saldos_favor
+     * (sf-<cuenta>), each by account ascending, so the keys come in
+     * ascending order. An account without rows does not appear.
+     *
+     * @return list<array{clave: string, filas: int, sumas: object, nulos: object}>
+     */
+    private function payables(Company $company): array
+    {
+        $db = DB::connection(Dataset::CuentasPorPagar->connection());
+        $groups = [];
+
+        foreach (Part::forDataset(Dataset::CuentasPorPagar) as $part) {
+            $prefix = $part === Part::AccountsPayable ? 'cxp' : 'sf';
+
+            $rows = $db->table($part->table())
+                ->where('empresa', $company->value)
+                ->select('cuenta')
+                ->selectRaw('COUNT(*) AS filas')
+                ->selectRaw($this->sumOf($db, 'saldo', self::AMOUNT).' AS suma_saldo')
+                ->selectRaw('SUM(CASE WHEN fecha_vencimiento IS NULL THEN 1 ELSE 0 END) AS nulos_fecha_vencimiento')
+                ->groupBy('cuenta')
+                ->orderBy('cuenta')
+                ->get();
+
+            foreach ($rows as $row) {
+                $groups[] = [
+                    'clave' => "{$prefix}-{$row->cuenta}",
+                    'filas' => (int) $row->filas,
+                    'sumas' => (object) ['saldo' => $this->exact($db, $row->suma_saldo, self::AMOUNT)],
+                    'nulos' => (object) ['fecha_vencimiento' => (int) $row->nulos_fecha_vencimiento],
+                ];
+            }
+        }
+
+        return $groups;
     }
 
     /**

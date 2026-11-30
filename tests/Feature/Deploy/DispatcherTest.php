@@ -264,6 +264,22 @@ function dispatcherRelease(array $fx, array $files): array
     return [$previous, $release];
 }
 
+/**
+ * Copies the real deploy/deploy.sh and the applier it runs into the app, untracked, the way
+ * they sit on the server; composer and artisan stay stubbed.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ * @param  list<string>  $scripts
+ */
+function dispatcherDeployScripts(array $fx, array $scripts = ['deploy.sh', 'aplicar-env.sh']): void
+{
+    @mkdir("{$fx['app']}/deploy", 0777, true);
+
+    foreach ($scripts as $script) {
+        copy(base_path("deploy/{$script}"), "{$fx['app']}/deploy/{$script}");
+    }
+}
+
 /** Git marks its objects read-only, which blocks unlink() on Windows. */
 function dispatcherRemove(string $path): void
 {
@@ -336,6 +352,10 @@ it('refuses anything outside the closed list without running it', function (stri
     'newline' => ["ping\nid"],
     'tab' => ["ping\tnow"],
     'double space' => ['desplegar  '.str_repeat('a', 40)],
+    // Secrets are set only by the user, in their own shell (deploy/set-secret.sh).
+    'set-secret' => ['set-secret'],
+    'set-secret with a key' => ['set-secret app-key'],
+    'set-secret uppercase key' => ['set-secret APP_KEY'],
 ]);
 
 it('refuses a malformed sha', function (string $order) {
@@ -398,8 +418,54 @@ it('counts the migrations a commit would add without migrating', function () {
         ->and($process->getOutput())->toContain("migrations: 2\n")
         ->and($process->getOutput())->toContain('create_items_table.php')
         ->and($process->getOutput())->not->toContain('create_users_table.php')
+        // The release before this feature has no applier: the env check is skipped, not failed.
+        ->and($process->getErrorOutput())->toContain('env-cambios: no deploy/aplicar-env.sh on HEAD, not checked')
         ->and(dispatcherHead($this->fx))->toBe($before)
         ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('previews which allowed keys the env-cambios of a commit would change, by name only', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx);
+    $dotenv = "APP_NAME=Demo\nLOG_LEVEL=debug\nFAKE_SECRET=not-a-secret\n";
+    file_put_contents("{$this->fx['app']}/.env", $dotenv);
+    $sha = dispatcherPush($this->fx['root'], [
+        'deploy/env-permitidas' => "APP_NAME\nLOG_LEVEL\n",
+        'deploy/env-cambios' => "# wanted\nLOG_LEVEL=warning\nAPP_NAME=Demo\n",
+    ]);
+    $before = dispatcherHead($this->fx);
+
+    $process = dispatcherRun($this->fx, "previsualizar {$sha}");
+    $output = $process->getOutput().$process->getErrorOutput();
+
+    // On stderr, so the workflow's migration summary (stdout) stays as it is.
+    expect($process->getExitCode())->toBe(0, $output)
+        ->and($process->getOutput())->toBe("migrations: 0\n")
+        ->and($process->getErrorOutput())->toContain("LOG_LEVEL: cambia\nAPP_NAME: igual\n")
+        ->and($output)->not->toContain('warning')
+        ->and($output)->not->toContain('Demo')
+        ->and($output)->not->toContain('not-a-secret')
+        ->and(file_get_contents("{$this->fx['app']}/.env"))->toBe($dotenv)
+        ->and(dispatcherMarker($this->fx, 'env.previous'))->toBeNull()
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('refuses to preview a commit whose env-cambios is invalid', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx);
+    file_put_contents("{$this->fx['app']}/.env", "APP_NAME=Demo\n");
+    $sha = dispatcherPush($this->fx['root'], [
+        'deploy/env-permitidas' => "APP_NAME\n",
+        'deploy/env-cambios' => "APP_DEBUG=true\n",
+    ]);
+
+    $process = dispatcherRun($this->fx, "previsualizar {$sha}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('env-cambios line 1 (APP_DEBUG): not in deploy/env-permitidas')
+        ->and($process->getErrorOutput())->toContain("deploy/env-cambios of {$sha} refused")
+        ->and(file_get_contents("{$this->fx['app']}/.env"))->toBe("APP_NAME=Demo\n");
 });
 
 it('deploys a fast-forward commit from origin/main', function () {
@@ -785,8 +851,7 @@ it('records the previous release in deploy.sh, confirms it apart and reverts to 
     // The real deploy/deploy.sh, with composer and artisan stubbed.
     dispatcherRepos($this->fx);
     $app = $this->fx['app'];
-    mkdir("{$app}/deploy");
-    copy(base_path('deploy/deploy.sh'), "{$app}/deploy/deploy.sh");
+    dispatcherDeployScripts($this->fx);
     $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
 
     $previous = dispatcherHead($this->fx);
@@ -835,8 +900,7 @@ it('writes both release files on a manual deploy.sh run', function () {
     // `cd ~/bases-sap && bash deploy/deploy.sh`, by hand: the robot follows it right away.
     dispatcherRepos($this->fx);
     $app = $this->fx['app'];
-    mkdir("{$app}/deploy");
-    copy(base_path('deploy/deploy.sh'), "{$app}/deploy/deploy.sh");
+    dispatcherDeployScripts($this->fx);
     $previous = dispatcherHead($this->fx);
     $sha = dispatcherPush($this->fx['root'], ['README.md' => "manual\n"]);
 
@@ -859,8 +923,7 @@ it('writes both release files on a manual deploy.sh run', function () {
 it('refuses an unknown DEPLOY_CONFIRM in deploy.sh before touching anything', function () {
     dispatcherRepos($this->fx);
     $app = $this->fx['app'];
-    mkdir("{$app}/deploy");
-    copy(base_path('deploy/deploy.sh'), "{$app}/deploy/deploy.sh");
+    dispatcherDeployScripts($this->fx);
     $before = dispatcherHead($this->fx);
     dispatcherPush($this->fx['root'], ['README.md' => "manual\n"]);
 
@@ -878,4 +941,147 @@ it('refuses an unknown DEPLOY_CONFIRM in deploy.sh before touching anything', fu
         ->and($process->getErrorOutput())->toContain('DEPLOY_CONFIRM')
         ->and(dispatcherHead($this->fx))->toBe($before)
         ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('applies env-cambios in deploy.sh before migrate, and a revert restores the previous .env', function () {
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    // Only deploy.sh sits here: the applier arrives with the release, like on the server.
+    dispatcherDeployScripts($this->fx, ['deploy.sh']);
+    $tmp = "{$this->fx['root']}/tmp";
+    mkdir($tmp);
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php'], 'TMPDIR' => $tmp];
+    $dotenv = "APP_NAME=Demo\nLOG_LEVEL=debug\nFAKE_SECRET=not-a-secret\n";
+    file_put_contents("{$app}/.env", $dotenv);
+
+    $previous = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], [
+        'deploy/aplicar-env.sh' => (string) file_get_contents(base_path('deploy/aplicar-env.sh')),
+        'deploy/env-permitidas' => "APP_NAME\nLOG_LEVEL\n",
+        'deploy/env-cambios' => "LOG_LEVEL=warning\n",
+    ]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    $output = $deploy->getOutput();
+
+    expect($deploy->getExitCode())->toBe(0, $output.$deploy->getErrorOutput())
+        ->and(file_get_contents("{$app}/.env"))->toBe("APP_NAME=Demo\nLOG_LEVEL=warning\nFAKE_SECRET=not-a-secret\n")
+        ->and(file_get_contents("{$app}/storage/app/deploy/env.previous"))->toBe($dotenv)
+        ->and($output)->toContain('LOG_LEVEL: cambia')
+        ->and($output.$deploy->getErrorOutput())->not->toContain('warning')
+        ->and($output.$deploy->getErrorOutput())->not->toContain('not-a-secret')
+        // After composer install, before migrate and optimize.
+        ->and(strpos($output, 'Installing PHP dependencies'))->toBeLessThan(strpos($output, 'LOG_LEVEL: cambia'))
+        ->and(strpos($output, 'LOG_LEVEL: cambia'))->toBeLessThan(strpos($output, 'Running database migrations'))
+        // The check before HEAD moved ran the release's applier from a temp file, now gone.
+        ->and($output)->toContain('Checking deploy/env-cambios')
+        ->and(strpos($output, 'Checking deploy/env-cambios'))->toBeLessThan(strpos($output, 'Fast-forwarding'))
+        ->and(array_values(array_diff(scandir($tmp) ?: [], ['.', '..'])))->toBe([]);
+
+    $revert = dispatcherRun($this->fx, "revertir {$previous}", $env);
+
+    expect($revert->getExitCode())->toBe(0, $revert->getOutput().$revert->getErrorOutput())
+        ->and(dispatcherHead($this->fx))->toBe($previous)
+        ->and(file_get_contents("{$app}/.env"))->toBe($dotenv)
+        ->and(is_file("{$app}/storage/app/deploy/env.previous"))->toBeFalse();
+});
+
+it('drops a stale env.previous when a new release changes nothing in .env', function () {
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    dispatcherDeployScripts($this->fx);
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
+    file_put_contents("{$app}/.env", "APP_NAME=Demo\n");
+    @mkdir("{$app}/storage/app/deploy", 0777, true);
+    file_put_contents("{$app}/storage/app/deploy/env.previous", "APP_NAME=Older\n");
+    $previous = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "no env change\n"]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+
+    expect($deploy->getExitCode())->toBe(0, $deploy->getOutput().$deploy->getErrorOutput())
+        ->and(is_file("{$app}/storage/app/deploy/env.previous"))->toBeFalse();
+
+    // So reverting this release leaves .env alone instead of bringing back an older one.
+    $revert = dispatcherRun($this->fx, "revertir {$previous}", $env);
+
+    expect($revert->getExitCode())->toBe(0, $revert->getOutput().$revert->getErrorOutput())
+        ->and(file_get_contents("{$app}/.env"))->toBe("APP_NAME=Demo\n");
+});
+
+it('refuses an invalid env-cambios in deploy.sh before HEAD moves', function (string $applier) {
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    $tmp = "{$this->fx['root']}/tmp";
+    mkdir($tmp);
+    $dotenv = "APP_NAME=Demo\nLOG_LEVEL=debug\n";
+    file_put_contents("{$app}/.env", $dotenv);
+    $files = [
+        'deploy/env-permitidas' => "APP_NAME\nLOG_LEVEL\n",
+        'deploy/env-cambios' => "LOG_LEVEL=warning\nAPP_DEBUG=true\n",
+    ];
+
+    if ($applier === 'target') {
+        // HEAD's applier lets anything through: the target's own applier must decide.
+        dispatcherDeployScripts($this->fx, ['deploy.sh']);
+        dispatcherPush($this->fx['root'], ['deploy/aplicar-env.sh' => "exit 0\n"]);
+        dispatcherGit($this->fx['root'], $app, 'pull', '--quiet', '--ff-only');
+        $files['deploy/aplicar-env.sh'] = (string) file_get_contents(base_path('deploy/aplicar-env.sh'));
+    } else {
+        // The target ships no applier: the one on the server checks it.
+        dispatcherDeployScripts($this->fx);
+    }
+
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], $files);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", [
+        'DEPLOY_SCRIPT' => 'deploy/deploy.sh',
+        'COMPOSER_BIN' => $this->fx['php'],
+        'TMPDIR' => $tmp,
+    ]);
+    $output = $process->getOutput().$process->getErrorOutput();
+
+    expect($process->getExitCode())->toBe(65, $output)
+        ->and($process->getErrorOutput())->toContain('env-cambios line 2 (APP_DEBUG): not in deploy/env-permitidas')
+        ->and($process->getErrorOutput())->toContain("deploy/env-cambios of {$sha} refused")
+        ->and($output)->not->toContain('Fast-forwarding')
+        ->and($output)->not->toContain('warning')
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(file_get_contents("{$app}/.env"))->toBe($dotenv)
+        ->and(dispatcherMarker($this->fx, 'previous'))->toBeNull()
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBeNull()
+        ->and(dispatcherMarker($this->fx, 'env.previous'))->toBeNull()
+        ->and(dispatcherLog($this->fx))->not->toContain('install')
+        ->and(dispatcherLog($this->fx))->not->toContain('migrate')
+        // The target's applier runs from a temp file that is removed on exit.
+        ->and(array_values(array_diff(scandir($tmp) ?: [], ['.', '..'])))->toBe([])
+        ->and(is_dir("{$app}/storage/despachar.lock"))->toBeFalse();
+})->with([
+    'with the target\'s own applier' => ['target'],
+    'with the applier on HEAD' => ['head'],
+]);
+
+it('restores the previous .env in a revert before composer install', function () {
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    dispatcherDeployScripts($this->fx);
+    [$previous] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+    $old = "APP_NAME=Demo\nLOG_LEVEL=debug\n";
+    file_put_contents("{$app}/.env", "APP_NAME=Demo\nLOG_LEVEL=warning\n");
+    file_put_contents("{$app}/storage/app/deploy/env.previous", $old);
+
+    // composer install fails halfway through the revert: the old code must keep its old .env.
+    $process = dispatcherRun($this->fx, "revertir {$previous}", [
+        'DEPLOY_SCRIPT' => 'deploy/deploy.sh',
+        'COMPOSER_BIN' => $this->fx['php'],
+        'STUB_PHP_EXIT' => '1',
+    ]);
+
+    expect($process->getExitCode())->not->toBe(0)
+        ->and(dispatcherHead($this->fx))->toBe($previous)
+        ->and(file_get_contents("{$app}/.env"))->toBe($old)
+        ->and(is_file("{$app}/storage/app/deploy/env.previous"))->toBeFalse()
+        ->and(dispatcherLog($this->fx))->toContain('install')
+        ->and(dispatcherLog($this->fx))->not->toContain('migrate');
 });
