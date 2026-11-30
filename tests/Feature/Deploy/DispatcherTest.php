@@ -112,20 +112,25 @@ function dispatcherFixture(string $bash): array
         BASH);
     chmod("{$root}/php-stub", 0755);
 
-    // What deploy/deploy.sh does with DEPLOY_REF, without composer or artisan.
+    // What deploy/deploy.sh does with DEPLOY_REF and DEPLOY_MODE, without composer or artisan.
     file_put_contents("{$root}/deploy-stub", <<<'BASH'
         set -euo pipefail
-        printf 'deploy %s\n' "$DEPLOY_REF" >> "$STUB_LOG"
-        git fetch --quiet origin
-        git merge --quiet --ff-only "$DEPLOY_REF"
+        if [ "${DEPLOY_MODE:-}" = revert ]; then
+            printf 'revert %s\n' "$DEPLOY_REF" >> "$STUB_LOG"
+            git reset --quiet --hard "$DEPLOY_REF"
+        else
+            printf 'deploy %s\n' "$DEPLOY_REF" >> "$STUB_LOG"
+            git fetch --quiet origin
+            git merge --quiet --ff-only "$DEPLOY_REF"
+        fi
         mkdir -p storage/app/deploy
         git rev-parse HEAD > storage/app/deploy/commit
 
         BASH);
 
-    // A deploy that "succeeds" without moving HEAD.
+    // A deploy (or revert) that "succeeds" without moving HEAD.
     file_put_contents("{$root}/noop-deploy-stub", <<<'BASH'
-        printf 'deploy %s\n' "$DEPLOY_REF" >> "$STUB_LOG"
+        printf '%s %s\n' "${DEPLOY_MODE:-deploy}" "$DEPLOY_REF" >> "$STUB_LOG"
 
         BASH);
 
@@ -206,6 +211,41 @@ function dispatcherLog(array $fx): string
     return is_file($fx['log']) ? (string) file_get_contents($fx['log']) : '';
 }
 
+/**
+ * Today in Bogota, computed the way the dispatcher does. Git for Windows ships
+ * no time zone data, so there the same command falls back to UTC.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ */
+function dispatcherToday(array $fx): string
+{
+    $date = new Process([$fx['bash'], '-c', 'TZ=America/Bogota date +%Y-%m-%d']);
+
+    return trim($date->mustRun()->getOutput());
+}
+
+/**
+ * Leaves the app the way a finished deploy does: HEAD on a new commit of
+ * origin/main, storage/app/deploy/commit on it and storage/app/deploy/previous
+ * on the commit before. Returns [previous, release].
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ * @param  array<string, string>  $files
+ * @return array{0: string, 1: string}
+ */
+function dispatcherRelease(array $fx, array $files): array
+{
+    $previous = dispatcherHead($fx);
+    $release = dispatcherPush($fx['root'], $files);
+    dispatcherGit($fx['root'], $fx['app'], 'pull', '--quiet', '--ff-only');
+
+    @mkdir("{$fx['app']}/storage/app/deploy", 0777, true);
+    file_put_contents("{$fx['app']}/storage/app/deploy/previous", "{$previous}\n");
+    file_put_contents("{$fx['app']}/storage/app/deploy/commit", "{$release}\n");
+
+    return [$previous, $release];
+}
+
 /** Git marks its objects read-only, which blocks unlink() on Windows. */
 function dispatcherRemove(string $path): void
 {
@@ -265,7 +305,9 @@ it('refuses anything outside the closed list without running it', function (stri
     'uppercase' => ['PING'],
     'extra argument' => ['ping now'],
     'missing sha' => ['desplegar'],
+    'revertir without sha' => ['revertir'],
     'sha plus extra argument' => ['desplegar '.str_repeat('a', 40).' now'],
+    'estado with two arguments' => ['estado 20261130100000 20261130110000'],
     'semicolon' => ['ping; id'],
     'and list' => ['ping && id'],
     'pipe' => ['estado | cat'],
@@ -289,6 +331,21 @@ it('refuses a malformed sha', function (string $order) {
     'not hex' => ['desplegar '.str_repeat('g', 40)],
     'uppercase hex' => ['desplegar '.str_repeat('A', 40)],
     'previsualizar' => ['previsualizar 123'],
+    'revertir' => ['revertir '.str_repeat('a', 39)],
+]);
+
+it('refuses a malformed start moment for estado', function (string $order) {
+    $process = dispatcherRun($this->fx, $order);
+
+    expect($process->getExitCode())->toBe(64)
+        ->and($process->getOutput())->toBe('')
+        ->and($process->getErrorOutput())->toContain('order not allowed');
+})->with([
+    'too short' => ['estado 2026113010000'],
+    'too long' => ['estado 202611301000000'],
+    'letters' => ['estado 2026113010000a'],
+    'hyphens' => ['estado 2026-11-30-1000'],
+    'word' => ['estado hoy'],
 ]);
 
 it('lists the pending migrations', function () {
@@ -461,10 +518,9 @@ it('fails when HEAD does not land on the commit after the deploy', function () {
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
 });
 
-it('reports HEAD, maintenance mode and today\'s errors without reading .env', function () {
+it('reports HEAD, maintenance mode and today\'s errors without reading .env or printing messages', function () {
     dispatcherRepos($this->fx);
-    $date = new Process([$this->fx['bash'], '-c', 'date +%Y-%m-%d']);
-    $today = trim($date->mustRun()->getOutput());
+    $today = dispatcherToday($this->fx);
     $app = $this->fx['app'];
 
     file_put_contents("{$app}/.env", "APP_KEY=SENTINEL_ENV_VALUE_7f3a\nDB_PASSWORD=SENTINEL_ENV_VALUE_7f3a\n");
@@ -472,14 +528,17 @@ it('reports HEAD, maintenance mode and today\'s errors without reading .env', fu
 
     $errors = [];
     foreach (range(1, 6) as $i) {
-        $errors[] = "[{$today} 10:0{$i}:00] production.ERROR: failure {$i}";
+        $errors[] = "[{$today} 10:0{$i}:00] production.ERROR: secret customer {$i}";
     }
-    $errors[] = "[{$today} 11:00:00] production.ERROR: ".str_repeat('x', 300);
+    // Laravel writes the exception class JSON-escaped in the context.
+    $errors[] = "[{$today} 11:00:00] production.ERROR: secret customer 7 {\"exception\":\"[object] "
+        .'(Illuminate\\\\Database\\\\QueryException(code: 42S02): SQLSTATE secret customer 7 at /home/app/x.php:12)';
 
     file_put_contents("{$app}/storage/logs/laravel.log", implode("\n", [
         '[2000-01-01 10:00:00] production.ERROR: an old failure',
         "[{$today} 09:00:00] production.WARNING: not an error",
         ...$errors,
+        '[stacktrace]',
         '#0 /home/app/vendor/stack/trace.php(12): a stack trace line',
     ])."\n");
 
@@ -487,18 +546,21 @@ it('reports HEAD, maintenance mode and today\'s errors without reading .env', fu
     $output = $process->getOutput();
     $lines = explode("\n", rtrim($output, "\n"));
 
-    expect($process->getExitCode())->toBe(0)
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
         ->and($output)->toContain('head: '.dispatcherHead($this->fx))
         ->and($output)->toContain('maintenance: on')
         ->and($output)->toContain('errors today: 7')
-        ->and($output)->not->toContain('failure 1')
-        ->and($output)->not->toContain('failure 2')
-        ->and($output)->toContain('failure 3')
+        // Only the timestamp, the level and the exception class: messages can carry SAP data.
+        ->and($output)->not->toContain('secret customer')
+        ->and($output)->not->toContain('SQLSTATE')
+        ->and($output)->not->toContain("[{$today} 10:02:00]")
+        ->and($output)->toContain("[{$today} 10:03:00] production.ERROR (sin clase)\n")
+        ->and($output)->toContain("[{$today} 11:00:00] production.ERROR Illuminate\\Database\\QueryException\n")
         ->and($output)->not->toContain('old failure')
         ->and($output)->not->toContain('not an error')
+        ->and($output)->not->toContain('stack trace')
         ->and($output.$process->getErrorOutput())->not->toContain('SENTINEL_ENV_VALUE_7f3a')
-        ->and(count(array_filter($lines, fn (string $line) => str_contains($line, '.ERROR:'))))->toBe(5)
-        ->and(max(array_map('strlen', $lines)))->toBeLessThanOrEqual(200)
+        ->and(count(array_filter($lines, fn (string $line) => str_contains($line, '.ERROR'))))->toBe(5)
         ->and(dispatcherLog($this->fx))->toBe('');
 });
 
@@ -509,4 +571,162 @@ it('reports maintenance off and no errors on a quiet day', function () {
     expect($process->getExitCode())->toBe(0)
         ->and($process->getOutput())->toContain('maintenance: off')
         ->and($process->getOutput())->toContain('errors today: 0');
+});
+
+it('counts only the errors at or after the start moment', function () {
+    dispatcherRepos($this->fx);
+    $today = dispatcherToday($this->fx);
+    $since = str_replace('-', '', $today).'100000';
+    $app = $this->fx['app'];
+
+    // The daily channel's files from the start day on and the single channel's file are read.
+    file_put_contents("{$app}/storage/logs/laravel-{$today}.log", implode("\n", [
+        "[{$today} 09:59:59] production.ERROR: before the deploy",
+        "[{$today} 10:00:00] production.ERROR: at the start",
+    ])."\n");
+    file_put_contents("{$app}/storage/logs/laravel-2000-01-01.log", "[2000-01-01 10:00:00] production.ERROR: old file\n");
+    file_put_contents("{$app}/storage/logs/laravel.log", implode("\n", [
+        "[{$today} 10:30:00] production.ERROR: after the start",
+        "[{$today} 10:31:00] production.WARNING: not an error",
+    ])."\n");
+
+    $process = dispatcherRun($this->fx, "estado {$since}");
+    $output = $process->getOutput();
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($output)->toContain("errors since {$since}: 2\n")
+        ->and($output)->toContain("[{$today} 10:00:00] production.ERROR (sin clase)")
+        ->and($output)->toContain("[{$today} 10:30:00] production.ERROR (sin clase)")
+        ->and($output)->not->toContain('09:59:59')
+        ->and($output)->not->toContain('2000-01-01')
+        ->and($output)->not->toContain('the start');
+});
+
+it('reverts to the previous release when it added no migrations', function () {
+    dispatcherRepos($this->fx);
+    [$previous] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain("reverted: {$previous}\n")
+        ->and(dispatcherHead($this->fx))->toBe($previous)
+        ->and(trim((string) file_get_contents("{$this->fx['app']}/storage/app/deploy/commit")))->toBe($previous)
+        ->and(dispatcherLog($this->fx))->toBe("revert {$previous}\n")
+        ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+});
+
+it('refuses to revert to anything but the recorded previous release', function () {
+    dispatcherRepos($this->fx);
+    $first = dispatcherHead($this->fx);
+    dispatcherRelease($this->fx, ['README.md' => "second\n"]);
+    [, $release] = dispatcherRelease($this->fx, ['README.md' => "third\n"]);
+
+    foreach ([$first, $release, str_repeat('0', 40)] as $sha) {
+        $process = dispatcherRun($this->fx, "revertir {$sha}");
+
+        expect($process->getExitCode())->toBe(65)
+            ->and($process->getErrorOutput())->toContain('not the previous release');
+    }
+
+    expect(dispatcherHead($this->fx))->toBe($release)
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('refuses to revert when there is no recorded previous release', function () {
+    dispatcherRepos($this->fx);
+    $head = dispatcherHead($this->fx);
+
+    $process = dispatcherRun($this->fx, "revertir {$head}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('not the previous release')
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('refuses to revert when the running release never finished its deploy', function () {
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "half\n"]);
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/commit", "{$previous}\n");
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('revert by hand')
+        ->and(dispatcherHead($this->fx))->toBe($release)
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('refuses to revert a release that added migrations', function () {
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, [
+        'app/Modules/Sap/database/migrations/2026_11_02_000009_create_items_table.php' => "<?php\n",
+    ]);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('migrations in the release: revert by hand')
+        ->and(dispatcherHead($this->fx))->toBe($release)
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('refuses to revert while a deploy holds the lock', function () {
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+    mkdir("{$this->fx['app']}/storage/despachar.lock");
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(75)
+        ->and($process->getErrorOutput())->toContain('already running')
+        ->and(dispatcherHead($this->fx))->toBe($release)
+        ->and(dispatcherLog($this->fx))->toBe('')
+        ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
+});
+
+it('fails when HEAD does not land on the commit after the revert', function () {
+    dispatcherRepos($this->fx);
+    [$previous] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}", ['DEPLOY_SCRIPT' => $this->fx['noop']]);
+
+    expect($process->getExitCode())->toBe(70)
+        ->and($process->getOutput())->not->toContain('reverted:')
+        ->and($process->getErrorOutput())->toContain("expected {$previous}")
+        ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+});
+
+it('records the previous release in deploy.sh and reverts to it', function () {
+    // The real deploy/deploy.sh, with composer and artisan stubbed.
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    mkdir("{$app}/deploy");
+    copy(base_path('deploy/deploy.sh'), "{$app}/deploy/deploy.sh");
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
+
+    $previous = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+
+    expect($deploy->getExitCode())->toBe(0, $deploy->getOutput().$deploy->getErrorOutput())
+        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/previous")))->toBe($previous)
+        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/commit")))->toBe($sha);
+
+    // A retry after a deploy that died halfway keeps the real previous release.
+    unlink("{$app}/storage/app/deploy/commit");
+    $retry = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+
+    expect($retry->getExitCode())->toBe(0, $retry->getOutput().$retry->getErrorOutput())
+        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/previous")))->toBe($previous);
+
+    $revert = dispatcherRun($this->fx, "revertir {$previous}", $env);
+
+    expect($revert->getExitCode())->toBe(0, $revert->getOutput().$revert->getErrorOutput())
+        ->and($revert->getOutput())->toContain("reverted: {$previous}")
+        ->and(dispatcherHead($this->fx))->toBe($previous)
+        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/commit")))->toBe($previous)
+        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/previous")))->toBe($sha)
+        ->and(dispatcherLog($this->fx))->toContain('artisan migrate --force');
 });

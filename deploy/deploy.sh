@@ -14,6 +14,14 @@
 #   DEPLOY_REF=<sha>                       Fast-forward to exactly this commit instead of pulling.
 #                                          deploy/despachar.sh sets it after checking that <sha>
 #                                          is on origin/main and a fast-forward of HEAD.
+#   DEPLOY_MODE=revert                     With DEPLOY_REF: `git reset --hard` back to it instead
+#                                          of fetching and fast-forwarding. Only the dispatcher's
+#                                          `revertir` sets it, after checking that DEPLOY_REF is
+#                                          the previous release and the current one added no
+#                                          migrations.
+#
+# Just before HEAD moves, the old HEAD goes to storage/app/deploy/previous (the release that
+# `revertir` may go back to). When it finishes, the new HEAD goes to storage/app/deploy/commit.
 #
 # COMPOSER_BIN is used instead of COMPOSER because Composer reads the COMPOSER variable
 # as the name of the composer.json file.
@@ -30,9 +38,20 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 PHP="${PHP:-php}"
 COMPOSER_BIN="${COMPOSER_BIN:-composer}"
 
+MODE="${DEPLOY_MODE:-}"
+
 log() {
     printf '\n==> %s\n' "$1"
 }
+
+if [ -n "$MODE" ] && [ "$MODE" != revert ]; then
+    printf 'DEPLOY_MODE must be empty or revert, not %s\n' "$MODE" >&2
+    exit 64
+fi
+if [ "$MODE" = revert ] && [ -z "${DEPLOY_REF:-}" ]; then
+    printf 'DEPLOY_MODE=revert needs DEPLOY_REF\n' >&2
+    exit 64
+fi
 
 bring_up() {
     log "Bringing the application back up"
@@ -48,14 +67,32 @@ fi
 # Whatever happens from here on, the site must not stay in maintenance mode.
 trap bring_up EXIT
 
-if [ -n "${DEPLOY_REF:-}" ]; then
-    log "Fast-forwarding to $DEPLOY_REF"
-    # Two commands, not `fetch && merge`: set -e ignores a failure on the left of &&.
+# A revert goes back to a commit that is already here, so it needs no network.
+# Separate commands, not `fetch && merge`: set -e ignores a failure on the left of &&.
+if [ "$MODE" != revert ]; then
+    log "Fetching origin"
     git fetch --quiet origin
-    git merge --ff-only "$DEPLOY_REF"
+fi
+
+if [ -n "${DEPLOY_REF:-}" ]; then
+    target="$(git rev-parse --verify "$DEPLOY_REF^{commit}")"
 else
-    log "Pulling latest code"
-    git pull --ff-only
+    target="$(git rev-parse --verify '@{upstream}^{commit}')"
+fi
+
+# A retry on the commit already checked out (a deploy that died halfway) keeps the file as is.
+current="$(git rev-parse HEAD)"
+if [ "$current" != "$target" ]; then
+    mkdir -p storage/app/deploy
+    printf '%s\n' "$current" > storage/app/deploy/previous
+fi
+
+if [ "$MODE" = revert ]; then
+    log "Resetting to $target"
+    git reset --hard "$target"
+else
+    log "Fast-forwarding to $target"
+    git merge --ff-only "$target"
 fi
 
 log "Installing PHP dependencies"
