@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Applies deploy/env-cambios to the server's .env. deploy/deploy.sh runs it after composer
-# install and before migrate and optimize, so `optimize` caches the new config:
+# Applies deploy/env-cambios to the server's .env. deploy/deploy.sh first runs the release's copy
+# with --previsualizar before HEAD moves (a refusal stops the deploy there), then applies it after
+# composer install and before migrate and optimize, so `optimize` caches the new config:
 #
 #   bash deploy/aplicar-env.sh                                          apply
 #   bash deploy/aplicar-env.sh --previsualizar <cambios> <permitidas>   only say what would change
@@ -36,7 +37,6 @@ VALUE_PATTERN='^[A-Za-z0-9_.,:/@+ -]*$'
 PLAIN_PATTERN='^[A-Za-z0-9_.,:/@+-]*$'
 # A .env assignment: optional `export`, the name, `=` and the spaces around it, then the value.
 ASSIGNMENT_PATTERN='^([[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.]*)[[:space:]]*=[[:space:]]*)(.*)$'
-
 declare -A ALLOWED=()
 declare -a KEYS=()
 declare -A VALUE=()
