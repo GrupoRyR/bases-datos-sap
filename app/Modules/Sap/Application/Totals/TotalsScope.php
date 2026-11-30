@@ -15,7 +15,7 @@ use App\Modules\Sap\Domain\Values\SapTime;
 final readonly class TotalsScope
 {
     /** The datasets with totals, for now. */
-    public const DATASETS = [Dataset::Maestros, Dataset::Cartera, Dataset::Ventas];
+    public const DATASETS = [Dataset::Maestros, Dataset::Cartera, Dataset::Ventas, Dataset::CuentasPorPagar];
 
     public function __construct(
         public Dataset $dataset,
@@ -36,7 +36,7 @@ final readonly class TotalsScope
         $company = Company::tryFrom(is_string($input['empresa'] ?? null) ? $input['empresa'] : '');
 
         if ($dataset === null || ! in_array($dataset, self::DATASETS, true)) {
-            $errors['conjunto'] = 'Conjunto sin totales: solo MAESTROS, CARTERA o VENTAS.';
+            $errors['conjunto'] = 'Conjunto sin totales: solo MAESTROS, CARTERA, VENTAS o CUENTAS_POR_PAGAR.';
             $dataset = null;
         }
 

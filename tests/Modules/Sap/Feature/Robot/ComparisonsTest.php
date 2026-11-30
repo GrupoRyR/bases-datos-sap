@@ -74,7 +74,23 @@ it('stores a comparison that matches, without range outside VENTAS', function (s
         ->and($stored->diferencias)->toBe([])
         ->and($stored->desde)->toBeNull()
         ->and($stored->hasta)->toBeNull();
-})->with(['MAESTROS', 'CARTERA', 'VENTAS']);
+})->with(['MAESTROS', 'CARTERA', 'VENTAS', 'CUENTAS_POR_PAGAR']);
+
+it('stores a CUENTAS_POR_PAGAR comparison with its part and account keys', function () {
+    $differences = [
+        ['clave' => 'cxp-22050505', 'campo' => 'sumas.saldo', 'sap' => '-123456789.01', 'mysql' => '-123456788.01'],
+        ['clave' => 'sf-22100505', 'campo' => 'filas', 'sap' => '3', 'mysql' => null],
+    ];
+
+    $id = compare($this, comparisonBody(['conjunto' => 'CUENTAS_POR_PAGAR', 'desde' => null, 'hasta' => null, 'diferencias' => $differences]))
+        ->assertCreated()
+        ->json('id');
+
+    $stored = RobotComparison::findOrFail($id);
+
+    expect($stored->conjunto->value)->toBe('CUENTAS_POR_PAGAR')
+        ->and($stored->diferencias)->toBe($differences);
+});
 
 it('keeps the time in Bogota whatever zone the robot sent', function () {
     $id = compare($this, comparisonBody(['comparada_en' => '2026-11-27T08:05:00Z']))->assertCreated()->json('id');
@@ -153,6 +169,7 @@ it('refuses what the contract does not allow with 422 and stores nothing', funct
     'PRODUCCION' => [['conjunto' => 'PRODUCCION'], 'conjunto'],
     'unknown company' => [['empresa' => 'sgx'], 'empresa'],
     'range on CARTERA' => [['conjunto' => 'CARTERA'], 'desde'],
+    'range on CUENTAS_POR_PAGAR' => [['conjunto' => 'CUENTAS_POR_PAGAR'], 'desde'],
     'until on MAESTROS' => [['conjunto' => 'MAESTROS', 'desde' => null], 'hasta'],
     'bad from' => [['desde' => '2025-13-01'], 'desde'],
     'from after until' => [['desde' => '2026-11-27', 'hasta' => '2026-11-26'], 'hasta'],
