@@ -112,7 +112,8 @@ function dispatcherFixture(string $bash): array
         BASH);
     chmod("{$root}/php-stub", 0755);
 
-    // What deploy/deploy.sh does with DEPLOY_REF and DEPLOY_MODE, without composer or artisan.
+    // What deploy/deploy.sh does with DEPLOY_REF, DEPLOY_MODE and DEPLOY_CONFIRM, without
+    // composer or artisan.
     file_put_contents("{$root}/deploy-stub", <<<'BASH'
         set -euo pipefail
         if [ "${DEPLOY_MODE:-}" = revert ]; then
@@ -124,7 +125,10 @@ function dispatcherFixture(string $bash): array
             git merge --quiet --ff-only "$DEPLOY_REF"
         fi
         mkdir -p storage/app/deploy
-        git rev-parse HEAD > storage/app/deploy/commit
+        git rev-parse HEAD > storage/app/deploy/deployed
+        if [ "${DEPLOY_CONFIRM:-}" != later ]; then
+            git rev-parse HEAD > storage/app/deploy/commit
+        fi
 
         BASH);
 
@@ -225,9 +229,22 @@ function dispatcherToday(array $fx): string
 }
 
 /**
- * Leaves the app the way a finished deploy does: HEAD on a new commit of
- * origin/main, storage/app/deploy/commit on it and storage/app/deploy/previous
- * on the commit before. Returns [previous, release].
+ * The trimmed contents of storage/app/deploy/<name>, or null when it is missing.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ */
+function dispatcherMarker(array $fx, string $name): ?string
+{
+    $path = "{$fx['app']}/storage/app/deploy/{$name}";
+
+    return is_file($path) ? trim((string) file_get_contents($path)) : null;
+}
+
+/**
+ * Leaves the app the way a finished deploy that the workflow has not confirmed
+ * yet does: HEAD and storage/app/deploy/deployed on a new commit of
+ * origin/main, storage/app/deploy/previous and storage/app/deploy/commit (what
+ * the robot follows) on the commit before. Returns [previous, release].
  *
  * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
  * @param  array<string, string>  $files
@@ -241,7 +258,8 @@ function dispatcherRelease(array $fx, array $files): array
 
     @mkdir("{$fx['app']}/storage/app/deploy", 0777, true);
     file_put_contents("{$fx['app']}/storage/app/deploy/previous", "{$previous}\n");
-    file_put_contents("{$fx['app']}/storage/app/deploy/commit", "{$release}\n");
+    file_put_contents("{$fx['app']}/storage/app/deploy/deployed", "{$release}\n");
+    file_put_contents("{$fx['app']}/storage/app/deploy/commit", "{$previous}\n");
 
     return [$previous, $release];
 }
@@ -306,6 +324,7 @@ it('refuses anything outside the closed list without running it', function (stri
     'extra argument' => ['ping now'],
     'missing sha' => ['desplegar'],
     'revertir without sha' => ['revertir'],
+    'confirmar without sha' => ['confirmar'],
     'sha plus extra argument' => ['desplegar '.str_repeat('a', 40).' now'],
     'estado with two arguments' => ['estado 20261130100000 20261130110000'],
     'semicolon' => ['ping; id'],
@@ -332,6 +351,7 @@ it('refuses a malformed sha', function (string $order) {
     'uppercase hex' => ['desplegar '.str_repeat('A', 40)],
     'previsualizar' => ['previsualizar 123'],
     'revertir' => ['revertir '.str_repeat('a', 39)],
+    'confirmar' => ['confirmar '.str_repeat('a', 41)],
 ]);
 
 it('refuses a malformed start moment for estado', function (string $order) {
@@ -393,7 +413,11 @@ it('deploys a fast-forward commit from origin/main', function () {
         ->and($process->getOutput())->toContain("previous: {$previous}\n")
         ->and($process->getOutput())->toContain("deployed: {$sha}\n")
         ->and($process->getOutput())->toContain('revert')
+        ->and($process->getOutput())->toContain("confirmar {$sha}")
         ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        // The robot follows storage/app/deploy/commit: it moves only with confirmar.
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBeNull()
         ->and(dispatcherLog($this->fx))->toBe("artisan sap:puede-desplegar --no-ansi\ndeploy {$sha}\n")
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
 });
@@ -402,12 +426,13 @@ it('does nothing when the commit is already deployed', function () {
     dispatcherRepos($this->fx);
     $head = dispatcherHead($this->fx);
     mkdir("{$this->fx['app']}/storage/app/deploy", 0777, true);
-    file_put_contents("{$this->fx['app']}/storage/app/deploy/commit", "{$head}\n");
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/deployed", "{$head}\n");
 
     $process = dispatcherRun($this->fx, "desplegar {$head}");
 
     expect($process->getExitCode())->toBe(0)
         ->and($process->getOutput())->toContain('already deployed')
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBeNull()
         ->and(dispatcherLog($this->fx))->toBe('');
 });
 
@@ -415,6 +440,9 @@ it('runs the deploy again when HEAD is on the commit but its deploy never finish
     // deploy.sh moves HEAD before composer and migrate, and records the commit only at the end.
     dispatcherRepos($this->fx);
     $head = dispatcherHead($this->fx);
+    mkdir("{$this->fx['app']}/storage/app/deploy", 0777, true);
+    // The robot's file alone is not a finished deploy any more.
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/commit", "{$head}\n");
 
     $process = dispatcherRun($this->fx, "desplegar {$head}");
 
@@ -422,7 +450,57 @@ it('runs the deploy again when HEAD is on the commit but its deploy never finish
         ->and($process->getOutput())->not->toContain('already deployed')
         ->and($process->getOutput())->toContain("deployed: {$head}")
         ->and(dispatcherLog($this->fx))->toContain("deploy {$head}")
-        ->and(trim((string) file_get_contents("{$this->fx['app']}/storage/app/deploy/commit")))->toBe($head);
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($head);
+});
+
+it('confirms a finished deploy so the robot can follow it', function () {
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "good\n"]);
+
+    $process = dispatcherRun($this->fx, "confirmar {$release}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toBe("confirmed: {$release}\n")
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($release)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($release)
+        ->and(dispatcherMarker($this->fx, 'previous'))->toBe($previous)
+        ->and(is_file("{$this->fx['app']}/storage/app/deploy/commit.tmp"))->toBeFalse()
+        ->and(dispatcherLog($this->fx))->toBe('')
+        ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+});
+
+it('refuses to confirm anything but the finished deploy on HEAD', function () {
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "good\n"]);
+
+    // Another commit, then the running one with its deploy unfinished.
+    foreach ([$previous, str_repeat('0', 40)] as $sha) {
+        $process = dispatcherRun($this->fx, "confirmar {$sha}");
+
+        expect($process->getExitCode())->toBe(65)
+            ->and($process->getErrorOutput())->toContain('not a finished deploy');
+    }
+
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/deployed", "{$previous}\n");
+    $process = dispatcherRun($this->fx, "confirmar {$release}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('not a finished deploy')
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($previous)
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('refuses to confirm while a deploy holds the lock', function () {
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "good\n"]);
+    mkdir("{$this->fx['app']}/storage/despachar.lock");
+
+    $process = dispatcherRun($this->fx, "confirmar {$release}");
+
+    expect($process->getExitCode())->toBe(75)
+        ->and($process->getErrorOutput())->toContain('already running')
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($previous)
+        ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
 });
 
 it('refuses a commit that is not on origin/main', function () {
@@ -604,14 +682,17 @@ it('counts only the errors at or after the start moment', function () {
 
 it('reverts to the previous release when it added no migrations', function () {
     dispatcherRepos($this->fx);
-    [$previous] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+    // Even a release someone already confirmed: the robot must end up on the reverted commit.
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/commit", "{$release}\n");
 
     $process = dispatcherRun($this->fx, "revertir {$previous}");
 
     expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
         ->and($process->getOutput())->toContain("reverted: {$previous}\n")
         ->and(dispatcherHead($this->fx))->toBe($previous)
-        ->and(trim((string) file_get_contents("{$this->fx['app']}/storage/app/deploy/commit")))->toBe($previous)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($previous)
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($previous)
         ->and(dispatcherLog($this->fx))->toBe("revert {$previous}\n")
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
 });
@@ -647,7 +728,9 @@ it('refuses to revert when there is no recorded previous release', function () {
 it('refuses to revert when the running release never finished its deploy', function () {
     dispatcherRepos($this->fx);
     [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "half\n"]);
-    file_put_contents("{$this->fx['app']}/storage/app/deploy/commit", "{$previous}\n");
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/deployed", "{$previous}\n");
+    // The robot's file alone does not make it a finished deploy.
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/commit", "{$release}\n");
 
     $process = dispatcherRun($this->fx, "revertir {$previous}");
 
@@ -687,17 +770,18 @@ it('refuses to revert while a deploy holds the lock', function () {
 
 it('fails when HEAD does not land on the commit after the revert', function () {
     dispatcherRepos($this->fx);
-    [$previous] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
+    [$previous, $release] = dispatcherRelease($this->fx, ['README.md' => "broken\n"]);
 
     $process = dispatcherRun($this->fx, "revertir {$previous}", ['DEPLOY_SCRIPT' => $this->fx['noop']]);
 
     expect($process->getExitCode())->toBe(70)
         ->and($process->getOutput())->not->toContain('reverted:')
         ->and($process->getErrorOutput())->toContain("expected {$previous}")
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($release)
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
 });
 
-it('records the previous release in deploy.sh and reverts to it', function () {
+it('records the previous release in deploy.sh, confirms it apart and reverts to it', function () {
     // The real deploy/deploy.sh, with composer and artisan stubbed.
     dispatcherRepos($this->fx);
     $app = $this->fx['app'];
@@ -711,22 +795,87 @@ it('records the previous release in deploy.sh and reverts to it', function () {
     $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
 
     expect($deploy->getExitCode())->toBe(0, $deploy->getOutput().$deploy->getErrorOutput())
-        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/previous")))->toBe($previous)
-        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/commit")))->toBe($sha);
+        ->and(dispatcherMarker($this->fx, 'previous'))->toBe($previous)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBeNull();
 
     // A retry after a deploy that died halfway keeps the real previous release.
-    unlink("{$app}/storage/app/deploy/commit");
+    unlink("{$app}/storage/app/deploy/deployed");
     $retry = dispatcherRun($this->fx, "desplegar {$sha}", $env);
 
     expect($retry->getExitCode())->toBe(0, $retry->getOutput().$retry->getErrorOutput())
-        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/previous")))->toBe($previous);
+        ->and(dispatcherMarker($this->fx, 'previous'))->toBe($previous)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBeNull();
+
+    $confirm = dispatcherRun($this->fx, "confirmar {$sha}", $env);
+
+    expect($confirm->getExitCode())->toBe(0, $confirm->getErrorOutput())
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($sha);
 
     $revert = dispatcherRun($this->fx, "revertir {$previous}", $env);
 
     expect($revert->getExitCode())->toBe(0, $revert->getOutput().$revert->getErrorOutput())
         ->and($revert->getOutput())->toContain("reverted: {$previous}")
         ->and(dispatcherHead($this->fx))->toBe($previous)
-        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/commit")))->toBe($previous)
-        ->and(trim((string) file_get_contents("{$app}/storage/app/deploy/previous")))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($previous)
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($previous)
+        // A revert leaves no previous release, so a second revertir cannot roll forward.
+        ->and(dispatcherMarker($this->fx, 'previous'))->toBeNull()
         ->and(dispatcherLog($this->fx))->toContain('artisan migrate --force');
+
+    $again = dispatcherRun($this->fx, "revertir {$sha}", $env);
+
+    expect($again->getExitCode())->toBe(65)
+        ->and($again->getErrorOutput())->toContain('not the previous release')
+        ->and(dispatcherHead($this->fx))->toBe($previous);
+});
+
+it('writes both release files on a manual deploy.sh run', function () {
+    // `cd ~/bases-sap && bash deploy/deploy.sh`, by hand: the robot follows it right away.
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    mkdir("{$app}/deploy");
+    copy(base_path('deploy/deploy.sh'), "{$app}/deploy/deploy.sh");
+    $previous = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "manual\n"]);
+
+    $process = new Process([$this->fx['bash'], 'deploy/deploy.sh'], $app, [
+        ...dispatcherGitEnv($this->fx['root']),
+        'PHP' => $this->fx['php'],
+        'COMPOSER_BIN' => $this->fx['php'],
+        'STUB_LOG' => $this->fx['log'],
+    ]);
+    $process->setTimeout(60);
+    $process->run();
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'previous'))->toBe($previous)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBe($sha);
+});
+
+it('refuses an unknown DEPLOY_CONFIRM in deploy.sh before touching anything', function () {
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    mkdir("{$app}/deploy");
+    copy(base_path('deploy/deploy.sh'), "{$app}/deploy/deploy.sh");
+    $before = dispatcherHead($this->fx);
+    dispatcherPush($this->fx['root'], ['README.md' => "manual\n"]);
+
+    $process = new Process([$this->fx['bash'], 'deploy/deploy.sh'], $app, [
+        ...dispatcherGitEnv($this->fx['root']),
+        'PHP' => $this->fx['php'],
+        'COMPOSER_BIN' => $this->fx['php'],
+        'STUB_LOG' => $this->fx['log'],
+        'DEPLOY_CONFIRM' => 'soon',
+    ]);
+    $process->setTimeout(60);
+    $process->run();
+
+    expect($process->getExitCode())->toBe(64)
+        ->and($process->getErrorOutput())->toContain('DEPLOY_CONFIRM')
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(dispatcherLog($this->fx))->toBe('');
 });

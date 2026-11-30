@@ -12,8 +12,10 @@
 #   pendientes             migrations not run yet (artisan migrate:status --pending)
 #   puede-desplegar        artisan sap:puede-desplegar, exit code passed through
 #   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD; never migrates
-#   desplegar <sha>        fast-forwards to <sha>, which must already be on origin/main, with deploy/deploy.sh
-#   estado [desde]         HEAD, maintenance mode and the log's errors of today, or since <desde>
+#   desplegar <sha>        fast-forwards to <sha>, which must already be on origin/main, with deploy/deploy.sh;
+#                          the robot does not follow it until `confirmar`
+#   confirmar <sha>        after the checks pass: lets the robot follow the finished deploy <sha>
+#   estado [desde]       HEAD, maintenance mode and the log's errors of today, or since <desde>
 #                          (YYYYMMDDHHMMSS, Bogota time): only timestamp, level and exception class
 #   revertir <sha>         back to the previous release <sha>, only when the running one added no
 #                          migrations, with deploy/deploy.sh in DEPLOY_MODE=revert
@@ -21,7 +23,8 @@
 # The request is never evaluated: it must match a strict character set, then it is split
 # into words and matched word by word. This script never reads, prints or sources .env.
 #
-# Exit codes: 64 order not allowed, 65 commit refused, 70 HEAD did not land on <sha>,
+# Exit codes: 64 order not allowed, 65 commit refused (also a revertir or confirmar whose
+# conditions do not hold, with the reason), 70 HEAD did not land on <sha>,
 # 75 try again later (lock held or sap:puede-desplegar refused).
 #
 # Overrides, for tests only: BASES_SAP_APP_DIR (default: the folder above this script),
@@ -45,6 +48,18 @@ not_allowed() { # [detail]
 
 require_sha() {
     [[ "$1" =~ ^[0-9a-f]{40}$ ]] || not_allowed "invalid sha"
+}
+
+# Release files in storage/app/deploy (see deploy/deploy.sh): previous, deployed and commit.
+release_file() { # <name>
+    cat "storage/app/deploy/$1" 2>/dev/null || true
+}
+
+# Atomic (tmp + mv): the app reads `commit` for the robot at any moment.
+write_release_file() { # <name> <sha>
+    mkdir -p storage/app/deploy
+    printf '%s\n' "$2" > "storage/app/deploy/$1.tmp"
+    mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
 }
 
 added_migrations() { # <from> <to>
@@ -99,9 +114,9 @@ desplegar() {
 
     previous="$(git rev-parse HEAD)"
 
-    # deploy.sh moves HEAD before composer and migrate, and records the commit only when it
+    # deploy.sh moves HEAD before composer and migrate, and writes `deployed` only when it
     # finishes. HEAD on <sha> alone may be a deploy that failed halfway: then it runs again.
-    recorded="$(cat storage/app/deploy/commit 2>/dev/null || true)"
+    recorded="$(release_file deployed)"
     if [ "$previous" = "$sha" ] && [ "$recorded" = "$sha" ]; then
         printf 'already deployed: %s\n' "$sha"
         exit 0
@@ -115,13 +130,33 @@ desplegar() {
 
     printf 'previous: %s\n' "$previous"
 
-    DEPLOY_REF="$sha" bash "$DEPLOY_SCRIPT"
+    # DEPLOY_CONFIRM=later: the robot keeps following the old commit until `confirmar`.
+    DEPLOY_CONFIRM=later DEPLOY_REF="$sha" bash "$DEPLOY_SCRIPT"
 
     head="$(git rev-parse HEAD)"
     [ "$head" = "$sha" ] || refuse 70 "HEAD is $head after the deploy, expected $sha"
 
     printf 'deployed: %s\n' "$sha"
-    printf 'to revert: git revert %s on main, then desplegar the new main commit (previous: %s)\n' "$sha" "$previous"
+    printf 'next: check the app, then confirmar %s so the robot follows it\n' "$sha"
+    printf 'to revert: revertir %s (no migrations), or git revert %s on main and desplegar the new main commit (previous: %s)\n' "$previous" "$sha" "$previous"
+}
+
+# Lets the robot follow a release only once the checks after its deploy passed. The robot
+# never moves backwards, so it must never see a release that may still be reverted.
+confirmar() {
+    local sha="$1" head
+    require_sha "$sha"
+
+    take_lock
+
+    head="$(git rev-parse HEAD)"
+    if [ "$head" != "$sha" ] || [ "$(release_file deployed)" != "$sha" ]; then
+        refuse 65 "not a finished deploy on HEAD (storage/app/deploy/deployed): $sha"
+    fi
+
+    write_release_file commit "$sha"
+
+    printf 'confirmed: %s\n' "$sha"
 }
 
 revertir() {
@@ -133,15 +168,16 @@ revertir() {
 
     # deploy.sh writes the old HEAD to storage/app/deploy/previous just before it moves HEAD,
     # so only the release that ran right before this one can come back.
-    previous="$(cat storage/app/deploy/previous 2>/dev/null || true)"
+    # A revert deletes it, so a second revertir cannot roll forward to the bad release.
+    previous="$(release_file previous)"
     if [ -z "$previous" ] || [ "$sha" != "$previous" ]; then
         refuse 65 "not the previous release (storage/app/deploy/previous): $sha"
     fi
 
     head="$(git rev-parse HEAD)"
-    recorded="$(cat storage/app/deploy/commit 2>/dev/null || true)"
+    recorded="$(release_file deployed)"
     [ "$head" = "$recorded" ] \
-        || refuse 65 "HEAD ($head) is not a finished deploy (storage/app/deploy/commit): revert by hand"
+        || refuse 65 "HEAD ($head) is not a finished deploy (storage/app/deploy/deployed): revert by hand"
 
     git cat-file -e "$sha^{commit}" 2>/dev/null || refuse 65 "unknown commit: $sha"
 
@@ -151,10 +187,15 @@ revertir() {
 
     printf 'reverting: %s -> %s\n' "$head" "$sha"
 
-    DEPLOY_MODE=revert DEPLOY_REF="$sha" bash "$DEPLOY_SCRIPT"
+    DEPLOY_CONFIRM=later DEPLOY_MODE=revert DEPLOY_REF="$sha" bash "$DEPLOY_SCRIPT"
 
     head="$(git rev-parse HEAD)"
     [ "$head" = "$sha" ] || refuse 70 "HEAD is $head after the revert, expected $sha"
+
+    # The robot never updated to the bad release (it was not confirmed), so `commit` lands
+    # where the robot already is. If someone had confirmed it, the robot stays put anyway.
+    write_release_file deployed "$sha"
+    write_release_file commit "$sha"
 
     printf 'reverted: %s\n' "$sha"
 }
@@ -272,5 +313,6 @@ case "${words[0]} ${#words[@]}" in
     'estado 1') estado ;;
     'estado 2') estado "${words[1]}" ;;
     'revertir 2') revertir "${words[1]}" ;;
+    'confirmar 2') confirmar "${words[1]}" ;;
     *) not_allowed ;;
 esac

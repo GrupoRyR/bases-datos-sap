@@ -19,9 +19,16 @@
 #                                          `revertir` sets it, after checking that DEPLOY_REF is
 #                                          the previous release and the current one added no
 #                                          migrations.
+#   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
+#                                          dispatcher's `desplegar` sets it: the workflow runs
+#                                          `confirmar` only after its checks pass.
 #
-# Just before HEAD moves, the old HEAD goes to storage/app/deploy/previous (the release that
-# `revertir` may go back to). When it finishes, the new HEAD goes to storage/app/deploy/commit.
+# Release files in storage/app/deploy (git-ignored):
+#   previous  the old HEAD, written just before HEAD moves: the release `revertir` may go back
+#             to. A revert deletes it, so a second `revertir` cannot roll forward again.
+#   deployed  the new HEAD once the deploy finished: what the dispatcher checks.
+#   commit    the commit the robot follows (POST /api/robot/v1/version). The robot never moves
+#             backwards, so with DEPLOY_CONFIRM=later only `confirmar` or `revertir` writes it.
 #
 # COMPOSER_BIN is used instead of COMPOSER because Composer reads the COMPOSER variable
 # as the name of the composer.json file.
@@ -52,6 +59,17 @@ if [ "$MODE" = revert ] && [ -z "${DEPLOY_REF:-}" ]; then
     printf 'DEPLOY_MODE=revert needs DEPLOY_REF\n' >&2
     exit 64
 fi
+if [ -n "${DEPLOY_CONFIRM:-}" ] && [ "$DEPLOY_CONFIRM" != later ]; then
+    printf 'DEPLOY_CONFIRM must be empty or later, not %s\n' "$DEPLOY_CONFIRM" >&2
+    exit 64
+fi
+
+# Writes a release file atomically, so a reader never sees half a sha.
+write_release_file() { # <name> <sha>
+    mkdir -p storage/app/deploy
+    printf '%s\n' "$2" > "storage/app/deploy/$1.tmp"
+    mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
+}
 
 bring_up() {
     log "Bringing the application back up"
@@ -82,9 +100,10 @@ fi
 
 # A retry on the commit already checked out (a deploy that died halfway) keeps the file as is.
 current="$(git rev-parse HEAD)"
-if [ "$current" != "$target" ]; then
-    mkdir -p storage/app/deploy
-    printf '%s\n' "$current" > storage/app/deploy/previous
+if [ "$MODE" = revert ]; then
+    rm -f storage/app/deploy/previous
+elif [ "$current" != "$target" ]; then
+    write_release_file previous "$current"
 fi
 
 if [ "$MODE" = revert ]; then
@@ -110,8 +129,11 @@ log "Caching config, routes, views and events"
 # The robot asks the app which commit runs here (POST /api/robot/v1/version) and only
 # updates itself to that commit: the server always goes first.
 log "Recording the deployed commit"
-mkdir -p storage/app/deploy
-git rev-parse HEAD > storage/app/deploy/commit
+head="$(git rev-parse HEAD)"
+write_release_file deployed "$head"
+if [ "${DEPLOY_CONFIRM:-}" != later ]; then
+    write_release_file commit "$head"
+fi
 
 trap - EXIT
 bring_up

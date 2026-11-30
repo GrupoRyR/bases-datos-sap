@@ -26,7 +26,8 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
   - `puede-desplegar`;
   - `desplegar <sha>`;
   - `estado [desde]`;
-  - `revertir <sha>` (added in T4).
+  - `revertir <sha>` (added in T4);
+  - `confirmar <sha>` (added in the review of #103): the robot follows a release only once the workflow's checks passed.
 - `desplegar <sha>`:
   - takes a lock;
   - runs `git fetch`;
@@ -81,7 +82,11 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
 - 2026-11-27: the `/code-review` of #98 found one important issue. A retry after a half-failed deploy said `already deployed`, because HEAD moves before migrate. It is fixed by also requiring `storage/app/deploy/commit` to equal the sha (test RED, then GREEN). `estado` now uses the Bogota date. Dispatcher tests: 37 passed.
 - 2026-11-30: T3 done by the user; the `deploy-ping` run 46445551854 reached port 22 and answered `ok`. T6 and T7 landed in #99 and #100.
 - 2026-11-30: T4 in `17f02a7` and `fa2c11a`. Dispatcher tests RED (54 tests: 44 passed, 9 failed, 1 error, all the new `estado [desde]`, `revertir` and `deploy.sh` behaviors), then GREEN (54 passed, 233 assertions). `composer lint` green; `composer test` 1091 passed, 2 skipped, on Windows. `deploy.yml` parses with PyYAML and every `run` block passes `bash -n`. The awk filter of `estado` also passes under `gawk --posix`. shellcheck is not installed locally. The workflow has not run yet: its first run is the merge of this PR.
-- Caveat for the first automatic deploy: the server still has the old `deploy.sh`, which does not write `storage/app/deploy/previous`. If a check after that deploy fails, `revertir` refuses and the job asks for a hand revert. From the second deploy on, the automatic revert works.
+- Caveat for the first automatic deploy: the server still has the old `despachar.sh` and `deploy.sh`. The old `deploy.sh` writes `commit` (the robot follows at once) but neither `previous` nor `deployed`. So if a check fails, `revertir` refuses and the job asks for a hand revert. If every check passes, `confirmar` refuses (no `deployed`) and the summary says «desplegado pero sin confirmar». A rerun of Actions › Deploy with the same sha then runs the new `deploy.sh`, which writes `deployed`, and confirms. From the second deploy on, both work.
+- 2026-11-30: review of #103, three findings (branch merged with main at `171acc8`, plus the coordinator's `4e1feca` with `--abandoned=report`).
+  - The robot updated about 1 minute after `deploy.sh` wrote `commit`, before the checks ended, and a revert left it on the bad release. Now `deploy.sh` always writes `storage/app/deploy/deployed` (the finished-deploy marker the dispatcher checks), and writes `commit` only when `DEPLOY_CONFIRM` is not `later`. `desplegar` passes `later`. The new `confirmar <sha>` writes `commit` atomically once HEAD and `deployed` equal `<sha>`. `revertir` writes `deployed` and `commit` with the reverted sha. `deploy.yml` runs `confirmar` only when deploy, smoke and `estado` passed, and adds a «Confirmado» row.
+  - A revert deletes `previous`, so a second `revertir` cannot roll forward.
+  - Dispatcher tests RED (61 tests: 49 passed, 12 failed), then GREEN (61 passed, 284 assertions).
 
 ## Next step
 

@@ -9,8 +9,12 @@
 # commit by itself; with migrations it stops and asks for a hand revert. A failed deploy is
 # never retried: rerun it by hand from Actions › Deploy › Run workflow.
 #
-# The SAP check is asynchronous and not part of this job: after each deploy the robot updates
-# itself to the deployed commit and compares VENTAS with SAP on its own (robot/LEEME.md).
+# Only when every check passes does the last step run `confirmar`, which writes the commit the
+# robot follows (storage/app/deploy/commit). The robot never moves backwards, so it must never
+# see a release that may still be reverted.
+#
+# The SAP check is asynchronous and not part of this job: after a confirmed deploy the robot
+# updates itself to that commit and compares VENTAS with SAP on its own (robot/LEEME.md).
 #
 # Privacy: no step prints a secret, and `estado` sends only the timestamp, level and exception
 # class of each error line, never its message, because messages can carry SAP data.
@@ -260,6 +264,19 @@ jobs:
             exit 1
           fi
 
+      # Only now may the robot follow the new commit.
+      - name: Confirm the release for the robot
+        id: confirm
+        if: >-
+          always() && steps.deploy.outcome == 'success' &&
+          steps.smoke.outcome == 'success' && steps.estado.outcome == 'success'
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          remote "confirmar $SHA"
+
       - name: Revert to the previous release
         id: revert
         if: >-
@@ -317,13 +334,14 @@ jobs:
           O_DEPLOY: ${{ steps.deploy.outcome }}
           O_SMOKE: ${{ steps.smoke.outcome }}
           O_ESTADO: ${{ steps.estado.outcome }}
+          O_CONFIRM: ${{ steps.confirm.outcome }}
           O_REVERT: ${{ steps.revert.outcome }}
         run: |
           set -euo pipefail
           failed=""
           for pair in "commit:$O_SHA" "composer audit:$O_AUDIT" "llave SSH:$O_SSH" \
             "puede-desplegar:$O_GUARD" "previsualizar:$O_PREVIEW" "desplegar:$O_DEPLOY" \
-            "smoke:$O_SMOKE" "estado:$O_ESTADO"; do
+            "smoke:$O_SMOKE" "estado:$O_ESTADO" "confirmar:$O_CONFIRM"; do
             case "${pair##*:}" in
               failure|cancelled)
                 failed="${pair%:*}"
@@ -334,6 +352,8 @@ jobs:
 
           if [ -z "$failed" ] && [ "$O_DEPLOY" = success ]; then
             result="desplegado"
+          elif [ "$failed" = confirmar ]; then
+            result="desplegado pero sin confirmar: el robot sigue en la versión anterior"
           elif [ "$O_REVERT" = success ]; then
             result="falló en $failed; revertido a \`${PREVIOUS:0:12}\`"
           elif [ -n "$O_DEPLOY" ] && [ "$O_DEPLOY" != skipped ]; then
@@ -355,6 +375,11 @@ jobs:
             echo "| \`/\` (302) | ${ROOT:--} |"
             echo "| Assets | ${ASSETS:--} |"
             echo "| Errores desde el despliegue | ${ERRORS:--} |"
+            if [ "$O_CONFIRM" = success ]; then
+              echo "| Confirmado | sí |"
+            else
+              echo "| Confirmado | no |"
+            fi
             if [ -n "$O_REVERT" ] && [ "$O_REVERT" != skipped ]; then
               echo "| \`/up\` tras revertir | ${REVERT_UP:--} |"
             fi
@@ -365,6 +390,9 @@ jobs:
               echo "El despliegue no se reintenta. Revisa el log del paso «Deploy»."
               echo "Para volver atrás: \`git revert\` en \`main\` y despliega ese commit nuevo"
               echo "(o corre de nuevo Actions › Deploy › Run workflow cuando lo arregles)."
+            elif [ "$failed" = confirmar ]; then
+              # desplegar answers "already deployed", so a rerun repeats the checks and confirms.
+              echo "Corre de nuevo Actions › Deploy › Run workflow con este commit: repite las pruebas y confirma."
             elif [ -n "$failed" ] && [ "$O_REVERT" != success ] && [ "$O_DEPLOY" = success ]; then
               echo "No se revirtió solo. Haz \`git revert\` en \`main\` y despliega ese commit nuevo."
             fi

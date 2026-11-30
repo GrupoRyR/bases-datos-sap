@@ -285,14 +285,14 @@ restrict,command="bash ~/bases-sap/deploy/despachar.sh" ssh-ed25519 AAAA… base
 | `pendientes` | `migrate:status --pending`. |
 | `puede-desplegar` | `sap:puede-desplegar`, con su mismo código de salida. |
 | `previsualizar <sha>` | Lista y cuenta las migraciones que `<sha>` agrega frente a HEAD. Nunca migra. |
-| `desplegar <sha>` | Toma un candado, verifica que `<sha>` esté en `origin/main` y avance HEAD sin fusión, consulta `puede-desplegar`, corre `deploy/deploy.sh` con `DEPLOY_REF=<sha>` y comprueba que HEAD quedó en `<sha>`. |
+| `desplegar <sha>` | Toma un candado, verifica que `<sha>` esté en `origin/main` y avance HEAD sin fusión, consulta `puede-desplegar`, corre `deploy/deploy.sh` con `DEPLOY_REF=<sha>` y `DEPLOY_CONFIRM=later` y comprueba que HEAD quedó en `<sha>`. Al terminar, `deploy.sh` escribe `storage/app/deploy/deployed`, pero no `commit`: el robot sigue en la versión anterior hasta `confirmar`. |
+| `confirmar <sha>` | Con el candado, exige que HEAD y `deployed` sean `<sha>`, escribe `storage/app/deploy/commit` (archivo temporal y `mv`) e imprime `confirmed: <sha>`. Desde ahí el robot se actualiza a esa versión (`POST /api/robot/v1/version` lee `commit`). |
 | `estado [desde]` | HEAD, si está en mantenimiento y los errores del log de hoy o, con `desde` (`AAAAMMDDHHMMSS`, hora de Bogotá), los de ese momento en adelante: cuántos y, de los últimos 5, solo la hora, el nivel y la clase de la excepción (o `(sin clase)`). Nunca el mensaje, que puede traer datos de SAP y termina en el log de Actions. |
-| `revertir <sha>` | Vuelve a la versión anterior. Solo si `<sha>` es el de `storage/app/deploy/previous` (lo escribe `deploy.sh` justo antes de mover HEAD), HEAD es el de `storage/app/deploy/commit` (el despliegue terminó) y la versión actual no agrega migraciones. Con el mismo candado, corre `deploy.sh` con `DEPLOY_MODE=revert` (`git reset --hard` en vez de avanzar), comprueba HEAD e imprime `reverted: <sha>`. |
+| `revertir <sha>` | Vuelve a la versión anterior. Solo si `<sha>` es el de `storage/app/deploy/previous` (lo escribe `deploy.sh` justo antes de mover HEAD), HEAD es el de `storage/app/deploy/deployed` (el despliegue terminó) y la versión actual no agrega migraciones. Con el mismo candado, corre `deploy.sh` con `DEPLOY_MODE=revert` (`git reset --hard` en vez de avanzar, y borra `previous` para que un segundo `revertir` no pueda volver a la versión mala), comprueba HEAD, deja `deployed` y `commit` en `<sha>` e imprime `reverted: <sha>`. El robot, que no se había actualizado, se queda donde estaba. |
 
 Cualquier otra cosa (vacío, argumentos de más, mayúsculas, caracteres de shell o un `desde` que no sea de 14 dígitos) sale con 64 sin correr nada; el pedido nunca se evalúa. Los demás códigos: 65 commit rechazado (también un `revertir` que no cumple sus condiciones, con el motivo), 70 HEAD no quedó en `<sha>`, 75 intenta más tarde (candado tomado o `puede-desplegar` dijo que no). Nunca lee ni muestra el `.env`. `tests/Feature/Deploy/DispatcherTest.php` prueba cada orden y cada rechazo con repos de prueba y stubs.
 
 **Solo despliegan commits de `origin/main`.** GrupoRyR es una cuenta GitHub Free, así que la llave es un secreto del repositorio y un workflow de cualquier rama podría usarla. Por eso decide el servidor: rechaza todo `<sha>` que no esté ya en `origin/main`. `desplegar` solo avanza y `revertir` solo vuelve a la versión inmediatamente anterior. Para cualquier otra vuelta atrás, haz `git revert` en `main` y despliega ese commit nuevo.
-
 **Fusionar en `main` despliega.** `.github/workflows/deploy.yml` corre con cada push a `main`, salvo los que solo tocan `docs/`, `odd/` o archivos `.md`. Corre de a uno (nunca cancela un despliegue a medias) y nunca reintenta uno que falló. Lee la URL de la app de la variable `BASES_SAP_APP_URL` y falla si está vacía. En orden:
 
 1. `composer audit --locked --no-dev`: si sale con error, no toca el servidor.
@@ -301,12 +301,13 @@ Cualquier otra cosa (vacío, argumentos de más, mayúsculas, caracteres de shel
 4. `desplegar <sha>`.
 5. Humo contra `BASES_SAP_APP_URL`: `/up` responde 200 (hasta 6 intentos, cada 10 s), `/` responde 302 y hasta 5 assets de `public/build/manifest.json` responden 200.
 6. `estado <inicio>`: falla si hay errores en el log desde que empezó el despliegue.
+7. `confirmar <sha>`, solo si pasaron el despliegue, el humo y `estado`: recién ahí el robot sigue la versión nueva. El robot nunca retrocede, así que nunca debe ver una versión que todavía se puede revertir. El resumen trae una fila «Confirmado».
 
 **Cuándo revierte solo.** Si falla el humo o `estado` y `previsualizar` contó `migrations: 0`, corre `revertir <anterior>` y vuelve a probar `/up`. Con migraciones no revierte: falla con «hay migraciones: revisa a mano». Si falla `desplegar` tampoco revierte, porque `revertir` rechaza un despliegue que no terminó. En todos los casos el resumen del job dice qué paso falló y cómo volver atrás, sin secretos ni texto del log.
 
-**Desplegar a mano.** En Actions › Deploy › Run workflow, elige `main` y, si quieres, pega un `sha` de 40 caracteres; vacío, despliega la punta de `main`. Sirve para terminar un despliegue que falló una vez arreglado o para reintentar tras «no hubo hueco».
+**Desplegar a mano.** En Actions › Deploy › Run workflow, elige `main` y, si quieres, pega un `sha` de 40 caracteres; vacío, despliega la punta de `main`. Sirve para terminar un despliegue que falló una vez arreglado, para reintentar tras «no hubo hueco» o para confirmar uno que quedó sin confirmar (`desplegar` responde «already deployed» y el job repite las pruebas). Si el coordinador despliega a mano por el despachador, corre `confirmar <sha>` después de su propia prueba de humo; sin eso, el robot no se actualiza. `bash deploy/deploy.sh` corrido a mano en el servidor escribe `deployed` y `commit` a la vez, como siempre.
 
-La comparación con SAP no es parte del job: después de cada despliegue, el robot se actualiza al commit desplegado y compara VENTAS con SAP por su cuenta (`robot/LEEME.md`).
+La comparación con SAP no es parte del job: después de cada despliegue confirmado, el robot se actualiza a ese commit y compara VENTAS con SAP por su cuenta (`robot/LEEME.md`).
 
 **Tus pasos únicos (fase 0):**
 
