@@ -333,3 +333,11 @@ Nadie abre el `.env` del servidor con `nano`. Los valores que no son secretos vi
 - Solo imprime `CLAVE: cambia` o `CLAVE: igual`, nunca un valor. Correrlo dos veces no cambia nada la segunda.
 
 `deploy/env-cambios` puede quedar con sus líneas después del despliegue: la siguiente vez dicen `igual`. Para volver a un valor anterior, cámbialo en otro PR.
+
+**Un secreto.** Lo pones tú, en tu propia sesión SSH; el despachador no tiene esa orden y la rechaza:
+
+1. `ssh cartera-cpanel`
+2. `cd ~/bases-sap && bash deploy/set-secret.sh NOMBRE`
+3. Escribe el valor dos veces. No se ve en pantalla. Si los dos no coinciden, si está vacío o si `NOMBRE` está en `deploy/env-permitidas`, no escribe nada.
+
+`set-secret.sh` usa el mismo escritor que `aplicar-env.sh`, escribe también en `storage/app/deploy/env.previous` si existe (así un `revertir` no borra el secreto), corre `php artisan config:cache` (con `PHP=/ruta/php` si el despliegue usa otro binario) e imprime solo `NOMBRE: cambia` o `NOMBRE: igual`.

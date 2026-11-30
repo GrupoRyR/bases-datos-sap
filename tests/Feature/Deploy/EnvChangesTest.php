@@ -400,3 +400,136 @@ describe('the repository files', function () {
         }
     });
 });
+
+describe('set-secret.sh', function () {
+    it('writes a secret typed twice and caches the config, without printing it', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new-value\nzz-new-value\n");
+        $output = $process->getOutput().$process->getErrorOutput();
+
+        expect($process->getExitCode())->toBe(0, $output)
+            ->and($process->getOutput())->toContain("FAKE_SECRET: cambia\n")
+            ->and($output)->not->toContain('zz-new-value')
+            ->and($output)->not->toContain('not-a-secret')
+            ->and(envGet($this->fx, '.env'))->toBe("# Demo app\nAPP_NAME=Demo\nFAKE_SECRET=zz-new-value\nLOG_LEVEL=debug\n")
+            ->and((string) file_get_contents($this->fx['log']))->toBe("artisan config:cache\n")
+            ->and(envRootFiles($this->fx))->toBe(['.env']);
+    });
+
+    it('appends a secret that is not in .env yet and keeps the mode of .env', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        chmod("{$this->fx['app']}/.env", 0600);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'ROBOT_HMAC_KEYS'], "zz-one\nzz-one\n");
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getOutput())->toContain("ROBOT_HMAC_KEYS: cambia\n")
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV."ROBOT_HMAC_KEYS=zz-one\n")
+            ->and(envMode("{$this->fx['app']}/.env"))->toBeIn([null, 0600]);
+    });
+
+    it('writes values that dotenv reads back exactly', function (string $secret) {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "{$secret}\n{$secret}\n");
+        $output = $process->getOutput().$process->getErrorOutput();
+
+        expect($process->getExitCode())->toBe(0, $output)
+            ->and($output)->not->toContain($secret)
+            ->and(Dotenv::parse((string) envGet($this->fx, '.env')))->toBe([
+                'APP_NAME' => 'Demo',
+                'FAKE_SECRET' => $secret,
+                'LOG_LEVEL' => 'debug',
+            ]);
+    })->with([
+        'plain' => ['zz.plain-value_1'],
+        'spaces' => ['zz with spaces'],
+        'hash and dollar' => ['zz#not-a-comment$HOME'],
+        'double quote and backslash' => ['zz"quoted\\slash'],
+        'single quote' => ["zz'single\"double\\back\$dollar"],
+        'leading and trailing spaces' => ['  zz-padded  '],
+        'accents' => ['zz-contraseña-ñandú'],
+    ]);
+
+    it('reports igual when the same secret is already set', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "not-a-secret\nnot-a-secret\n");
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getOutput())->toContain("FAKE_SECRET: igual\n")
+            ->and($process->getOutput().$process->getErrorOutput())->not->toContain('not-a-secret')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV);
+    });
+
+    it('also writes the secret into env.previous, so a revert keeps it', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        envPut($this->fx, 'storage/app/deploy/env.previous', "APP_NAME=Old\nFAKE_SECRET=old-zz\n");
+        chmod("{$this->fx['app']}/storage/app/deploy/env.previous", 0600);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBe("APP_NAME=Old\nFAKE_SECRET=zz-new\n")
+            ->and(envMode("{$this->fx['app']}/storage/app/deploy/env.previous"))->toBeIn([null, 0600])
+            ->and(array_values(array_diff(scandir("{$this->fx['app']}/storage/app/deploy") ?: [], ['.', '..'])))->toBe(['env.previous']);
+    });
+
+    it('refuses a bad value without touching .env', function (string $input, string $message) {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], $input);
+        $output = $process->getOutput().$process->getErrorOutput();
+
+        expect($process->getExitCode())->toBe(65)
+            ->and($process->getErrorOutput())->toContain($message)
+            ->and($output)->not->toContain('zz-')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_file($this->fx['log']))->toBeFalse()
+            ->and(envRootFiles($this->fx))->toBe(['.env']);
+    })->with([
+        'two different values' => ["zz-one\nzz-two\n", 'the two values differ'],
+        'empty value' => ["\n\n", 'empty value'],
+        'no input' => ['', 'empty value'],
+        'second value missing' => ["zz-one\n", 'the two values differ'],
+        'control character' => ["zz-\x01bad\nzz-\x01bad\n", 'control characters'],
+    ]);
+
+    it('refuses an invalid key name before asking for the value', function (array $args) {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', ...$args], "zz-value\nzz-value\n");
+
+        expect($process->getExitCode())->toBe(64)
+            ->and($process->getOutput().$process->getErrorOutput())->not->toContain('zz-value')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_file($this->fx['log']))->toBeFalse();
+    })->with([
+        'no key' => [[]],
+        'two keys' => [['FAKE_SECRET', 'OTHER']],
+        'lowercase' => [['fake_secret']],
+        'leading digit' => [['1SECRET']],
+        'shell characters' => [['FAKE;id']],
+        'equals sign' => [['FAKE_SECRET=zz-value']],
+    ]);
+
+    it('refuses a key that goes through env-cambios', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'LOG_LEVEL'], "zz-value\nzz-value\n");
+
+        expect($process->getExitCode())->toBe(65)
+            ->and($process->getErrorOutput())->toContain('LOG_LEVEL is in deploy/env-permitidas')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_file($this->fx['log']))->toBeFalse();
+    });
+
+    it('refuses to run without a .env', function () {
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-value\nzz-value\n");
+
+        expect($process->getExitCode())->toBe(66)
+            ->and($process->getErrorOutput())->toContain('no .env')
+            ->and(envRootFiles($this->fx))->toBe([]);
+    });
+});
