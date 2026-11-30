@@ -14,6 +14,21 @@
 #   DEPLOY_REF=<sha>                       Fast-forward to exactly this commit instead of pulling.
 #                                          deploy/despachar.sh sets it after checking that <sha>
 #                                          is on origin/main and a fast-forward of HEAD.
+#   DEPLOY_MODE=revert                     With DEPLOY_REF: `git reset --hard` back to it instead
+#                                          of fetching and fast-forwarding. Only the dispatcher's
+#                                          `revertir` sets it, after checking that DEPLOY_REF is
+#                                          the previous release and the current one added no
+#                                          migrations.
+#   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
+#                                          dispatcher's `desplegar` sets it: the workflow runs
+#                                          `confirmar` only after its checks pass.
+#
+# Release files in storage/app/deploy (git-ignored):
+#   previous  the old HEAD, written just before HEAD moves: the release `revertir` may go back
+#             to. A revert deletes it, so a second `revertir` cannot roll forward again.
+#   deployed  the new HEAD once the deploy finished: what the dispatcher checks.
+#   commit    the commit the robot follows (POST /api/robot/v1/version). The robot never moves
+#             backwards, so with DEPLOY_CONFIRM=later only `confirmar` or `revertir` writes it.
 #
 # COMPOSER_BIN is used instead of COMPOSER because Composer reads the COMPOSER variable
 # as the name of the composer.json file.
@@ -30,8 +45,30 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 PHP="${PHP:-php}"
 COMPOSER_BIN="${COMPOSER_BIN:-composer}"
 
+MODE="${DEPLOY_MODE:-}"
+
 log() {
     printf '\n==> %s\n' "$1"
+}
+
+if [ -n "$MODE" ] && [ "$MODE" != revert ]; then
+    printf 'DEPLOY_MODE must be empty or revert, not %s\n' "$MODE" >&2
+    exit 64
+fi
+if [ "$MODE" = revert ] && [ -z "${DEPLOY_REF:-}" ]; then
+    printf 'DEPLOY_MODE=revert needs DEPLOY_REF\n' >&2
+    exit 64
+fi
+if [ -n "${DEPLOY_CONFIRM:-}" ] && [ "$DEPLOY_CONFIRM" != later ]; then
+    printf 'DEPLOY_CONFIRM must be empty or later, not %s\n' "$DEPLOY_CONFIRM" >&2
+    exit 64
+fi
+
+# Writes a release file atomically, so a reader never sees half a sha.
+write_release_file() { # <name> <sha>
+    mkdir -p storage/app/deploy
+    printf '%s\n' "$2" > "storage/app/deploy/$1.tmp"
+    mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
 }
 
 bring_up() {
@@ -48,14 +85,33 @@ fi
 # Whatever happens from here on, the site must not stay in maintenance mode.
 trap bring_up EXIT
 
-if [ -n "${DEPLOY_REF:-}" ]; then
-    log "Fast-forwarding to $DEPLOY_REF"
-    # Two commands, not `fetch && merge`: set -e ignores a failure on the left of &&.
+# A revert goes back to a commit that is already here, so it needs no network.
+# Separate commands, not `fetch && merge`: set -e ignores a failure on the left of &&.
+if [ "$MODE" != revert ]; then
+    log "Fetching origin"
     git fetch --quiet origin
-    git merge --ff-only "$DEPLOY_REF"
+fi
+
+if [ -n "${DEPLOY_REF:-}" ]; then
+    target="$(git rev-parse --verify "$DEPLOY_REF^{commit}")"
 else
-    log "Pulling latest code"
-    git pull --ff-only
+    target="$(git rev-parse --verify '@{upstream}^{commit}')"
+fi
+
+# A retry on the commit already checked out (a deploy that died halfway) keeps the file as is.
+current="$(git rev-parse HEAD)"
+if [ "$MODE" = revert ]; then
+    rm -f storage/app/deploy/previous
+elif [ "$current" != "$target" ]; then
+    write_release_file previous "$current"
+fi
+
+if [ "$MODE" = revert ]; then
+    log "Resetting to $target"
+    git reset --hard "$target"
+else
+    log "Fast-forwarding to $target"
+    git merge --ff-only "$target"
 fi
 
 log "Installing PHP dependencies"
@@ -73,8 +129,11 @@ log "Caching config, routes, views and events"
 # The robot asks the app which commit runs here (POST /api/robot/v1/version) and only
 # updates itself to that commit: the server always goes first.
 log "Recording the deployed commit"
-mkdir -p storage/app/deploy
-git rev-parse HEAD > storage/app/deploy/commit
+head="$(git rev-parse HEAD)"
+write_release_file deployed "$head"
+if [ "${DEPLOY_CONFIRM:-}" != later ]; then
+    write_release_file commit "$head"
+fi
 
 trap - EXIT
 bring_up

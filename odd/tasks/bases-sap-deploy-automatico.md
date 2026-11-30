@@ -25,7 +25,9 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
   - `previsualizar`;
   - `puede-desplegar`;
   - `desplegar <sha>`;
-  - `estado`.
+  - `estado [desde]`;
+  - `revertir <sha>` (added in T4);
+  - `confirmar <sha>` (added in the review of #103): the robot follows a release only once the workflow's checks passed.
 - `desplegar <sha>`:
   - takes a lock;
   - runs `git fetch`;
@@ -58,11 +60,11 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
 
 - [x] T1 `sap:puede-desplegar` artisan command (slots, nightly window, open runs), with tests. Route: Datos y API session. PR #96, merged at `579dd79`. Follow-ups (same timezone in both windows, reject an empty window, document that the guard cannot see the robot's extraction phase) go in a later PR.
 - [x] T2 Phase 0: `deploy/despachar.sh` (all orders; `desplegar` guarded), `tests/Deploy` tests with stubs, `.github/workflows/deploy-ping.yml` (`workflow_dispatch`, `ping` only), docs §12 with the user's one-time steps. Route: delegated writer.
-- [ ] T3 User: create the key, install the forced-command line, store the `BASES_SAP_DEPLOY_KEY` secret and the `known_hosts` variable, then authorize one `ping` run. If the runner cannot reach port 22, switch to the server-pull cron design (research §2.3 b').
-- [ ] T4 `deploy.yml` (Phase 1) on push to `main`. Route: delegated writer, after T1 to T3. It carries two review items from #98. First, `estado` must count only the errors since the deploy, not the whole day. Second, only the timestamp and exception class of each error line may reach the Actions log, never the message, because it can hold SAP data.
+- [x] T3 User: create the key, install the forced-command line, store the `BASES_SAP_DEPLOY_KEY` secret and the `known_hosts` variable, then authorize one `ping` run. If the runner cannot reach port 22, switch to the server-pull cron design (research §2.3 b'). Done 2026-11-30: `deploy-ping` run 46445551854 answered `ok`.
+- [x] T4 `deploy.yml` (Phase 1) on push to `main`. Route: delegated writer, after T1 to T3. It carries two review items from #98. First, `estado` must count only the errors since the deploy, not the whole day. Second, only the timestamp and exception class of each error line may reach the Actions log, never the message, because it can hold SAP data. Done in `17f02a7` (`estado [desde]`, `revertir <sha>`, `previous` and `DEPLOY_MODE=revert` in `deploy.sh`) and `fa2c11a` (`deploy.yml`, docs §12). The coordinator sets the `BASES_SAP_APP_URL` variable before the first run.
 - [ ] T5 `deploy/env-cambios`, the allowlist and `set-secret`. Route: delegated writer.
-- [ ] T6 Robot self-update and post-deploy complements; deployed-version endpoint. Route: Robot and Datos y API. The user approved the contract change on 2026-11-27 («Ambas piezas»). `deploy.sh` writes the deployed commit to `storage/app/deploy/commit` (git-ignored); `POST /api/robot/v1/version` reads it.
-- [ ] T7 Robot `--comparar` read-only mode and its aggregates endpoint, as the last step of each deploy and complement. Route: Robot and Datos y API, approved 2026-11-27. The `/totales` shape is fixed by the coordinator: groups by month (VENTAS), `actual` (CARTERA) or part (MAESTROS), with `filas`, `sumas` and `nulos`. Counts must match exactly; sums must match after rounding.
+- [x] T6 Robot self-update and post-deploy complements; deployed-version endpoint. Route: Robot and Datos y API. The user approved the contract change on 2026-11-27 («Ambas piezas»). `deploy.sh` writes the deployed commit to `storage/app/deploy/commit` (git-ignored); `POST /api/robot/v1/version` reads it. Done in #99 and #100.
+- [x] T7 Robot `--comparar` read-only mode and its aggregates endpoint, as the last step of each deploy and complement. Route: Robot and Datos y API, approved 2026-11-27. The `/totales` shape is fixed by the coordinator: groups by month (VENTAS), `actual` (CARTERA) or part (MAESTROS), with `filas`, `sumas` and `nulos`. Counts must match exactly; sums must match after rounding. Done in #99 and #100.
 - [ ] T8 Five deploys in a row with no user commands (success criterion).
 
 ## Acceptance
@@ -78,7 +80,15 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
 
 - 2026-11-27: coordinator review of T2 added two things. A lock older than 30 minutes is taken over, because nobody can remove it with a forced-command key: test RED (exit 75), then GREEN. `deploy.sh` now records the deployed commit. Dispatcher tests: 36 passed. `composer lint` green.
 - 2026-11-27: the `/code-review` of #98 found one important issue. A retry after a half-failed deploy said `already deployed`, because HEAD moves before migrate. It is fixed by also requiring `storage/app/deploy/commit` to equal the sha (test RED, then GREEN). `estado` now uses the Bogota date. Dispatcher tests: 37 passed.
+- 2026-11-30: T3 done by the user; the `deploy-ping` run 46445551854 reached port 22 and answered `ok`. T6 and T7 landed in #99 and #100.
+- 2026-11-30: T4 in `17f02a7` and `fa2c11a`. Dispatcher tests RED (54 tests: 44 passed, 9 failed, 1 error, all the new `estado [desde]`, `revertir` and `deploy.sh` behaviors), then GREEN (54 passed, 233 assertions). `composer lint` green; `composer test` 1091 passed, 2 skipped, on Windows. `deploy.yml` parses with PyYAML and every `run` block passes `bash -n`. The awk filter of `estado` also passes under `gawk --posix`. shellcheck is not installed locally. The workflow has not run yet: its first run is the merge of this PR.
+- Caveat for the first automatic deploy: the server still has the old `despachar.sh` and `deploy.sh`. The old `deploy.sh` writes `commit` (the robot follows at once) but neither `previous` nor `deployed`. So if a check fails, `revertir` refuses and the job asks for a hand revert. If every check passes, `confirmar` refuses (no `deployed`) and the summary says «desplegado pero sin confirmar». A rerun of Actions › Deploy with the same sha then runs the new `deploy.sh`, which writes `deployed`, and confirms. From the second deploy on, both work.
+- 2026-11-30: review of #103, three findings (branch merged with main at `171acc8`, plus the coordinator's `4e1feca` with `--abandoned=report`).
+  - The robot updated about 1 minute after `deploy.sh` wrote `commit`, before the checks ended, and a revert left it on the bad release. Now `deploy.sh` always writes `storage/app/deploy/deployed` (the finished-deploy marker the dispatcher checks), and writes `commit` only when `DEPLOY_CONFIRM` is not `later`. `desplegar` passes `later`. The new `confirmar <sha>` writes `commit` atomically once HEAD and `deployed` equal `<sha>`. `revertir` writes `deployed` and `commit` with the reverted sha. `deploy.yml` runs `confirmar` only when deploy, smoke and `estado` passed, and adds a «Confirmado» row.
+  - A revert deletes `previous`, so a second `revertir` cannot roll forward.
+  - The first step of `deploy.yml` stops unless `github.ref` is `refs/heads/main`.
+  - Dispatcher tests RED (61 tests: 49 passed, 12 failed), then GREEN (61 passed, 284 assertions). `composer lint` green; `composer test` 1098 passed, 2 skipped, on Windows. `deploy.yml` parses with PyYAML, and every `run` block passes `bash -n`.
 
 ## Next step
 
-PR for T2. Then the coordinator deploys #96 and this branch by hand so the server has the dispatcher and the guard, and the user does T3.
+PR for T4 (`feat/deploy-workflow`). Before it merges, the coordinator sets the `BASES_SAP_APP_URL` repository variable. Its merge is the first automatic deploy, and it starts T8.
