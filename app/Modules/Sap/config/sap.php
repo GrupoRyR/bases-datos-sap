@@ -71,6 +71,11 @@ return [
 
         // A taken request that has not finished by then expires.
         'taken_expires_minutes' => 30,
+
+        // When the server asks for PRODUCCION of SGX during the day, as
+        // "HH:MM" in the app timezone separated by commas; empty turns it off.
+        // A bad entry is skipped with a warning (sap.scheduled_produccion.bad_time).
+        'scheduled_produccion' => (string) env('BASES_SAP_PRODUCCION_PROGRAMADA', '10:00,18:00'),
     ],
 
     /*

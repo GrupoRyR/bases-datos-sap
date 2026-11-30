@@ -9,6 +9,7 @@ use App\Modules\Sap\Application\Panel\DatabaseMasterLookup;
 use App\Modules\Sap\Application\Panel\DatabaseRequestHistory;
 use App\Modules\Sap\Application\Panel\DatabaseStability;
 use App\Modules\Sap\Application\Requests\PlaceRequest;
+use App\Modules\Sap\Application\Requests\ScheduledProduccion;
 use App\Modules\Sap\Application\Requests\SettleRequests;
 use App\Modules\Sap\Console\CanDeployCommand;
 use App\Modules\Sap\Console\CreateAppKeyCommand;
@@ -104,5 +105,14 @@ final class SapServiceProvider extends ModuleServiceProvider
             ->name('sap:limpiar-nonces')
             ->everyTenMinutes()
             ->withoutOverlapping();
+
+        // Daytime PRODUCCION of SGX; the robot serves it in its per-minute check.
+        foreach (ScheduledProduccion::times((string) config('sap.requests.scheduled_produccion')) as $time) {
+            $schedule->call(fn () => app(ScheduledProduccion::class)->place())
+                ->name("sap:produccion-programada {$time}")
+                ->timezone((string) config('app.timezone'))
+                ->dailyAt($time)
+                ->withoutOverlapping();
+        }
     }
 }
