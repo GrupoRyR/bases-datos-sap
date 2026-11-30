@@ -323,16 +323,16 @@ La comparación con SAP no es parte del job: después de cada despliegue confirm
 
 Nadie abre el `.env` del servidor con `nano`. Los valores que no son secretos viajan en un PR y los aplica el despliegue; los secretos los pones tú en el servidor sin que se vean.
 
-**Un valor que no es secreto.** En tu PR, agrega a `deploy/env-cambios` una línea `CLAVE=valor` (los comentarios van con `#`). Al fusionar, `deploy.sh` corre `deploy/aplicar-env.sh` después de `composer install` y antes de `migrate` y `optimize`, así que `optimize` ya guarda la configuración nueva. Las reglas:
+**Un valor que no es secreto.** En tu PR, agrega a `deploy/env-cambios` una línea con el nombre de la clave, un signo igual y el valor (los comentarios van con `#`). Al fusionar, `deploy.sh` corre `deploy/aplicar-env.sh` después de `composer install` y antes de `migrate` y `optimize`, así que `optimize` ya guarda la configuración nueva. Las reglas:
 
 - La clave tiene que estar en `deploy/env-permitidas`. Para sumar una, el mismo PR (u otro antes) agrega su nombre a esa lista. Un nombre con `KEY`, `SECRET`, `PASS` o `TOKEN`, o que empiece con `DB_` o `MAIL_`, se rechaza aunque esté en la lista, y `tests/Feature/Deploy/EnvChangesTest.php` falla si alguien lo agrega.
 - El valor solo lleva letras, números, espacios y `_ . , : / @ + -`: nada de comillas, `$`, `` ` ``, `#` ni `\`. Si tiene espacios, va entre comillas dobles en el `.env`.
 - Una línea mala (clave fuera de la lista, valor con otro carácter, clave repetida) detiene todo sin tocar el `.env`, y el mensaje dice solo el número de línea y la clave. `previsualizar <sha>` hace la misma revisión antes del despliegue, con el `aplicar-env.sh` que ya corre en el servidor, así que el workflow se detiene sin entrar en mantenimiento.
 - `deploy.sh` vuelve a revisar el `env-cambios` y el `env-permitidas` de la versión nueva antes de mover HEAD, con el `aplicar-env.sh` de esa versión (o el del servidor si ella no trae uno). Si los rechaza, sale con error sin avanzar HEAD, sin escribir `previous` y sin tocar el `.env`: el sitio vuelve a subir con el código de siempre.
 - Reemplaza la línea de la clave o la agrega al final; el resto del `.env` queda igual, byte a byte. Escribe en un archivo temporal junto al `.env` y lo mueve encima, con el mismo modo del `.env`.
-- Un valor sin comillas seguido de espacio y un comentario (`CLAVE=valor # nota`) cuenta como `valor`: la línea queda tal cual y no se guarda `env.previous`. Un valor entre comillas con comentario se reescribe, como antes.
+- Un valor sin comillas seguido de un espacio y un comentario con `#` cuenta solo como el valor: la línea queda tal cual y no se guarda `env.previous`. Un valor entre comillas con comentario se reescribe, como antes.
 - Antes de cambiar algo guarda el `.env` anterior en `storage/app/deploy/env.previous` (modo 600). `revertir` lo vuelve a poner justo después de `git reset --hard`, antes de `composer install`, y lo borra; así, si `composer` falla, el código viejo ya tiene su `.env` viejo. Una versión que no cambia nada del `.env` borra el `env.previous` viejo, para que revertirla no traiga un `.env` más antiguo.
-- Solo imprime `CLAVE: cambia` o `CLAVE: igual`, nunca un valor. Correrlo dos veces no cambia nada la segunda.
+- Solo imprime el nombre de cada clave seguido de «cambia» o «igual», nunca un valor. Correrlo dos veces no cambia nada la segunda.
 
 `deploy/env-cambios` puede quedar con sus líneas después del despliegue: la siguiente vez dicen `igual`. Para volver a un valor anterior, cámbialo en otro PR.
 
