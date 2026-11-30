@@ -527,12 +527,19 @@ CABECERA_ARCHIVO = (
 # Consultas ya confirmadas con el catálogo de Segurex (17/11/2026): llevan esa nota en
 # vez de la cabecera de «VALIDAR CON DATOS REALES». Columnas exactas, en minúscula
 # o mayúscula tal como las guarda HANA.
-CONFIRMADAS_CON_CATALOGO = r"Columnas confirmadas con _CATALOGO\SEGUREX\columnas el 17/11/2026"
+CONFIRMADAS_CON_CATALOGO = "Columnas confirmadas con _CATALOGO\\"
 COLUMNAS_CONFIRMADAS = {
     "OSUL": ["ID", "RealName", "LogReason", "LogDetail", "Mac", "Machine",
              "StartDate", "StartTime", "EndDate", "EndTime"],
     "AUSR": ["logInstanc", "USERID", "USER_CODE", "U_NAME", "E_Mail", "SUPERUSER",
              "Locked", "updateDate"],
+    # From the 2026-11-29 catalog, the same in SGX and SDC: the names taken from the
+    # SAP B1 docs (GroupId, Father, AbsId in UPT1, IndCode) failed with error 260.
+    "UGR1": ["GroupLink", "PermId", "Permission"],
+    "OUPT": ["AbsId", "Name", "Options", "FathId", "VisOrder", "Levels", "IsItem", "Action",
+             "UserSign"],
+    "UPT1": ["PermId", "FormId", "VisOrder"],
+    "OIND": ["Code", "Name", "UserSign"],
 }
 OHEM_PERMITIDAS = {"empID", "firstName", "middleName", "lastName", "jobTitle", "position", "dept", "email"}
 RE_CLAVE = re.compile(r"PASS|PWD|CLAVE", re.IGNORECASE)
@@ -574,7 +581,7 @@ def test_usuarios_sin_columnas_de_claves(tabla: str):
 
 
 @pytest.mark.parametrize("tabla", list(COLUMNAS_CONFIRMADAS))
-def test_osul_y_ausr_traen_solo_las_columnas_confirmadas(tabla: str):
+def test_las_tablas_confirmadas_traen_solo_las_columnas_del_catalogo(tabla: str):
     [ruta] = [r for r in TABLAS_ARCHIVO if r.stem == tabla]
     # Lista cerrada: una columna nueva (contraseñas, llaves, hashes como ChkHash) falla aquí.
     assert _columnas(_texto(ruta)) == COLUMNAS_CONFIRMADAS[tabla]

@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+#
+# Forced-command dispatcher for the Bases de datos SAP deploy key. It runs ON THE SERVER and
+# is the only entry point of that key: its line in ~/.ssh/authorized_keys looks like
+#
+#   restrict,command="bash ~/bases-sap/deploy/despachar.sh" ssh-ed25519 AAAA... bases-sap-deploy
+#
+# so sshd ignores whatever the client asks to run and starts this script instead, with the
+# client's request in $SSH_ORIGINAL_COMMAND. Only this closed list of orders is accepted:
+#
+#   ping                   prints "ok"
+#   pendientes             migrations not run yet (artisan migrate:status --pending)
+#   puede-desplegar        artisan sap:puede-desplegar, exit code passed through
+#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD; never migrates
+#   desplegar <sha>        fast-forwards to <sha>, which must already be on origin/main, with deploy/deploy.sh;
+#                          the robot does not follow it until `confirmar`
+#   confirmar <sha>        after the checks pass: lets the robot follow the finished deploy <sha>
+#   estado [desde]       HEAD, maintenance mode and the log's errors of today, or since <desde>
+#                          (YYYYMMDDHHMMSS, Bogota time): only timestamp, level and exception class
+#   revertir <sha>         back to the previous release <sha>, only when the running one added no
+#                          migrations, with deploy/deploy.sh in DEPLOY_MODE=revert
+#
+# The request is never evaluated: it must match a strict character set, then it is split
+# into words and matched word by word. This script never reads, prints or sources .env.
+#
+# Exit codes: 64 order not allowed, 65 commit refused (also a revertir or confirmar whose
+# conditions do not hold, with the reason), 70 HEAD did not land on <sha>,
+# 75 try again later (lock held or sap:puede-desplegar refused).
+#
+# Overrides, for tests only: BASES_SAP_APP_DIR (default: the folder above this script),
+# PHP (default php) and DEPLOY_SCRIPT (default deploy/deploy.sh, relative to the app).
+
+set -euo pipefail
+
+APP_DIR="${BASES_SAP_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+PHP="${PHP:-php}"
+DEPLOY_SCRIPT="${DEPLOY_SCRIPT:-deploy/deploy.sh}"
+LOCK_DIR="$APP_DIR/storage/despachar.lock"
+
+refuse() { # <exit code> <message>
+    printf '%s\n' "$2" >&2
+    exit "$1"
+}
+
+not_allowed() { # [detail]
+    refuse 64 "order not allowed${1:+: $1}"
+}
+
+require_sha() {
+    [[ "$1" =~ ^[0-9a-f]{40}$ ]] || not_allowed "invalid sha"
+}
+
+# Release files in storage/app/deploy (see deploy/deploy.sh): previous, deployed and commit.
+release_file() { # <name>
+    cat "storage/app/deploy/$1" 2>/dev/null || true
+}
+
+# Atomic (tmp + mv): the app reads `commit` for the robot at any moment.
+write_release_file() { # <name> <sha>
+    mkdir -p storage/app/deploy
+    printf '%s\n' "$2" > "storage/app/deploy/$1.tmp"
+    mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
+}
+
+added_migrations() { # <from> <to>
+    git diff --name-only --diff-filter=A "$1" "$2" -- '*/migrations/*' 'database/migrations/*'
+}
+
+previsualizar() {
+    local sha="$1" files count=0
+    require_sha "$sha"
+
+    git fetch --quiet origin main
+    git cat-file -e "$sha^{commit}" 2>/dev/null || refuse 65 "unknown commit: $sha"
+
+    files="$(added_migrations HEAD "$sha")"
+    if [ -n "$files" ]; then
+        printf '%s\n' "$files"
+        count="$(printf '%s\n' "$files" | wc -l | tr -d ' ')"
+    fi
+
+    printf 'migrations: %s\n' "$count"
+}
+
+release_lock() {
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+
+take_lock() {
+    # A deploy takes a few minutes, so a lock older than 30 minutes was left by one that died.
+    # Nobody can remove it by hand: this key opens no shell.
+    if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -type d -mmin +30 2>/dev/null)" ]; then
+        printf 'removing a stale lock (older than 30 minutes)\n' >&2
+        rmdir "$LOCK_DIR"
+    fi
+
+    # mkdir is atomic: only one deploy gets the lock. The trap is set only once this run owns it.
+    mkdir "$LOCK_DIR" 2>/dev/null || refuse 75 "deploy already running (lock: storage/despachar.lock)"
+    trap release_lock EXIT
+}
+
+desplegar() {
+    local sha="$1" previous recorded head
+    require_sha "$sha"
+
+    take_lock
+
+    git fetch --quiet origin main
+
+    # The deploy key is a repository secret (GitHub Free), so any workflow could send any sha.
+    # The server only accepts commits that are already on main.
+    git merge-base --is-ancestor "$sha" origin/main 2>/dev/null \
+        || refuse 65 "commit is not on origin/main: $sha"
+
+    previous="$(git rev-parse HEAD)"
+
+    # deploy.sh moves HEAD before composer and migrate, and writes `deployed` only when it
+    # finishes. HEAD on <sha> alone may be a deploy that failed halfway: then it runs again.
+    recorded="$(release_file deployed)"
+    if [ "$previous" = "$sha" ] && [ "$recorded" = "$sha" ]; then
+        printf 'already deployed: %s\n' "$sha"
+        exit 0
+    fi
+
+    git merge-base --is-ancestor "$previous" "$sha" \
+        || refuse 65 "commit is not a fast-forward of HEAD ($previous): $sha"
+
+    "$PHP" artisan sap:puede-desplegar --no-ansi \
+        || refuse 75 "sap:puede-desplegar refused the deploy, try again later"
+
+    printf 'previous: %s\n' "$previous"
+
+    # DEPLOY_CONFIRM=later: the robot keeps following the old commit until `confirmar`.
+    DEPLOY_CONFIRM=later DEPLOY_REF="$sha" bash "$DEPLOY_SCRIPT"
+
+    head="$(git rev-parse HEAD)"
+    [ "$head" = "$sha" ] || refuse 70 "HEAD is $head after the deploy, expected $sha"
+
+    printf 'deployed: %s\n' "$sha"
+    printf 'next: check the app, then confirmar %s so the robot follows it\n' "$sha"
+    printf 'to revert: revertir %s (no migrations), or git revert %s on main and desplegar the new main commit (previous: %s)\n' "$previous" "$sha" "$previous"
+}
+
+# Lets the robot follow a release only once the checks after its deploy passed. The robot
+# never moves backwards, so it must never see a release that may still be reverted.
+confirmar() {
+    local sha="$1" head
+    require_sha "$sha"
+
+    take_lock
+
+    head="$(git rev-parse HEAD)"
+    if [ "$head" != "$sha" ] || [ "$(release_file deployed)" != "$sha" ]; then
+        refuse 65 "not a finished deploy on HEAD (storage/app/deploy/deployed): $sha"
+    fi
+
+    write_release_file commit "$sha"
+
+    printf 'confirmed: %s\n' "$sha"
+}
+
+revertir() {
+    local sha="$1" previous recorded head
+    require_sha "$sha"
+
+    # Under the lock, so no deploy can change HEAD or the release files while they are checked.
+    take_lock
+
+    # deploy.sh writes the old HEAD to storage/app/deploy/previous just before it moves HEAD,
+    # so only the release that ran right before this one can come back.
+    # A revert deletes it, so a second revertir cannot roll forward to the bad release.
+    previous="$(release_file previous)"
+    if [ -z "$previous" ] || [ "$sha" != "$previous" ]; then
+        refuse 65 "not the previous release (storage/app/deploy/previous): $sha"
+    fi
+
+    head="$(git rev-parse HEAD)"
+    recorded="$(release_file deployed)"
+    [ "$head" = "$recorded" ] \
+        || refuse 65 "HEAD ($head) is not a finished deploy (storage/app/deploy/deployed): revert by hand"
+
+    git cat-file -e "$sha^{commit}" 2>/dev/null || refuse 65 "unknown commit: $sha"
+
+    # A migration that already ran stays in the database: going back would leave the code
+    # older than the schema.
+    [ -z "$(added_migrations "$sha" HEAD)" ] || refuse 65 "migrations in the release: revert by hand"
+
+    printf 'reverting: %s -> %s\n' "$head" "$sha"
+
+    DEPLOY_CONFIRM=later DEPLOY_MODE=revert DEPLOY_REF="$sha" bash "$DEPLOY_SCRIPT"
+
+    head="$(git rev-parse HEAD)"
+    [ "$head" = "$sha" ] || refuse 70 "HEAD is $head after the revert, expected $sha"
+
+    # The robot never updated to the bad release (it was not confirmed), so `commit` lands
+    # where the robot already is. If someone had confirmed it, the robot stays put anyway.
+    write_release_file deployed "$sha"
+    write_release_file commit "$sha"
+
+    printf 'reverted: %s\n' "$sha"
+}
+
+# Prints, for every ERROR line of the given logs stamped at or after <since> (YYYYMMDDHHMMSS),
+# only "[timestamp] level class". The message is never printed: it can carry SAP data, and
+# these lines end up in the GitHub Actions log.
+error_lines() { # <since> <log>...
+    local since="$1"
+    shift
+
+    awk -v since="$since" '
+        function unescape(s,    out, j) {
+            # The context is JSON, so each backslash of the class name is written twice.
+            out = ""
+            while ((j = index(s, "\\\\")) > 0) {
+                out = out substr(s, 1, j)
+                s = substr(s, j + 2)
+            }
+            return out s
+        }
+
+        # Laravel line: [2026-11-27 10:00:00] production.ERROR: message {"exception":"[object] (Class(code: 0): ...
+        /^\[[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\] [^ ]+\.ERROR:/ {
+            stamp = substr($0, 2, 19)
+            key = stamp
+            gsub(/[^0-9]/, "", key)
+            if (key < since) {
+                next
+            }
+
+            level = $3
+            sub(/:$/, "", level)
+
+            # The context comes after the message, so the last match is the real one.
+            class = "(sin clase)"
+            marker = "\"exception\":\"[object] ("
+            rest = $0
+            while ((i = index(rest, marker)) > 0) {
+                rest = substr(rest, i + length(marker))
+                if (match(rest, /^[A-Za-z0-9_\\]+\(code:/)) {
+                    class = unescape(substr(rest, 1, RLENGTH - 6))
+                }
+            }
+
+            print "[" stamp "] " level " " class
+        }
+    ' "$@"
+}
+
+estado() {
+    local since="${1:-}" label since_day file day matches="" count=0
+    local logs=()
+
+    # Laravel names and stamps its logs in app.timezone (Bogota); the server clock may not be.
+    if [ -n "$since" ]; then
+        [[ "$since" =~ ^[0-9]{14}$ ]] || not_allowed "invalid start moment, expected YYYYMMDDHHMMSS"
+        label="errors since $since"
+    else
+        since="$(TZ=America/Bogota date +%Y%m%d)000000"
+        label='errors today'
+    fi
+
+    printf 'head: %s\n' "$(git rev-parse HEAD)"
+
+    if [ -e storage/framework/down ]; then
+        echo 'maintenance: on'
+    else
+        echo 'maintenance: off'
+    fi
+
+    # The daily channel writes laravel-<date>.log; the single channel, laravel.log.
+    since_day="${since:0:4}-${since:4:2}-${since:6:2}"
+    for file in storage/logs/laravel-*.log; do
+        day="${file#storage/logs/laravel-}"
+        day="${day%.log}"
+        if [ -f "$file" ] && ! [[ "$day" < "$since_day" ]]; then
+            logs+=("$file")
+        fi
+    done
+    if [ -f storage/logs/laravel.log ]; then
+        logs+=(storage/logs/laravel.log)
+    fi
+
+    if [ "${#logs[@]}" -gt 0 ]; then
+        matches="$(error_lines "$since" "${logs[@]}")"
+    fi
+    if [ -n "$matches" ]; then
+        count="$(printf '%s\n' "$matches" | wc -l | tr -d ' ')"
+    fi
+
+    printf '%s: %s\n' "$label" "$count"
+
+    if [ "$count" -gt 0 ]; then
+        printf '%s\n' "$matches" | tail -n 5 | cut -c1-200
+    fi
+}
+
+order="${SSH_ORIGINAL_COMMAND:-}"
+
+# Lowercase letters, digits and hyphens, single spaces between words: no shell metacharacter,
+# quote, glob, tab or newline gets past this check.
+[[ "$order" =~ ^[a-z0-9-]+( [a-z0-9-]+)*$ ]] || not_allowed
+
+read -r -a words <<< "$order"
+
+cd "$APP_DIR"
+
+case "${words[0]} ${#words[@]}" in
+    'ping 1') echo ok ;;
+    'pendientes 1') exec "$PHP" artisan migrate:status --pending --no-ansi ;;
+    'puede-desplegar 1') exec "$PHP" artisan sap:puede-desplegar --no-ansi ;;
+    'previsualizar 2') previsualizar "${words[1]}" ;;
+    'desplegar 2') desplegar "${words[1]}" ;;
+    'estado 1') estado ;;
+    'estado 2') estado "${words[1]}" ;;
+    'revertir 2') revertir "${words[1]}" ;;
+    'confirmar 2') confirmar "${words[1]}" ;;
+    *) not_allowed ;;
+esac
