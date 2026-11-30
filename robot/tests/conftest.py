@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import autoactualizar
+import bloqueo
 import config
 import hana
 import registro
@@ -36,6 +37,16 @@ def _real_prohibido(que: str):
     return prohibido
 
 
+class _VolcadoFalso:
+    """Stands in for the faulthandler module inside registro: records each enable()."""
+
+    def __init__(self) -> None:
+        self.activado: list[tuple] = []
+
+    def enable(self, file, all_threads: bool = True) -> None:
+        self.activado.append((file, all_threads))
+
+
 @pytest.fixture(autouse=True)
 def aislar_entorno(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Apunta el .env a un archivo inexistente y las carpetas a tmp_path.
@@ -57,7 +68,15 @@ def aislar_entorno(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(autoactualizar, "lanzador_por_defecto", _real_prohibido("el proceso nuevo"))
     monkeypatch.setattr(autoactualizar, "RUTA_COMPLEMENTOS", tmp_path / "complementos.toml")
     monkeypatch.setattr(run_robot, "_comparacion_diaria", lambda *args, **kwargs: None, raising=False)
+    # The lock files of the tests carry made-up pids (4242, 999): by default their owner is
+    # alive, so only the 3-hour rule applies. A test of a dead owner patches this.
+    monkeypatch.setattr(bloqueo, "proceso_vivo", lambda pid, desde: True, raising=False)
+    # Native crashes (registro.configurar): recorded here, never redirected away from pytest's own.
+    monkeypatch.setattr(registro, "faulthandler", _VolcadoFalso(), raising=False)
+    monkeypatch.setattr(registro, "_VOLCADO", None, raising=False)
     yield
+    if getattr(registro, "_VOLCADO", None) is not None:
+        registro._VOLCADO.close()
     _limpiar_variables()
     # registro.configurar() no vuelve a configurar un logger con handlers: los de una prueba
     # que corrió el robot apuntarían al robot.log de otra carpeta temporal.

@@ -114,6 +114,20 @@ OPCIONES_COMPLEMENTO = {"complemento-ventas": ("--desde", "--hasta", "--empresa"
 log = registro.obtener("robot")
 
 
+def avisar_candado_huerfano(cfg: Config, candado: bloqueo.Bloqueo) -> None:
+    """If the lock was taken from a dead process (bloqueo.Bloqueo.huerfano), alerts by email:
+    that run ended without a line in the log, so nobody would notice otherwise."""
+    if candado.huerfano is None:
+        return
+    mensaje = (
+        f"La ejecución anterior del robot (pid {candado.huerfano.get('pid')}, desde "
+        f"{candado.huerfano.get('tomado_en')}) murió sin terminar ni soltar el candado. Su último paso "
+        f"está al final de robot.log; si fue un cierre nativo, la pila está en "
+        f"logs\\{registro.ARCHIVO_FALLOS_NATIVOS}. Revisa también que la VPN no haya quedado arriba."
+    )
+    notificar.avisar_fallos(cfg.alertas, [("CANDADO", mensaje)])
+
+
 def guardar_estado(**datos: Any) -> None:
     """Estado local de la última ejecución. Nunca lleva datos de SAP."""
     try:
@@ -649,6 +663,7 @@ def main(
         log.warning("Ejecución cancelada por el usuario.")
         return 130
 
+    avisar_candado_huerfano(cfg, candado)
     try:
         return _ejecutar(
             cfg, args, modo, empresas, inicio, avisar=avisar, fabrica_api=fabrica_api,

@@ -297,6 +297,7 @@ def main(
     if not candado.tomar():
         log.debug("Otro proceso del robot tiene el candado; esta revisión se salta.")
         return 0
+    run_robot.avisar_candado_huerfano(cfg, candado)
     try:
         api = fabrica_api(cfg.api)
         if _autoactualizar(cfg, api, ahora=ahora, git=git):
