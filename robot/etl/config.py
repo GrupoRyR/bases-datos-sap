@@ -43,10 +43,10 @@ CUENTAS_CXP_POR_DEFECTO: dict[str, tuple[str, ...]] = {
 CXP_EXCLUIR_ASIENTOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("143851",), "SDC": ()}
 # Valor de HANA_<EMP>_CXP_EXCLUIR_ASIENTOS para no excluir ningún asiento.
 NINGUNO = "ninguno"
-# Conjuntos que el robot no manda en la nocturna ni compara por defecto hasta que su
-# variable diga true: así el robot puede llegar antes que el servidor que los recibe. Una
-# solicitud del conjunto o un --comparar --conjunto explícito sí corren (si llega una
-# solicitud, el servidor ya lo admite).
+# Conjuntos con interruptor: encendidos por defecto (variable ausente o vacía). Con su
+# variable en false (0, no...) el robot no los manda en la nocturna ni los compara por
+# defecto. Una solicitud del conjunto o un --comparar --conjunto explícito sí corren (si
+# llega una solicitud, el servidor ya lo admite).
 INTERRUPTORES: dict[str, str] = {"CUENTAS_POR_PAGAR": "BASES_SAP_CUENTAS_POR_PAGAR"}
 # Carpeta real del PC de TI, fuera del repo. En otro PC se pone BASES_SAP_CSV_DIR (LEEME).
 CSV_DIR_POR_DEFECTO = r"C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS"
@@ -156,9 +156,10 @@ def variable_cxp_excluir_asientos(empresa: str) -> str:
 
 
 def _encendidos() -> frozenset[str]:
-    """Conjuntos de INTERRUPTORES con su variable en true (1, si, yes...). Cualquier otro
-    valor, o ninguno, los deja apagados."""
-    return frozenset(c for c, nombre in INTERRUPTORES.items() if _bool(os.getenv(nombre), False))
+    """Conjuntos de INTERRUPTORES encendidos: por defecto todos (variable ausente o vacía).
+    Para apagar uno, su variable en false (0, no...); cualquier valor que no sea true (1,
+    si, yes...) lo apaga."""
+    return frozenset(c for c, nombre in INTERRUPTORES.items() if _bool(os.getenv(nombre), True))
 
 
 def _texto(nombre: str, por_defecto: str = "") -> str:

@@ -108,7 +108,12 @@ def reloj() -> RelojFalso:
 
 @pytest.fixture
 def entorno_completo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Variables mínimas para que Config.validar() pase. Devuelve la ruta del CLI falso."""
+    """Variables mínimas para que Config.validar() pase. Devuelve la ruta del CLI falso.
+
+    CUENTAS_POR_PAGAR va encendido por defecto; aquí se apaga explícitamente para que las
+    pruebas de los demás conjuntos vean solo los suyos. Las de cuentas por pagar lo encienden
+    (o borran la variable para probar el valor por defecto).
+    """
     cli = tmp_path / "sccli.exe"
     cli.write_text("", encoding="utf-8")
     valores = {
@@ -125,6 +130,7 @@ def entorno_completo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "BASES_SAP_API_URL": "https://bases.prueba.test/",
         "BASES_SAP_ROBOT_KEY_ID": "r2026a",
         "BASES_SAP_ROBOT_SECRET": "secreto-robot-de-prueba",
+        "BASES_SAP_CUENTAS_POR_PAGAR": "false",
     }
     for nombre, valor in valores.items():
         monkeypatch.setenv(nombre, valor)

@@ -1,9 +1,10 @@
 """CUENTAS_POR_PAGAR (contract §14), with fakes: the two parts, the per-company filter, the
-switch that keeps the dataset out of the nightly run until the server supports it, the CSV
-folder, the empty-part rule and --comparar.
+switch (on by default; false keeps the dataset out of the nightly run), the CSV folder, the
+empty-part rule and --comparar.
 """
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -141,14 +142,32 @@ def test_sin_cuentas_no_corre(monkeypatch):
 # --- The switch (gate) and the runs (§14.3) --------------------------------------------------------
 
 
-def test_el_interruptor_esta_apagado_por_defecto(entorno_completo):
-    assert config.cargar_config().conjuntos_encendidos == frozenset()
+def _apagar(monkeypatch) -> None:
+    """Turns the switch off explicitly: it is on when the variable is missing or empty."""
+    monkeypatch.setenv("BASES_SAP_CUENTAS_POR_PAGAR", "false")
 
 
-@pytest.mark.parametrize("valor", ["true", "1", "si"])
+def _sin_variable(monkeypatch) -> None:
+    """Removes the switch's variable (entorno_completo sets it to false) to test the default."""
+    monkeypatch.delenv("BASES_SAP_CUENTAS_POR_PAGAR", raising=False)
+    assert "BASES_SAP_CUENTAS_POR_PAGAR" not in os.environ
+
+
+def test_el_interruptor_esta_encendido_por_defecto(entorno_completo, monkeypatch):
+    _sin_variable(monkeypatch)
+    assert config.cargar_config().conjuntos_encendidos == frozenset({CONJUNTO})
+
+
+@pytest.mark.parametrize("valor", ["", "  ", "true", "1", "si", " TRUE "])
 def test_el_interruptor_enciende_cuentas_por_pagar(entorno_completo, monkeypatch, valor):
     monkeypatch.setenv("BASES_SAP_CUENTAS_POR_PAGAR", valor)
     assert config.cargar_config().conjuntos_encendidos == frozenset({CONJUNTO})
+
+
+@pytest.mark.parametrize("valor", ["false", "0", "no", "n", " False "])
+def test_en_false_el_interruptor_apaga_cuentas_por_pagar(entorno_completo, monkeypatch, valor):
+    monkeypatch.setenv("BASES_SAP_CUENTAS_POR_PAGAR", valor)
+    assert config.cargar_config().conjuntos_encendidos == frozenset()
 
 
 def test_la_nocturna_no_trae_cuentas_por_pagar_sin_el_interruptor():
@@ -210,7 +229,8 @@ def _iniciadas(e) -> list[dict]:
     return [p.datos for p in e.servidor.peticiones_a("iniciar") if p.datos and p.datos["conjunto"] == CONJUNTO]
 
 
-def test_sin_el_interruptor_nada_toca_cuentas_por_pagar(entorno, correos):
+def test_con_el_interruptor_apagado_nada_toca_cuentas_por_pagar(entorno, correos, monkeypatch):
+    _apagar(monkeypatch)
     e = entorno
     assert _main(e, "--completa") == 0
     assert _main(e, "--comparar", dormir=_no_dormir) == 0
@@ -279,8 +299,10 @@ def test_las_cuentas_no_aceptan_ninguno(entorno_completo, monkeypatch):
         cfg.validar()
 
 
-def test_sin_el_interruptor_una_solicitud_tomada_en_la_nocturna_falla_con_el_motivo(entorno, correos):
+def test_con_el_interruptor_apagado_una_solicitud_tomada_en_la_nocturna_falla_con_el_motivo(
+        entorno, correos, monkeypatch):
     # Before, it got no run and expired in silence (review of #108).
+    _apagar(monkeypatch)
     e = entorno
     e.servidor.encolar_solicitud({"id": 70, "empresa": "SDC", "conjunto": CONJUNTO, "parte": None, "desde": {}})
     assert _main(e, "--completa") == 1
@@ -300,6 +322,17 @@ def test_con_el_interruptor_una_solicitud_tomada_en_la_nocturna_va_en_su_corrida
     assert [(c.empresa, c.tipo, c.estado, c.solicitudes) for c in e.servidor.corridas.values()
             if c.conjunto == CONJUNTO] == [("SGX", "completa", "cerrada", []), ("SDC", "completa", "cerrada", [71])]
     assert e.servidor.estado_solicitudes[71] == "terminada"
+
+
+def test_sin_la_variable_la_nocturna_y_la_comparacion_llevan_cuentas_por_pagar(entorno, correos, monkeypatch):
+    _sin_variable(monkeypatch)
+    e = entorno
+    assert _main(e, "--completa") == 0
+    assert [(c["empresa"], c["tipo"]) for c in _iniciadas(e)] == [("SGX", "completa"), ("SDC", "completa")]
+    assert _main(e, "--comparar", dormir=_no_dormir) == 0
+    assert [p.datos["empresa"] for p in e.servidor.peticiones_a("totales") if p.datos["conjunto"] == CONJUNTO] == [
+        "SGX", "SDC"]
+    assert comparar.conjuntos_por_defecto(config.cargar_config()) == comparar.CONJUNTOS
 
 
 def test_la_lista_de_interruptores_esta_en_un_solo_lugar():
@@ -352,7 +385,9 @@ def test_cuentas_por_pagar_vacia_no_se_envia(entorno, correos, monkeypatch):
     assert any("cuentas_por_pagar llegó con 0 filas" in m for fallos in correos for _, m in fallos)
 
 
-def test_comparar_con_conjunto_explicito_compara_aunque_el_interruptor_este_apagado(entorno, correos):
+def test_comparar_con_conjunto_explicito_compara_aunque_el_interruptor_este_apagado(entorno, correos,
+                                                                                  monkeypatch):
+    _apagar(monkeypatch)
     e = entorno
     _main(e, "--comparar", "--conjunto", CONJUNTO, dormir=_no_dormir)
     assert [(p.datos["conjunto"], p.datos["empresa"]) for p in e.servidor.peticiones_a("totales")] == [
