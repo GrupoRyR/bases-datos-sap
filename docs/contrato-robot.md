@@ -92,7 +92,7 @@ Una corrida lleva un conjunto de una empresa. Los datos de una corrida no se ven
 - En una corrida `completa` todas las partes del conjunto van, y van en modo `todo`. Única excepción: `SDC` (Derivados) todavía no tiene una lista de precios pública, así que su corrida `completa` de `MAESTROS` puede omitir `precios`; al cerrar no se inactiva nada por esa ausencia. `SGX` siempre la envía.
 - `empresa`: `SGX` o `SDC`. `PRODUCCION` es solo de `SGX`: una corrida de `SDC` da 422 (§12).
 - `solicitudes`: ids de las solicitudes que atiende (§7). Vacío en una corrida `completa` sin solicitudes. Cada id debe estar `tomada`, ser de la misma empresa y conjunto, y pedir partes incluidas en `partes`; si no, 422.
-- `fecha_corte`: solo en `CARTERA`; en los demás conjuntos, 422 (también en `PEDIDOS` y `PRODUCCION`, §11 y §12). En la `completa` nocturna, el día anterior; en una `solicitud`, hoy.
+- `fecha_corte`: solo en `CARTERA` y `CUENTAS_POR_PAGAR` (§14.3); en los demás conjuntos, 422 (también en `PEDIDOS` y `PRODUCCION`, §11 y §12). En la `completa` nocturna, el día anterior; en una `solicitud`, hoy.
 - `ventana_desde`: solo en `VENTAS` y `PRODUCCION`, donde es obligatoria; en los demás conjuntos, 422 (también en `PEDIDOS`, §11). El primer día de la ventana que trajo la consulta, calculado en HANA (§10.1). En `VENTAS` va entre hoy menos 40 días y mañana (§10.1), salvo en una corrida `historico` o `complemento`, donde es el primer día de un mes (§10.4 y §10.5); en `PRODUCCION`, entre `2026-01-01` y mañana (§12.3).
 - `ventana_hasta`: el último día que trae una corrida `historico` o `complemento` (§10.4 y §10.5), obligatorio en ellas. En cualquier otro tipo, 422.
 - `extraida_en`: cuándo terminó la consulta a SAP.
@@ -316,6 +316,7 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 | Robot | `BASES_SAP_API_URL` | Base de la app, p. ej. `https://<subdominio>` |
 | Robot | `BASES_SAP_ROBOT_KEY_ID`, `BASES_SAP_ROBOT_SECRET` | Su llave |
 | Robot | `BASES_SAP_CSV_DIR` | Carpeta de CSV, fuera del repo |
+| Robot | `BASES_SAP_CUENTAS_POR_PAGAR` | `true` para que la nocturna y la comparación diaria incluyan CUENTAS_POR_PAGAR (§14). Por defecto `false`, hasta que el servidor reciba el conjunto |
 | Robot | `HANA_<EMP>_CUENTAS_CXP` | Cuentas de proveedores de CUENTAS_POR_PAGAR, separadas por comas (§14.1). Opcional: sin ella, las de §14.1 |
 | Robot | `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` | `TransId` que CUENTAS_POR_PAGAR no trae, separados por comas (§14.1). Opcional: sin ella, los de §14.1 |
 
