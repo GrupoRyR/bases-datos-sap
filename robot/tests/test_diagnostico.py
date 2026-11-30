@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -34,8 +35,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert fallos == []
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
-    partes = [*esquema.PARTES, "listas_precios"]
-    # PRODUCCION es solo de SGX (contrato §12): Derivados no la consulta.
+    partes = [*esquema.PARTES, "listas_precios", "produccion_fechas"]
+    # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
         if emp == "SGX" or not p.startswith("produccion_")
@@ -183,3 +184,49 @@ def test_retencion_de_90_dias(escenario):
     vieja.write_text("x", encoding="utf-8")
     _correr(e, ("SGX",))
     assert not vieja.exists()
+
+
+FECHAS = "diagnostico/produccion_fechas"
+
+
+def _textos_del_log(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_fechas_de_produccion_solo_en_segurex_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    assert [x.tipo for x in e.hana.de("SGX", parte=FECHAS)] == ["todo"]
+    assert not e.hana.de("SDC", parte=FECHAS)
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fechas" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+        "relacion;documentos", "igual;4", "un_dia_antes;21",
+    ]
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "produccion_fechas").exists()
+    fechas = _fila(_resumen(e), "SGX", "produccion_fechas")
+    assert (fechas["conjunto"], fechas["filas"], fechas["conteo_sap"], fechas["error"]) == (
+        "DIAGNOSTICO", "2", "", "")
+    # El caso sin documentos sale en 0; solo conteos, nunca cantidades ni artículos.
+    assert ("Fechas de producción SGX (entradas de producto terminado creadas en los últimos 30 días): "
+            "igual=4, un_dia_antes=21, otra=0.") in _textos_del_log(caplog)
+    assert not [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SDC")]
+    revisar_fases(e.linea)
+
+
+def test_fechas_de_produccion_que_fallan_quedan_en_el_resumen_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", FECHAS))
+    e.hana.texto_de_falla = "invalid column name 'CreateDate'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX produccion_fechas: Error ejecutando la consulta "
+                                      "'SGX produccion_fechas'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    fechas = _fila(resumen, "SGX", "produccion_fechas")
+    assert fechas["filas"] == "" and fechas["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fechas").exists()
+    assert _fila(resumen, "SGX", "listas_precios")["error"] == ""
+    assert _fila(resumen, "SGX", "produccion_terminado")["error"] == ""
+    assert not [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SGX (")]
