@@ -34,10 +34,11 @@ py -3.14 -m venv .venv
 
 3. Los precios salen de la lista pública de cada empresa, buscada por **número** (no por nombre): `HANA_SGX_LISTA_PRECIOS` (por defecto `1`) y `HANA_SDC_LISTA_PRECIOS` (vacía: Derivados todavía no tiene lista pública). Sin número, esa empresa manda su MAESTROS sin la parte `precios` (contrato §4.1): la nocturna no falla y no consulta precios. Una solicitud de solo precios de esa empresa falla al instante, en la nocturna o en la revisión de cada minuto, con un mensaje que dice qué variable poner; no arrastra a las solicitudes de todo MAESTROS de la misma empresa. Cuando Derivados defina su lista, pon su número en `HANA_SDC_LISTA_PRECIOS` y los precios vuelven solos.
 4. La cartera sale de las cuentas contables de cada empresa: `HANA_SGX_CUENTAS_CARTERA` (por defecto `13050505,13050510,13051005`; la 13050510 es «Deudores comerciales difícil cobro» y con ella la cartera cuadra con el informe de cartera por edades de SAP) y `HANA_SDC_CUENTAS_CARTERA` (por defecto `13050501,13051005`), separadas por coma y solo dígitos. Casi nunca hay que tocarlas.
-5. Las ventas (facturas, notas débito y notas crédito de clientes) salen de la consulta del gestor de cartera, copiada en `queries\ventas\ventas.sql` con una sola columna propia más: `Ganancia bruta` (`GrssProfit` de `INV1`/`RIN1`, con signo), que cuadra con la del Análisis de ventas de SAP al peso. No llevan variables: en Derivados el robot cambia el id del pedido de la app (`U_SGX_IdPedidoApp`, que solo existe en Segurex) por un vacío.
-6. Los pedidos abiertos (líneas de pedidos de clientes con cantidad pendiente) salen de `queries\pedidos\pedidos.sql`. Tampoco llevan variables: en Derivados el robot cambia el id del pedido de la app (`U_SGX_IdPedidoApp`) y la familia (`U_GSP_FAMILIA`), que solo existen en Segurex, por un vacío.
+5. Las cuentas por pagar (contrato §14) salen de las cuentas de proveedores de cada empresa: `HANA_SGX_CUENTAS_CXP` (por defecto `22050505,22100505`, proveedores nacionales y del exterior) y `HANA_SDC_CUENTAS_CXP` (por defecto `22050550,22100505`). `HANA_SGX_CXP_EXCLUIR_ASIENTOS` (por defecto `143851`, decisión de tesorería) y `HANA_SDC_CXP_EXCLUIR_ASIENTOS` (por defecto ninguno) son los asientos (`TransId`) que no se traen. Separados por coma y solo dígitos; vacías, valen los de por defecto. El conjunto va apagado hasta que el servidor lo reciba: ver «Cuentas por pagar».
+6. Las ventas (facturas, notas débito y notas crédito de clientes) salen de la consulta del gestor de cartera, copiada en `queries\ventas\ventas.sql` con una sola columna propia más: `Ganancia bruta` (`GrssProfit` de `INV1`/`RIN1`, con signo), que cuadra con la del Análisis de ventas de SAP al peso. No llevan variables: en Derivados el robot cambia el id del pedido de la app (`U_SGX_IdPedidoApp`, que solo existe en Segurex) por un vacío.
+7. Los pedidos abiertos (líneas de pedidos de clientes con cantidad pendiente) salen de `queries\pedidos\pedidos.sql`. Tampoco llevan variables: en Derivados el robot cambia el id del pedido de la app (`U_SGX_IdPedidoApp`) y la familia (`U_GSP_FAMILIA`), que solo existen en Segurex, por un vacío.
 
-7. La carpeta de los CSV es `BASES_SAP_CSV_DIR`. Si no la pones, el robot usa `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS`, la carpeta real del PC de TI. En cualquier otro PC ponla siempre a mano, con una ruta **fuera del repo**: los CSV traen datos de SAP y nunca se suben a Git.
+8. La carpeta de los CSV es `BASES_SAP_CSV_DIR`. Si no la pones, el robot usa `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS`, la carpeta real del PC de TI. En cualquier otro PC ponla siempre a mano, con una ruta **fuera del repo**: los CSV traen datos de SAP y nunca se suben a Git.
 
 El `.env` nunca se sube a Git. Los CSV quedan en `BASES_SAP_CSV_DIR`, fuera del repo.
 
@@ -74,6 +75,7 @@ Con lo que dejan en `_CATALOGO` y `_DIAGNOSTICO`, revisa lo que las consultas ma
 - [ ] Las ventas de cada empresa (`_DIAGNOSTICO\<empresa>\ventas`) contra el informe de ventas de SAP, por mes de `fecha_contabilizacion`, y lo que la consulta marca como `VALIDAR CON DATOS REALES` (el campo `U_SGX_IdPedidoApp` en Segurex, el pedido, el costo y el precio de lista). El resumen muestra el `ventana_desde` que dio HANA.
 - [ ] Los pedidos de cada empresa (`_DIAGNOSTICO\<empresa>\pedidos`) contra el informe estándar de pedidos de cliente pendientes de SAP, sacado a la misma hora: líneas, pedidos y valor pendiente (`total_pendiente`), con los pedidos en otra moneda aparte. Y lo que la consulta marca como `VALIDAR CON DATOS REALES`: `U_SGX_IdPedidoApp` en `ORDR` y `U_GSP_FAMILIA` en `OITM` de Segurex, `LineTotal` y `GrssProfit` en pesos en un pedido en otra moneda, y `unitMsr` lleno en las dos empresas.
 - [ ] PRODUCCION (`_DIAGNOSTICO\SGX\produccion_*`) contra las consultas originales del tablero, como dice el §12 del contrato, y lo que las consultas marcan como `VALIDAR CON DATOS REALES`: que `BELNR_ID`, `BELPOS_ID` y `POS_ID` sean enteros, que el despiece y las rutas no repitan su llave, qué deja una entrada de producto terminado anulada y cuánto tarda la consulta de costos.
+- [ ] CUENTAS_POR_PAGAR (`_DIAGNOSTICO\<empresa>\cuentas_por_pagar` y `saldos_favor`), antes de encender `BASES_SAP_CUENTAS_POR_PAGAR` (contrato §14.6): Segurex contra CxPWeb a la misma hora (filas y `por_pagar` por cuenta) y Derivados contra el informe «Antigüedad de saldos de proveedores» de SAP (total por pagar y proveedores con saldo, por cuenta). Que `trans_id` + `no_plazo` no se repitan.
 - [ ] Los nombres de columna del archivo (`queries\archivo`) contra `_CATALOGO\<empresa>\columnas`.
 - [ ] El tamaño de `ADOC`, `ADO1`, `AJDT` y `AJD1` en `_CATALOGO\<empresa>\tablas` antes de activar `BASES_SAP_ARCHIVO_HISTORIAL_DOCUMENTOS`.
 
@@ -93,24 +95,24 @@ Todos se corren desde `robot\etl` con el Python del `.venv`.
 
 | Comando | Qué hace | Usa la API |
 |---|---|---|
-| `run_robot.py --completa` | Nocturna: MAESTROS, CARTERA, VENTAS y PEDIDOS de las dos empresas, PRODUCCION de Segurex, la foto diaria de cartera y los registros del archivo. Toma también las solicitudes listas. Si salió bien, al final hace la comparación diaria con SAP (ver «Comparación con SAP») | Sí |
+| `run_robot.py --completa` | Nocturna: MAESTROS, CARTERA, VENTAS y PEDIDOS de las dos empresas, PRODUCCION de Segurex, CUENTAS_POR_PAGAR de las dos empresas si `BASES_SAP_CUENTAS_POR_PAGAR=true` (ver «Cuentas por pagar»), la foto diaria de cartera y los registros del archivo. Toma también las solicitudes listas. Si salió bien, al final hace la comparación diaria con SAP (ver «Comparación con SAP») | Sí |
 | `run_robot.py --archivo fotos` | Domingo: fotos de las tablas del archivo y el catálogo | No |
 | `run_robot.py --archivo registros` | Solo los registros del archivo (auditoría y tasas de cambio) | No |
 | `run_robot.py --catalogo` | Solo el catálogo de tablas y columnas | No |
 | `run_robot.py --carga-produccion --desde AAAA-MM-DD` | Una vez, a mano: PRODUCCION de Segurex desde esa fecha (ver «Producción») | Sí |
 | `run_robot.py --historico-ventas --desde AAAA-MM` | Una vez, a mano: VENTAS mes por mes antes de la ventana nocturna (ver «Histórico de ventas») | Sí |
 | `run_robot.py --complemento-ventas --desde AAAA-MM` | A mano: llena `kilos` y `codigo_envio` de VENTAS mes por mes, como el histórico (ver «Complemento de ventas») | Sí |
-| `run_robot.py --diagnostico` | Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS y PRODUCCION (solo Segurex) con sus conteos; no envía nada | No |
-| `run_robot.py --comparar` | Solo lee: compara los totales de MAESTROS, CARTERA y VENTAS (o los de `--conjunto`) en SAP con los de la app y guarda el resultado en la app (ver «Comparación con SAP») | Sí |
+| `run_robot.py --diagnostico` | Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo Segurex) y CUENTAS_POR_PAGAR con sus conteos; no envía nada | No |
+| `run_robot.py --comparar` | Solo lee: compara los totales de MAESTROS, CARTERA, VENTAS y, si está encendido, CUENTAS_POR_PAGAR (o los de `--conjunto`) en SAP con los de la app y guarda el resultado en la app (ver «Comparación con SAP») | Sí |
 | `run_robot.py --tras-despliegue` | Lo lanza solo la revisión de cada minuto: corre los complementos pendientes de `complementos.toml` y al final la comparación de VENTAS con SAP (ver «Actualización automática») | Sí |
-| `revisar_solicitudes.py` | Se actualiza al commit desplegado (ver «Actualización automática»), toma hasta 20 solicitudes de la app (MAESTROS, CARTERA, VENTAS, PEDIDOS o PRODUCCION) y las corre; sin solicitudes no sube la VPN | Sí |
+| `revisar_solicitudes.py` | Se actualiza al commit desplegado (ver «Actualización automática»), toma hasta 20 solicitudes de la app (MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION o CUENTAS_POR_PAGAR) y las corre; sin solicitudes no sube la VPN | Sí |
 
 Opciones de `run_robot.py`:
 
 - `--empresa SGX` o `--empresa SDC`: solo esa empresa (se puede repetir). Por defecto, las dos.
 - `--sin-vpn`: no maneja la VPN; úsalo si ya la conectaste a mano.
 - `--forzar`: corre `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar` o `--archivo` aunque sea dentro de una franja bloqueada. Sin él, si arrancan dentro de una franja (por ejemplo, el PC prendió tarde), esperan a que pase. Úsalo solo si sabes que los otros robots no están corriendo.
-- `--conjunto MAESTROS`, `--conjunto CARTERA` o `--conjunto VENTAS`: solo con `--comparar`, compara solo ese conjunto (se puede repetir). Por defecto, los tres.
+- `--conjunto MAESTROS`, `--conjunto CARTERA`, `--conjunto VENTAS` o `--conjunto CUENTAS_POR_PAGAR`: solo con `--comparar`, compara solo ese conjunto (se puede repetir), aunque CUENTAS_POR_PAGAR esté apagado. Por defecto, los tres primeros y CUENTAS_POR_PAGAR si `BASES_SAP_CUENTAS_POR_PAGAR=true`.
 - `--desde` y `--hasta`: solo para `--carga-produccion` (`--desde AAAA-MM-DD`), `--historico-ventas` y `--complemento-ventas` (`--desde AAAA-MM`, `--hasta AAAA-MM`).
 
 Si el robot está ocupado (otra ejecución tiene el candado), `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar`, `--tras-despliegue` y `--archivo` esperan hasta 20 minutos; `--catalogo` y `--diagnostico` salen enseguida y te piden intentar de nuevo en unos minutos.
@@ -198,27 +200,28 @@ Corre en tres momentos:
 
 | Cuándo | Qué compara |
 |---|---|
-| A mano, `--comparar` | Los tres conjuntos, o solo los de `--conjunto` (se puede repetir) |
+| A mano, `--comparar` | MAESTROS, CARTERA, VENTAS y, si está encendido, CUENTAS_POR_PAGAR; o solo los de `--conjunto` (se puede repetir) |
 | Al final de cada `--tras-despliegue` (después de un despliegue o de un complemento) | Solo VENTAS, de las dos empresas |
-| Una vez al día, al final de una `--completa` que salió bien | Los tres conjuntos de las dos empresas (la comparación diaria, abajo) |
+| Una vez al día, al final de una `--completa` que salió bien | Los mismos de `--comparar` sin `--conjunto`, de las dos empresas (la comparación diaria, abajo) |
 
 - **Solo lee.** En SAP solo corre `SELECT` (las mismas consultas de `robot\queries` que la nocturna y el histórico); nunca escribe en SAP, no abre ninguna corrida en la app y no escribe CSV. Lo único que guarda la app es el resultado de la comparación, que nunca se aplica a los datos.
 - **Qué compara**, con los valores tal como el robot los envía (el mismo signo de las notas crédito, los mismos redondeos por línea y el texto vacío como vacío):
   - MAESTROS: por cada una de las doce partes, las filas activas que envía la nocturna (en direcciones, todas). Si la empresa no tiene lista de precios pública, `precios` va en 0, como la nocturna, que no la envía.
   - CARTERA: la cartera actual, filas y suma de `saldo`.
   - VENTAS: de enero de 2025 a **ayer** (fecha de Bogotá), mes por mes: líneas, suma de `total` y de `cantidad`, y cuántas líneas tienen `kilos` y `codigo_envio` vacíos. Hasta ayer, y no hasta hoy, porque la app tiene lo que cargó la corrida de las 02:00: las ventas que SAP contabiliza durante el día saldrían como diferencias falsas. El mismo rango va a la consulta de SAP, a `/totales` y a `/comparaciones`.
+  - CUENTAS_POR_PAGAR (contrato §14.5): un grupo por parte y cuenta, `cxp-<cuenta>` y `sf-<cuenta>` (por ejemplo `cxp-22050505`), con filas, suma de `saldo` y cuántas filas tienen `fecha_vencimiento` vacía. Solo con `BASES_SAP_CUENTAS_POR_PAGAR=true` o con `--conjunto CUENTAS_POR_PAGAR`.
   - PEDIDOS y PRODUCCION no se comparan.
 - Las sumas se hacen exactas y se comparan como texto con 2 decimales (`total`, `saldo`) o 6 (`cantidad`). Un mes, una parte o la cartera que está en un lado y no en el otro también es una diferencia.
 - **Dos fases**, como siempre: con la VPN arriba solo consulta SAP; con la VPN abajo pide los totales a la app y guarda las comparaciones.
-- Respeta las franjas de los otros robots y espera el candado hasta 20 minutos, como la nocturna (`--forzar` no espera la franja). Antes de subir la VPN estima cuánto la va a tener arriba: lo del complemento de ventas (2 minutos fijos más 10 segundos por mes de cada empresa) por VENTAS, más 30 segundos por empresa para MAESTROS y otros 30 para CARTERA (`SEGUNDOS_POR_CONJUNTO` en `etl\comparar.py`). Desde enero de 2025, los tres conjuntos de las dos empresas son unos 11 minutos y solo VENTAS unos 9; todavía no está medido con SAP. Si no cabe antes de la siguiente franja, espera a que pase.
+- Respeta las franjas de los otros robots y espera el candado hasta 20 minutos, como la nocturna (`--forzar` no espera la franja). Antes de subir la VPN estima cuánto la va a tener arriba: lo del complemento de ventas (2 minutos fijos más 10 segundos por mes de cada empresa) por VENTAS, más 30 segundos por empresa para MAESTROS, otros 30 para CARTERA y otros 30 para CUENTAS_POR_PAGAR si va (`SEGUNDOS_POR_CONJUNTO` en `etl\comparar.py`). Desde enero de 2025, los tres conjuntos de las dos empresas son unos 11 minutos y solo VENTAS unos 9; todavía no está medido con SAP. Si no cabe antes de la siguiente franja, espera a que pase.
 - Si un conjunto falla en SAP o al pedir sus totales a la app, no se guarda su comparación: queda en el log y en el correo, y los demás siguen.
 - El log trae una línea por conjunto y empresa: `cuadra`, `no cuadra en N grupos` con el mes o la parte y el campo que no cuadran (por ejemplo `2026-10 (filas, sumas.total)`), o `error` con el motivo. Nunca trae valores de SAP. `robot\state\ultima_ejecucion.json` lista cada comparación con su resultado.
 - Sale con `0` si todo cuadra y quedó guardado, y con `1` si algo no cuadra o falló (y avisa por correo, como la nocturna).
-- **Diferencias esperables:** la cartera cambia con cada pago del día, así que comparada a mano durante el día puede no cuadrar; en la comparación diaria va justo después de la carga. Una diferencia en un mes viejo de VENTAS suele querer decir que ese mes cambió en SAP después del histórico.
+- **Diferencias esperables:** la cartera y las cuentas por pagar cambian con cada pago del día, así que comparada a mano durante el día puede no cuadrar; en la comparación diaria va justo después de la carga. Una diferencia en un mes viejo de VENTAS suele querer decir que ese mes cambió en SAP después del histórico.
 
 ### Comparación diaria
 
-Al final de una `--completa` que salió bien (la misma condición en que sale con `0`), en el mismo proceso y con el candado todavía tomado, el robot compara los tres conjuntos de las dos empresas, con su propia sesión de VPN después de la de la carga:
+Al final de una `--completa` que salió bien (la misma condición en que sale con `0`), en el mismo proceso y con el candado todavía tomado, el robot compara los conjuntos de `--comparar` sin `--conjunto` (MAESTROS, CARTERA, VENTAS y, si está encendido, CUENTAS_POR_PAGAR) de las dos empresas, con su propia sesión de VPN después de la de la carga:
 
 - Una vez por día (fecha de Bogotá). El día queda en `robot\state\comparacion_diaria.json` (`fecha`), cuadre o no, junto con el resultado de la última (`ultima`: la hora, `cuadra`, `no_cuadra` o `error`, y cada conjunto con su resultado, sin datos de SAP). Una segunda completa buena el mismo día (por ejemplo, una reparación) no vuelve a comparar.
 - Si la comparación no pudo correr entera (falló SAP, la VPN o la app en algún conjunto), no anota el día: la siguiente completa buena de ese día la reintenta. Si el archivo se daña o lo borras, la siguiente completa buena compara otra vez (no hace daño).
@@ -256,6 +259,20 @@ Una vez, a mano y con la API de PRODUCCION ya desplegada, para que el panel teng
 ```
 
 Corre la completa de PRODUCCION de Segurex con `ventana_desde` = la fecha de `--desde` en vez de la que da HANA: las tres consultas de movimiento traen desde ese día. `--desde` va del 1 de enero de 2026 a hoy. Respeta las franjas de los otros robots (salvo con `--forzar`) y espera el candado, como la nocturna. Son unas 50 mil filas; la consulta de costos es la que más tarda.
+
+## Cuentas por pagar
+
+CUENTAS_POR_PAGAR (contrato §14) trae lo que cada empresa le debe a sus proveedores, de **las dos empresas**, para reemplazar a CxPWeb-ETL. Es una foto de los saldos abiertos, como la cartera del lado de los proveedores, en dos partes con las mismas 37 columnas:
+
+- `cuentas_por_pagar`: saldo abierto negativo, lo que se debe (`saldo` y las edades en negativo, `por_pagar` en positivo). Nunca se envía vacía: con 0 filas falla la corrida y no cambia nada.
+- `saldos_favor`: saldo abierto positivo (anticipos, pagos y notas crédito sin cruzar; `por_pagar` en negativo). Sí puede ir vacía.
+
+Además:
+
+- Las consultas están en `queries\cuentas_por_pagar`: son las de CxPWeb (`etl\queries\cxp.sql` y `saldos_favor.sql`) con dos cambios. Las cuentas y los asientos excluidos no van dentro: el robot los pone afuera por empresa (ver «Configuración»). Y traen `trans_id` (`JDT1.TransId`) al final, que con `no_plazo` es la llave. `robot\tests\test_queries.py` revisa que, quitando esos dos cambios, queden iguales a las de CxPWeb.
+- Sin datos bancarios ni de transferencias.
+- Modo `todo` siempre, en la nocturna y en las solicitudes (`CUENTAS_POR_PAGAR` sin parte trae las dos). Lleva `fecha_corte` como CARTERA: ayer en la nocturna (la app guarda la foto diaria de `cuentas_por_pagar`) y hoy en una solicitud. La nocturna manda `conteo_sap` de las dos partes.
+- **Interruptor.** `BASES_SAP_CUENTAS_POR_PAGAR` (por defecto apagado) decide si la nocturna y la comparación por defecto lo llevan. Se pone en `true` en `robot\.env` cuando el servidor ya recibe el conjunto (tarea C2 desplegada). Con él apagado, el robot igual atiende una solicitud de CUENTAS_POR_PAGAR (si la app la creó, el servidor ya lo admite), `--comparar --conjunto CUENTAS_POR_PAGAR` lo compara y `--diagnostico` lo extrae, que solo lee y sirve para revisarlo con SAP antes de encenderlo.
 
 ## Tareas programadas
 
@@ -344,6 +361,7 @@ Todo queda en `BASES_SAP_CSV_DIR` (UTF-8 con BOM, separador `;`):
 | `VENTAS\<empresa>\historico\aaaa-mm-dd_aaaa-mm-dd.csv` | Un tramo del histórico de ventas (ver «Histórico de ventas») | Siempre |
 | `PEDIDOS\<empresa>\aaaa-mm-dd_hhmm.csv` | Una por corrida | 90 días |
 | `PRODUCCION\SGX\<parte>\aaaa-mm-dd_hhmm.csv` | Una por parte y corrida | 90 días |
+| `CUENTAS_POR_PAGAR\<empresa>\aaaa-mm-dd_hhmm_<parte>.csv` | Una por parte y corrida | 90 días |
 | `CARTERA\<empresa>\historico\aaaa-mm-dd.csv` | Foto diaria de cartera, con fecha de corte de ayer y los días de mora contados a esa fecha | Siempre |
 | `<categoría>\<empresa>\<tabla>\aaaa-mm-dd.csv` | Foto del archivo (domingo) | 52 semanas |
 | `<categoría>\<empresa>\<tabla>\aaaa-mm.csv` | Registros del archivo, por mes | Siempre |

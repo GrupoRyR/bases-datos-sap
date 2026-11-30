@@ -340,6 +340,8 @@ def test_ventas_filtra_la_ventana_con_la_expresion_que_usa_el_robot():
     "maestros/clientes.sql",
     "maestros/proveedores.sql",
     "cartera/cartera.sql",
+    "cuentas_por_pagar/cuentas_por_pagar.sql",
+    "cuentas_por_pagar/saldos_favor.sql",
     "pedidos/pedidos.sql",
     "diagnostico/listas_precios.sql",
 ])
@@ -665,3 +667,175 @@ def test_hbt_descubre_tablas_y_columnas_sin_parametros():
         assert "CURRENT_SCHEMA" in codigo
         assert "LIKE '@HBT%'" in codigo
     assert '"POSITION"' in _texto(QUERIES / "archivo" / "hbt_columnas.sql")
+
+
+# --- Cuentas por pagar: la consulta de CxPWeb con dos cambios (contrato §14.1) -----------------
+#
+# Cada archivo es la consulta de CxPWeb (etl/queries/cxp.sql y saldos_favor.sql) con una
+# cabecera, sin el filtro de cuentas ni el del asiento excluido (los pone el robot afuera,
+# consultas.sql_cxp) y con trans_id al final. Quitando esos cambios queda el archivo de CxPWeb
+# byte por byte: se compara su blob de git (git hash-object, 2026-11-30).
+
+CXP = QUERIES / "cuentas_por_pagar"
+BLOBS_CXPWEB = {
+    "cuentas_por_pagar": "36961225bc288d2d927c0ba1c25f8818c6a1c721",  # etl/queries/cxp.sql
+    "saldos_favor": "065c581d2661fdd233a8a7b0b903c771128a4095",       # etl/queries/saldos_favor.sql
+}
+SEPARADOR_CABECERA = "-- " + "=" * 76 + "\n"
+_TRANS_ID_AFUERA = ('    X."Documento original",\n    X."trans_id"\nFROM (', '    X."Documento original"\nFROM (')
+_TRANS_ID_ADENTRO = (
+    'AS "Documento original",\n        T0."TransId"'
+    '                                      AS "trans_id"\n    FROM "JDT1" T0',
+    'AS "Documento original"\n    FROM "JDT1" T0',
+)
+_SOCIOS = "      AND (T1.\"CardCode\" LIKE 'PN%' OR T1.\"CardCode\" LIKE 'PI%')\n"
+_SALDO = {"cuentas_por_pagar": '      AND (T0."BalDueDeb" - T0."BalDueCred") < 0\n',
+          "saldos_favor": '      AND (T0."BalDueDeb" - T0."BalDueCred") > 0\n'}
+CUENTAS_CXP = {"SGX": ("22050505", "22100505"), "SDC": ("22050550", "22100505")}
+EXCLUIDOS_CXP = {"SGX": ("143851",), "SDC": ()}
+CAMPOS_BANCARIOS = ("OCRB", "IBAN", "DflAccount", "TrsfrAcct", "TrsfrRef", "BankCode", "DflBankCode")
+
+
+def _cuerpo_cxp(parte: str) -> str:
+    """El archivo sin su cabecera: la consulta tal como la corre el robot."""
+    cabecera_y_cuerpo = _texto(CXP / f"{parte}.sql").split(SEPARADOR_CABECERA, 2)
+    assert len(cabecera_y_cuerpo) == 3, "la cabecera va entre dos líneas de ===="
+    return cabecera_y_cuerpo[2]
+
+
+def _como_cxpweb(parte: str, cuentas=CUENTAS_CXP["SGX"], excluidos=EXCLUIDOS_CXP["SGX"]) -> str:
+    """La consulta de CxPWeb: sin trans_id y con los dos filtros dentro del WHERE."""
+    sql = _cuerpo_cxp(parte)
+    for ahora, antes in (_TRANS_ID_AFUERA, _TRANS_ID_ADENTRO):
+        assert sql.count(ahora) == 1
+        sql = sql.replace(ahora, antes)
+    lista = ", ".join(f"'{c}'" for c in cuentas)
+    assert sql.count(_SOCIOS) == 1 and sql.count(_SALDO[parte]) == 1
+    sql = sql.replace(_SOCIOS, f'{_SOCIOS}      AND T0."Account" IN ({lista})\n')
+    excluir = "".join(f'      AND T0."TransId" <> {t}\n' for t in excluidos)
+    return sql.replace(_SALDO[parte], _SALDO[parte] + excluir)
+
+
+def _blob(texto: str) -> str:
+    datos = texto.encode("utf-8")
+    return hashlib.sha1(b"blob %d\0" % len(datos) + datos).hexdigest()
+
+
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_es_la_consulta_de_cxpweb_sin_sus_filtros_y_con_trans_id(parte: str):
+    assert _blob(_como_cxpweb(parte)) == BLOBS_CXPWEB[parte]
+
+
+def test_cxp_son_dos_archivos_iguales_salvo_el_signo_del_saldo(monkeypatch):
+    monkeypatch.setattr(config, "QUERIES_DIR", QUERIES)
+    assert sorted(p.name for p in CXP.iterdir()) == ["cuentas_por_pagar.sql", "saldos_favor.sql"]
+    for parte in BLOBS_CXPWEB:
+        for esquema in ESQUEMAS:
+            assert consultas.ruta_consulta(PARTES[parte].consulta, esquema) == CXP / f"{parte}.sql"
+    def codigo(sql: str) -> list[str]:  # sin comentarios ni líneas vacías: los comentarios cambian
+        return [linea.rstrip() for linea in _sin_comentarios(sql).splitlines() if linea.strip()]
+
+    cxp, sf = (_cuerpo_cxp(p) for p in BLOBS_CXPWEB)
+    assert codigo(cxp.replace(_SALDO["cuentas_por_pagar"], _SALDO["saldos_favor"])) == codigo(sf)
+    assert codigo(cxp) != codigo(sf)
+
+
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_trae_las_etiquetas_del_esquema_con_trans_id_al_final(parte: str):
+    sql = _texto(CXP / f"{parte}.sql")
+    for columna in PARTES[parte].columnas:
+        assert f'"{columna.hana}"' in sql, columna.hana
+    assert PARTES[parte].columnas[-1].hana == "trans_id"
+    assert _alias(sql)[-1] == "trans_id"  # la última columna de la subconsulta
+    assert re.search(r'X\."Documento original",\s*X\."trans_id"\s*FROM \(', sql)
+    assert "CUENTAS_POR_PAGAR_WEB/etl/queries/" in sql
+
+
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_no_trae_datos_bancarios_ni_filtra_cuentas_o_asientos_adentro(parte: str):
+    sql = _texto(CXP / f"{parte}.sql")
+    codigo = _sin_comentarios(sql)
+    for campo in CAMPOS_BANCARIOS:
+        assert campo.lower() not in sql.lower(), campo
+    assert not re.search(r'"Account"\s+(IN|=)', codigo), "el filtro por cuenta lo pone el robot"
+    assert not re.search(r'"TransId"\s*(<>|NOT\s+IN|!=)', codigo), "los asientos excluidos los pone el robot"
+    assert "143851" not in codigo
+
+
+def _sqlite_con_cxp() -> sqlite3.Connection:
+    con = sqlite3.connect(":memory:")
+    con.create_function(
+        "DAYS_BETWEEN", 2, lambda a, b: (date.fromisoformat(b) - date.fromisoformat(a)).days
+    )
+    con.executescript("""
+        CREATE TABLE "JDT1" ("TransId" INT, "Line_ID" INT, "Account" TEXT, "ShortName" TEXT,
+            "TransType" INT, "BaseRef" TEXT, "Ref1" TEXT, "Ref2" TEXT, "RefDate" TEXT,
+            "DueDate" TEXT, "TaxDate" TEXT, "Debit" REAL, "Credit" REAL,
+            "BalDueDeb" REAL, "BalDueCred" REAL);
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "LicTradNum" TEXT, "CardType" TEXT,
+            "GroupCode" INT, "SlpCode" INT, "City" TEXT, "CreditLine" REAL, "GroupNum" INT);
+        CREATE TABLE "OCRG" ("GroupCode" INT, "GroupName" TEXT);
+        CREATE TABLE "OSLP" ("SlpCode" INT, "SlpName" TEXT);
+        CREATE TABLE "OCTG" ("GroupNum" INT, "PymntGroup" TEXT);
+        CREATE TABLE "OPCH" ("TransId" INT, "NumAtCard" TEXT, "Series" INT, "GroupNum" INT);
+        CREATE TABLE "ORPC" ("TransId" INT, "NumAtCard" TEXT, "Series" INT, "GroupNum" INT);
+        CREATE TABLE "OVPM" ("TransId" INT, "Series" INT);
+        CREATE TABLE "OJDT" ("TransId" INT, "Series" INT);
+        CREATE TABLE "NNM1" ("Series" INT, "SeriesName" TEXT);
+        INSERT INTO "OCRG" VALUES (1, 'Nacionales');
+        INSERT INTO "OSLP" VALUES (7, 'Compras');
+        INSERT INTO "OCTG" VALUES (1, 'Neto 30');
+        INSERT INTO "NNM1" VALUES (10, 'FactProv'), (11, 'AsieCont');
+        INSERT INTO "OCRD" VALUES ('PN1', 'Proveedor uno', '900', 'S', 1, 7, 'Bogotá', 0, 1);
+        INSERT INTO "OCRD" VALUES ('PI2', 'Proveedor dos', '901', 'S', 1, NULL, 'Miami', 0, 1);
+        INSERT INTO "OCRD" VALUES ('EM3', 'Empleado', '902', 'S', 1, NULL, 'Cali', 0, 1);
+        INSERT INTO "OCRD" VALUES ('C4', 'Cliente', '903', 'C', 1, NULL, 'Cali', 0, 1);
+        INSERT INTO "OPCH" VALUES (200, 'F-200', 10, 1);
+        INSERT INTO "OJDT" VALUES (203, 11);
+    """)
+    # (TransId, cuenta, socio, debe, haber, saldo debe, saldo haber)
+    asientos = [
+        (200, "22050505", "PN1", 0, 100, 0, 100),   # factura de Segurex
+        (201, "22100505", "PI2", 0, 80, 0, 30),     # Segurex y Derivados, abonada
+        (202, "22050550", "PN1", 0, 70, 0, 70),     # factura de Derivados
+        (203, "22050505", "PN1", 40, 0, 40, 0),     # anticipo: saldo a favor
+        (204, "22100505", "PI2", 25, 0, 25, 0),     # nota crédito sin cruzar: saldo a favor
+        (143851, "22100505", "PI2", 0, 9, 0, 9),    # el asiento que Segurex excluye
+        (206, "22050505", "EM3", 0, 50, 0, 50),     # no es PN ni PI: no sale
+        (207, "22050505", "C4", 0, 50, 0, 50),      # cliente: no sale
+        (208, "22059999", "PN1", 0, 10, 0, 10),     # otra cuenta 22: no sale
+        (209, "22050505", "PN1", 0, 60, 0, 0),      # pagada: no sale
+    ]
+    for linea, (trans, cuenta, socio, debe, haber, saldo_debe, saldo_haber) in enumerate(asientos):
+        con.execute(
+            'INSERT INTO "JDT1" VALUES (?, ?, ?, ?, 18, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (trans, linea, cuenta, socio, f"B{trans}", f"R{trans}", f"X{trans}", "2026-05-01",
+             "2026-06-01", "2026-05-01", debe, haber, saldo_debe, saldo_haber),
+        )
+    return con
+
+
+@pytest.mark.parametrize("empresa", CUENTAS_CXP)
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_filtrar_afuera_da_lo_mismo_que_la_consulta_de_cxpweb(parte: str, empresa: str):
+    con = _sqlite_con_cxp()
+    robot = consultas.sql_cxp(_cuerpo_cxp(parte).rstrip(), CUENTAS_CXP[empresa], EXCLUIDOS_CXP[empresa])
+    cxpweb = _como_cxpweb(parte, CUENTAS_CXP[empresa], EXCLUIDOS_CXP[empresa])
+
+    de_ahora = _filas(con, robot)
+
+    assert sorted((fila[:-1] for fila in de_ahora), key=repr) == _filas(con, cxpweb)  # CxPWeb no trae trans_id
+    assert de_ahora, "la prueba necesita filas"
+
+
+def test_cxp_cada_empresa_ve_sus_cuentas_y_sus_asientos():
+    con = _sqlite_con_cxp()
+
+    def trans_ids(parte: str, empresa: str) -> list[int]:
+        sql = consultas.sql_cxp(_cuerpo_cxp(parte).rstrip(), CUENTAS_CXP[empresa], EXCLUIDOS_CXP[empresa])
+        return sorted(fila[-1] for fila in con.execute(sql).fetchall())
+
+    assert trans_ids("cuentas_por_pagar", "SGX") == [200, 201]
+    assert trans_ids("cuentas_por_pagar", "SDC") == [201, 202, 143851]
+    assert trans_ids("saldos_favor", "SGX") == [203, 204]
+    assert trans_ids("saldos_favor", "SDC") == [204]

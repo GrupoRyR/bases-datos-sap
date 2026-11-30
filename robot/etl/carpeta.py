@@ -8,6 +8,7 @@ Estructura (plan §5):
     VENTAS\\<SGX|SDC>\\historico\\<desde>_<hasta>.csv      un tramo del histórico, no se borra
     PEDIDOS\\<SGX|SDC>\\aaaa-mm-dd_hhmm.csv               una por corrida, 90 días
     PRODUCCION\\SGX\\<parte>\\aaaa-mm-dd_hhmm.csv           una por parte y corrida, 90 días
+    CUENTAS_POR_PAGAR\\<SGX|SDC>\\aaaa-mm-dd_hhmm_<parte>.csv  una por parte y corrida, 90 días
     <CARPETA>\\<SGX|SDC>\\<TABLA>\\aaaa-mm-dd.csv         foto del archivo, 52 semanas
     <CARPETA>\\<SGX|SDC>\\<TABLA>\\aaaa-mm.csv            registro del archivo, no se borra
     _CATALOGO\\<SGX|SDC>\\<consulta>\\aaaa-mm-dd.csv      foto del catálogo, 52 semanas
@@ -42,11 +43,16 @@ RETENCION_FOTOS_DIAS = 364  # 52 semanas
 RETENCION_TEMPORALES_DIAS = 1  # temporales de una escritura cortada
 PATRON_TEMPORAL = re.compile(r"^\..+\.tmp$")  # los de tempfile.mkstemp en escribir_csv y anexar_csv
 PATRON_CORRIDA = re.compile(r"^(\d{4}-\d{2}-\d{2})_\d{4}(?:-\d+)?\.csv$")
+# CUENTAS_POR_PAGAR (contrato §14.4): la parte va en el nombre, aaaa-mm-dd_hhmm_<parte>.csv.
+PATRON_CORRIDA_CON_PARTE = re.compile(r"^(\d{4}-\d{2}-\d{2})_\d{4}_[a-z_]+(?:-\d+)?\.csv$")
 PATRON_FOTO = re.compile(r"^(\d{4}-\d{2}-\d{2})\.csv$")
 PATRON_MES = re.compile(r"^(\d{4}-\d{2})\.csv$")
 DIAGNOSTICO = "_DIAGNOSTICO"
 # Conjuntos de una sola parte: su CSV va directo en <CONJUNTO>\<EMPRESA> (contrato §10.3 y §11.4).
 CONJUNTOS_SIN_CARPETA_DE_PARTE = ("VENTAS", "PEDIDOS")
+# Conjuntos de varias partes con su CSV directo en <CONJUNTO>\<EMPRESA> y la parte en el
+# nombre (contrato §14.4).
+CONJUNTOS_CON_PARTE_EN_EL_NOMBRE = ("CUENTAS_POR_PAGAR",)
 
 
 def texto_crudo(valor: Any) -> str:
@@ -173,8 +179,11 @@ class Carpeta:
         """`<raiz>/<CONJUNTO>/<EMPRESA>/<parte>/aaaa-mm-dd_hhmm.csv`, con la hora de Bogotá.
 
         VENTAS y PEDIDOS no llevan la carpeta de la parte: `<raiz>/VENTAS/<EMPRESA>/aaaa-mm-dd_hhmm.csv`.
+        CUENTAS_POR_PAGAR la lleva en el nombre: `<raiz>/CUENTAS_POR_PAGAR/<EMPRESA>/aaaa-mm-dd_hhmm_<parte>.csv`.
         """
         carpeta = self.raiz / conjunto / empresa
+        if conjunto in CONJUNTOS_CON_PARTE_EN_EL_NOMBRE:
+            return self._guardar_con_hora(carpeta, columnas, filas, momento, sufijo=f"_{parte}")
         if conjunto not in CONJUNTOS_SIN_CARPETA_DE_PARTE:
             carpeta = carpeta / parte
         return self._guardar_con_hora(carpeta, columnas, filas, momento)
@@ -186,11 +195,12 @@ class Carpeta:
         return self._guardar_con_hora(self.raiz / DIAGNOSTICO / "resumen", columnas, filas, momento)
 
     def _guardar_con_hora(
-        self, carpeta: Path, columnas: Sequence[str], filas: Iterable[Sequence[Any]], momento: datetime
+        self, carpeta: Path, columnas: Sequence[str], filas: Iterable[Sequence[Any]], momento: datetime,
+        sufijo: str = "",
     ) -> Path:
         if momento.tzinfo is not None:
             momento = momento.astimezone(BOGOTA)
-        base = f"{momento:%Y-%m-%d_%H%M}"
+        base = f"{momento:%Y-%m-%d_%H%M}{sufijo}"
         ruta = carpeta / f"{base}.csv"
         numero = 2
         while ruta.exists():
@@ -314,6 +324,9 @@ class Carpeta:
         borrados: list[Path] = []
         for carpeta in sorted(c for c in carpetas if c.is_dir()):
             borrados.extend(purgar_por_fecha(carpeta, PATRON_CORRIDA, limite))
+        con_parte = (c for conjunto in CONJUNTOS_CON_PARTE_EN_EL_NOMBRE for c in self.raiz.glob(f"{conjunto}/*"))
+        for carpeta in sorted(c for c in con_parte if c.is_dir()):
+            borrados.extend(purgar_por_fecha(carpeta, PATRON_CORRIDA_CON_PARTE, limite))
         if borrados:
             log.info("Retención: %d CSV de corridas con más de %d días borrados.", len(borrados), dias)
         return borrados

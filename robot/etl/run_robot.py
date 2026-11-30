@@ -240,7 +240,7 @@ def _completa(
 ) -> tuple[list[Trabajo], list[tuple[str, str]]]:
     api = fabrica_api(cfg.api)
     hoy = ahora().date()
-    trabajos = trabajos_completos(empresas, hoy, [], cfg.hana.sin_precios())
+    trabajos = trabajos_completos(empresas, hoy, [], cfg.hana.sin_precios(), cfg.conjuntos_encendidos)
     log.info("Trabajos: %s.", ", ".join(t.nombre for t in trabajos))
     fallos_solicitudes: list[tuple[str, str]] = []
 
@@ -502,8 +502,6 @@ def main(
     if args.conjunto and not args.comparar:
         parser.error("--conjunto va solo con --comparar.")
     empresas = list(dict.fromkeys(args.empresa or EMPRESAS))
-    # Los conjuntos de --comparar, en el orden de comparar.CONJUNTOS.
-    conjuntos = [c for c in comparar.CONJUNTOS if not args.conjunto or c in args.conjunto]
     carga: Trabajo | None = None
     # (--desde, --hasta) del histórico o del complemento de ventas
     meses: tuple[date, date | None] | None = None
@@ -589,7 +587,8 @@ def main(
         estimado = (sum((plan.estimado for _, plan in planes), timedelta())
                     + comparar.duracion_estimada(len(EMPRESAS), comparar.hoy_bogota(ahora), CONJUNTOS_TRAS_DESPLIEGUE))
     elif args.comparar:
-        estimado = comparar.duracion_estimada(len(empresas), comparar.hoy_bogota(ahora), conjuntos)
+        estimado = comparar.duracion_estimada(len(empresas), comparar.hoy_bogota(ahora),
+                                              _conjuntos_a_comparar(cfg, args))
 
     programado = (completa or carga is not None or meses is not None or tras or args.comparar
                   or modo.startswith("archivo"))
@@ -743,6 +742,14 @@ def _tras_despliegue(
     return fallos, {"complementos": resumen, "comparaciones": [c.para_estado() for c in comparaciones]}
 
 
+def _conjuntos_a_comparar(cfg: Config, args: argparse.Namespace) -> list[str]:
+    """The datasets of --comparar, in the order of comparar.CONJUNTOS: the ones of --conjunto,
+    even one whose switch is off; without --conjunto, comparar.conjuntos_por_defecto."""
+    if args.conjunto:
+        return [c for c in comparar.CONJUNTOS if c in args.conjunto]
+    return list(comparar.conjuntos_por_defecto(cfg))
+
+
 def _comparar(
     cfg: Config,
     args: argparse.Namespace,
@@ -771,7 +778,8 @@ def _comparacion_diaria(
     renovar: Callable[[], Any],
 ) -> None:
     """After a --completa that ended OK, with the lock still held: the full comparison of the
-    three datasets, at most once per Bogotá day (comparar.comparada_el / anotar_dia).
+    datasets with totals (comparar.conjuntos_por_defecto: CUENTAS_POR_PAGAR only with its switch
+    on), at most once per Bogotá day (comparar.comparada_el / anotar_dia).
 
     Only after a completa of every company (the nightly one): a partial one does not compare.
     It never changes the completa's exit code or state: a mismatch or a failure goes to the
@@ -789,7 +797,8 @@ def _comparacion_diaria(
     # Its VPN phase must fit before the next blocked slot of the other robots, now: it never
     # waits (the load is done) and, if it does not fit, the day stays free for a later completa.
     momento = ahora()
-    estimado = comparar.duracion_estimada(len(EMPRESAS), hoy, comparar.CONJUNTOS)
+    conjuntos = comparar.conjuntos_por_defecto(cfg)
+    estimado = comparar.duracion_estimada(len(EMPRESAS), hoy, conjuntos)
     minutos = int(estimado.total_seconds() // 60)
     try:
         inicio = bloqueo.inicio_hueco(momento, estimado, cfg.franjas, cfg.margen_franja_min)
@@ -801,12 +810,12 @@ def _comparacion_diaria(
         log.warning("La comparación diaria no se hace ahora (%s): %s; no se anota el día y la puede hacer "
                     "otra completa buena de hoy.", f"{momento:%H:%M}", motivo)
         return
-    log.info("Comparación diaria con SAP: %s.", ", ".join(comparar.CONJUNTOS))
+    log.info("Comparación diaria con SAP: %s.", ", ".join(conjuntos))
     renovar()
     try:
         comparaciones, fallos = _comparar(cfg, args, list(EMPRESAS), fabrica_api=fabrica_api,
                                           fabrica_vpn=fabrica_vpn, conectar=conectar, ahora=ahora,
-                                          renovar=renovar, conjuntos=comparar.CONJUNTOS)
+                                          renovar=renovar, conjuntos=conjuntos)
     except Exception as exc:  # the load already went well: nothing here changes it
         log.exception("Error inesperado en la comparación diaria con SAP.")
         comparaciones, fallos = [], [("INESPERADO", f"Comparación diaria: {extraccion.mensaje_seguro(exc)}")]
@@ -856,7 +865,7 @@ def _ejecutar(
             comparaciones, fallos = _comparar(
                 cfg, args, empresas, fabrica_api=fabrica_api, fabrica_vpn=fabrica_vpn, conectar=conectar,
                 ahora=ahora, renovar=renovar,
-                conjuntos=[c for c in comparar.CONJUNTOS if not args.conjunto or c in args.conjunto],
+                conjuntos=_conjuntos_a_comparar(cfg, args),
             )
             extra["comparaciones"] = [c.para_estado() for c in comparaciones]
         elif meses is not None and modo == "complemento ventas":

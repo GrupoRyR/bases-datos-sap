@@ -166,13 +166,15 @@ MODOS = {
 CONJUNTOS = {"cartera": "CARTERA", "ventas": "VENTAS", "pedidos": "PEDIDOS",
              **{p: "PRODUCCION" for p in PRODUCCION}}
 MAESTROS = [p for p in COLUMNAS if p not in CONJUNTOS]
+CUENTAS_POR_PAGAR = ("cuentas_por_pagar", "saldos_favor")
 
 
 def test_estan_todas_las_partes_del_contrato():
-    assert list(PARTES) == list(COLUMNAS)
+    # CUENTAS_POR_PAGAR (§14) va al final; sus columnas las revisa test_cuentas_por_pagar.py.
+    assert list(PARTES) == [*COLUMNAS, *CUENTAS_POR_PAGAR]
     assert esquema.PARTES_POR_CONJUNTO == {
         "MAESTROS": tuple(MAESTROS), "CARTERA": ("cartera",), "VENTAS": ("ventas",),
-        "PEDIDOS": ("pedidos",), "PRODUCCION": PRODUCCION,
+        "PEDIDOS": ("pedidos",), "PRODUCCION": PRODUCCION, "CUENTAS_POR_PAGAR": CUENTAS_POR_PAGAR,
     }
     assert esquema.SOCIOS == ("clientes", "proveedores")
     assert esquema.HIJAS_DE_SOCIO == ("direcciones", "contactos")
@@ -384,6 +386,7 @@ def test_partes_por_solicitud_segun_contrato_7_1():
         ("VENTAS", None): ("ventas",),
         ("PEDIDOS", None): ("pedidos",),
         ("PRODUCCION", None): PRODUCCION,
+        ("CUENTAS_POR_PAGAR", None): CUENTAS_POR_PAGAR,
         ("MAESTROS", None): tuple(MAESTROS),
         ("MAESTROS", "clientes"): ("clientes", "direcciones", "contactos"),
         ("MAESTROS", "proveedores"): ("proveedores", "direcciones", "contactos"),

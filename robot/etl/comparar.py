@@ -1,6 +1,6 @@
 """Comparación con SAP (--comparar, contrato §13.2 y §13.3): solo lee.
 
-Por empresa y conjunto (MAESTROS, CARTERA y VENTAS) calcula en SAP los mismos totales que
+Por empresa y conjunto (MAESTROS, CARTERA, VENTAS y CUENTAS_POR_PAGAR) calcula en SAP los mismos totales que
 da la API en /totales, le pide los suyos, compara y guarda el resultado en /comparaciones.
 Nunca escribe en SAP ni abre una corrida (/corridas). Dos fases, como siempre:
     FASE 1 - con VPN:  por empresa, las consultas de cada conjunto (extraccion.sesion)
@@ -20,6 +20,9 @@ que guardó la app:
   hasta hoy, porque la app tiene lo que cargó la corrida de las 02:00: las ventas que SAP
   contabiliza durante el día serían diferencias falsas. El mismo `hasta` va a /totales y a
   /comparaciones.
+- CUENTAS_POR_PAGAR (contrato §14.5): un grupo por parte y cuenta, `cxp-<cuenta>` y `sf-<cuenta>`,
+  con filas, `sumas.saldo` y `nulos.fecha_vencimiento`. Va solo si su interruptor está encendido
+  (config.INTERRUPTORES, conjuntos_por_defecto) o si se pide con --conjunto.
 Las sumas van exactas en Decimal y se redondean al final, la mitad lejos del cero (como cada
 línea ya va redondeada, no cambian), y se comparan como texto.
 
@@ -54,12 +57,20 @@ from trabajos import trabajo_historico_ventas, trabajos_completos
 
 log = obtener("comparar")
 
-CONJUNTOS = ("MAESTROS", "CARTERA", "VENTAS")  # orden de §1; PEDIDOS y PRODUCCION no tienen totales
+# En el orden de §1; PEDIDOS y PRODUCCION no tienen totales.
+CONJUNTOS = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR")
+# Los que se comparan por defecto sin mirar la configuración: sin los de un interruptor
+# (config.INTERRUPTORES), que el servidor quizá todavía no admite. Con la configuración,
+# conjuntos_por_defecto.
+CONJUNTOS_SIN_INTERRUPTOR = tuple(c for c in CONJUNTOS if c not in config.INTERRUPTORES)
 PRIMER_DIA = complemento.PRIMER_MES  # VENTAS desde 2025-01-01, como el complemento
 TIPO = "comparar"  # tipo de los trabajos de MAESTROS y CARTERA: sin COUNT(*) (trabajos.TIPOS_CON_CONTEO)
 CLAVE_CARTERA = "actual"
 DECIMALES = {"total": 2, "cantidad": 6, "saldo": 2}
 NULOS_VENTAS = ("kilos", "codigo_envio")
+# CUENTAS_POR_PAGAR (contrato §14.5): el prefijo de la clave de cada parte.
+PREFIJOS_CXP = {"cuentas_por_pagar": "cxp", "saldos_favor": "sf"}
+NULOS_CXP = ("fecha_vencimiento",)
 # Contrato §13.3: hasta 500 diferencias; clave de 1 a 20, campo de 1 a 40, valores hasta 40.
 MAX_DIFERENCIAS = 500
 MAX_CLAVE, MAX_CAMPO, MAX_VALOR = 20, 40, 40
@@ -136,7 +147,8 @@ def hasta_ventas(hoy: date) -> date:
     return hoy - timedelta(days=1)
 
 
-def duracion_estimada(empresas: int, hoy: date, conjuntos: tuple[str, ...] | list[str] = CONJUNTOS) -> timedelta:
+def duracion_estimada(empresas: int, hoy: date,
+                      conjuntos: tuple[str, ...] | list[str] = CONJUNTOS_SIN_INTERRUPTOR) -> timedelta:
     """Cuánto estará la VPN arriba (una estimación; ver SEGUNDOS_POR_CONJUNTO)."""
     tramos = len(tramos_ventas(hasta_ventas(hoy))) if "VENTAS" in conjuntos else 0
     otros = sum(1 for c in conjuntos if c != "VENTAS")
@@ -171,10 +183,17 @@ def _extraer(conn: Any, empresa_cfg: EmpresaHana, trabajo: Any, ahora: Callable[
     return r
 
 
+def conjuntos_por_defecto(cfg: Config) -> tuple[str, ...]:
+    """Los conjuntos que se comparan sin --conjunto: CONJUNTOS menos los de un interruptor
+    apagado (config.INTERRUPTORES), que el servidor quizá todavía no admite."""
+    return tuple(c for c in CONJUNTOS if c not in config.INTERRUPTORES or c in cfg.conjuntos_encendidos)
+
+
 def _trabajo_completo(cfg: Config, conjunto: str, empresa: str, dia: date) -> Any:
     """El trabajo de la nocturna de ese conjunto (las mismas partes), sin su COUNT(*). `dia`
-    solo pone la fecha_corte de CARTERA, que no cambia la consulta."""
-    [t] = [t for t in trabajos_completos([empresa], dia, [], cfg.hana.sin_precios()) if t.conjunto == conjunto]
+    solo pone la fecha_corte de CARTERA y CUENTAS_POR_PAGAR, que no cambia la consulta."""
+    trabajos = trabajos_completos([empresa], dia, [], cfg.hana.sin_precios(), encendidos=(conjunto,))
+    [t] = [t for t in trabajos if t.conjunto == conjunto]
     return dataclasses.replace(t, tipo=TIPO)
 
 
@@ -241,7 +260,35 @@ def _ventas(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, ultimo: date,
     return grupos_ventas(acumulado)
 
 
-_LECTORES = {"MAESTROS": _maestros, "CARTERA": _cartera, "VENTAS": _ventas}
+def agregar_cxp(acumulado: dict[str, dict[str, Any]], parte: str, columnas: list[str],
+                filas: list[list[Any]]) -> None:
+    """Suma filas de una parte de CUENTAS_POR_PAGAR ya convertidas por `<prefijo>-<cuenta>`."""
+    i_cuenta, i_saldo = columnas.index("cuenta"), columnas.index("saldo")
+    nulos = [(nombre, columnas.index(nombre)) for nombre in NULOS_CXP]
+    for fila in filas:
+        grupo = acumulado.setdefault(f"{PREFIJOS_CXP[parte]}-{fila[i_cuenta]}", {
+            "filas": 0, "saldo": Decimal(0), **{f"nulos.{n}": 0 for n, _ in nulos}})
+        grupo["filas"] += 1
+        grupo["saldo"] += Decimal(fila[i_saldo])
+        for nombre, posicion in nulos:
+            grupo[f"nulos.{nombre}"] += fila[posicion] is None
+
+
+def _cuentas_por_pagar(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: date,
+                       ahora: Callable[[], datetime], renovar: Callable[[], Any]) -> dict[str, Grupo]:
+    r = _extraer(conn, empresa_cfg, _trabajo_completo(cfg, "CUENTAS_POR_PAGAR", empresa_cfg.codigo, hasta), ahora)
+    acumulado: dict[str, dict[str, Any]] = {}
+    for parte in esquema.PARTES_POR_CONJUNTO["CUENTAS_POR_PAGAR"]:
+        agregar_cxp(acumulado, parte, r.columnas[parte], r.filas[parte])
+    return {
+        clave: Grupo(a["filas"], {"saldo": formatear(a["saldo"], DECIMALES["saldo"])},
+                     {n: a[f"nulos.{n}"] for n in NULOS_CXP})
+        for clave, a in sorted(acumulado.items())
+    }
+
+
+_LECTORES = {"MAESTROS": _maestros, "CARTERA": _cartera, "VENTAS": _ventas,
+             "CUENTAS_POR_PAGAR": _cuentas_por_pagar}
 
 
 def _etapa(exc: BaseException) -> str:
@@ -264,7 +311,7 @@ def leer_sap(
     sin_vpn: bool = False,
     ahora: Callable[[], datetime] = config.ahora,
     renovar: Callable[[], Any] = lambda: None,
-    conjuntos: tuple[str, ...] | list[str] = CONJUNTOS,
+    conjuntos: tuple[str, ...] | list[str] = CONJUNTOS_SIN_INTERRUPTOR,
 ) -> tuple[list[Comparacion], list[tuple[str, str]]]:
     """FASE 1: los totales de SAP de cada empresa y de los `conjuntos` (en el orden de
     CONJUNTOS), en una sesión de VPN. VENTAS va de PRIMER_DIA a ayer (hasta_ventas(hoy)); si
@@ -425,7 +472,7 @@ def ejecutar(
     sin_vpn: bool = False,
     ahora: Callable[[], datetime] = config.ahora,
     renovar: Callable[[], Any] = lambda: None,
-    conjuntos: tuple[str, ...] | list[str] = CONJUNTOS,
+    conjuntos: tuple[str, ...] | list[str] = CONJUNTOS_SIN_INTERRUPTOR,
 ) -> tuple[list[Comparacion], list[tuple[str, str]]]:
     """Las dos fases de la comparación de los `conjuntos`. Devuelve las comparaciones y los
     fallos (etapa, mensaje): sin fallos, todo cuadró y quedó guardado."""

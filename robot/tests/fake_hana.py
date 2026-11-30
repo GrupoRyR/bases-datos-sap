@@ -55,6 +55,8 @@ import consultas
 import esquema
 from config import (
     CUENTAS_CARTERA_POR_DEFECTO,
+    CUENTAS_CXP_POR_DEFECTO,
+    CXP_EXCLUIR_ASIENTOS_POR_DEFECTO,
     AlertaConfig,
     ApiConfig,
     Config,
@@ -84,6 +86,9 @@ _RE_HBT = re.compile(r'FROM "(@HBT\w*)" T0')
 _RE_REGISTRO_DESDE = re.compile(r'X\."([^"]+)" >= \? AND X\."\1" < \?')
 _RE_REGISTRO_HASTA = re.compile(r'X\."([^"]+)" < \?')
 _RE_LISTA_PRECIOS = re.compile(r'X\."lista_codigo" = (\d+)')
+# CUENTAS_POR_PAGAR (consultas.sql_cxp): las cuentas de la empresa y los asientos excluidos.
+_RE_CUENTAS_CXP = re.compile(r'X\."Cuenta visible" IN \(([^)]*)\)')
+_RE_EXCLUIR_CXP = re.compile(r'X\."trans_id" NOT IN \(([^)]*)\)')
 _RE_VENTANA_FIJA = re.compile(r"TO_DATE\('\d{4}-\d{2}-\d{2}', 'YYYY-MM-DD'\)")
 _RE_PROYECCION = re.compile(r'^SELECT ((?:X\."[^"]+"(?:, )?)+) FROM \(\n')
 _RE_RANGO = re.compile(
@@ -222,6 +227,17 @@ def datos_empresa(empresa: str, clientes: int = 3, proveedores: int = 2) -> dict
         fila("precios", 3, lista_codigo=2),
     ]
     datos["cartera"] = [fila("cartera", i) for i in (1, 2, 3)]
+    # CUENTAS_POR_PAGAR: dos facturas por pagar (saldo negativo) y un saldo a favor, en las
+    # cuentas de la empresa (config.CUENTAS_CXP_POR_DEFECTO).
+    cuentas = CUENTAS_CXP_POR_DEFECTO[empresa]
+    datos["cuentas_por_pagar"] = [
+        fila("cuentas_por_pagar", i, cuenta=cuentas[i % 2], saldo=Decimal(f"-{100 * i}.25"),
+             por_pagar=Decimal(f"{100 * i}.25"), trans_id=500 + i)
+        for i in (1, 2)
+    ]
+    datos["saldos_favor"] = [
+        fila("saldos_favor", 3, cuenta=cuentas[0], saldo=Decimal("40.5"), por_pagar=Decimal("-40.5"), trans_id=503)
+    ]
     return datos
 
 
@@ -236,6 +252,8 @@ def config_de_prueba(csv_dir: Path) -> Config:
                 codigo: EmpresaHana(
                     codigo, f"usuario-{codigo}", f"clave-{codigo}-prueba", esquema_db, lista_precios=1,
                     cuentas_cartera=CUENTAS_CARTERA_POR_DEFECTO[codigo],
+                    cuentas_cxp=CUENTAS_CXP_POR_DEFECTO[codigo],
+                    cxp_excluir_asientos=CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[codigo],
                 )
                 for codigo, esquema_db in ESQUEMAS.items()
             },
@@ -329,6 +347,14 @@ class _Cursor:
         lista = _RE_LISTA_PRECIOS.search(sql)
         if lista:
             filas = [f for f in filas if f["lista_codigo"] == int(lista.group(1))]
+        if esquema.PARTES[parte].conjunto == "CUENTAS_POR_PAGAR":
+            cuentas = _RE_CUENTAS_CXP.search(sql)
+            if not cuentas:
+                raise AssertionError("CUENTAS_POR_PAGAR sin el filtro de cuentas de la empresa.")
+            permitidas = {c.strip().strip("'") for c in cuentas.group(1).split(",")}
+            excluir = _RE_EXCLUIR_CXP.search(sql)
+            excluidos = {int(x) for x in excluir.group(1).split(",")} if excluir else set()
+            filas = [f for f in filas if f["Cuenta visible"] in permitidas and f["trans_id"] not in excluidos]
         if rango:
             desde, hasta = (date.fromisoformat(d) for d in rango.groups())
             columna = esquema.PARTES[parte].columna_ventana
