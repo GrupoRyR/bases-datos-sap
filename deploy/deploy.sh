@@ -29,6 +29,14 @@
 #   deployed  the new HEAD once the deploy finished: what the dispatcher checks.
 #   commit    the commit the robot follows (POST /api/robot/v1/version). The robot never moves
 #             backwards, so with DEPLOY_CONFIRM=later only `confirmar` or `revertir` writes it.
+#   env.previous  the .env before this release's deploy/env-cambios, mode 600. Written by
+#             deploy/aplicar-env.sh only when it changes something, dropped when HEAD moves to a
+#             new release, and restored (then deleted) by DEPLOY_MODE=revert.
+#
+# The .env: after composer install and before migrate and optimize (so `optimize` caches the new
+# config), deploy/aplicar-env.sh applies deploy/env-cambios through the deploy/env-permitidas
+# allowlist and prints only key names. A revert instead puts env.previous back. Secrets never
+# pass through here: the user sets them with deploy/set-secret.sh.
 #
 # COMPOSER_BIN is used instead of COMPOSER because Composer reads the COMPOSER variable
 # as the name of the composer.json file.
@@ -104,6 +112,8 @@ if [ "$MODE" = revert ]; then
     rm -f storage/app/deploy/previous
 elif [ "$current" != "$target" ]; then
     write_release_file previous "$current"
+    # An older release's .env must never come back when this one is reverted.
+    rm -f storage/app/deploy/env.previous
 fi
 
 if [ "$MODE" = revert ]; then
@@ -117,6 +127,22 @@ fi
 log "Installing PHP dependencies"
 # shellcheck disable=SC2086 # COMPOSER_BIN may be "php composer.phar" on purpose.
 $COMPOSER_BIN install --no-dev --optimize-autoloader --no-interaction
+
+if [ "$MODE" = revert ]; then
+    if [ -f storage/app/deploy/env.previous ]; then
+        log "Restoring the .env saved before the reverted release"
+        # mv keeps it atomic; the restored file takes the mode .env has now (600 if none).
+        if [ -f .env ]; then
+            chmod --reference=.env storage/app/deploy/env.previous
+        else
+            chmod 600 storage/app/deploy/env.previous
+        fi
+        mv -f storage/app/deploy/env.previous .env
+    fi
+else
+    log "Applying deploy/env-cambios"
+    bash deploy/aplicar-env.sh
+fi
 
 # One migrate covers the four databases (app, maestros, cartera and ventas): each migration
 # declares its own connection. The databases themselves are created beforehand in cPanel.
