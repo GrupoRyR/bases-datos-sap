@@ -344,6 +344,7 @@ def test_ventas_filtra_la_ventana_con_la_expresion_que_usa_el_robot():
     "cuentas_por_pagar/saldos_favor.sql",
     "pedidos/pedidos.sql",
     "diagnostico/listas_precios.sql",
+    "diagnostico/produccion_fechas.sql",
 ])
 def test_lo_no_confirmado_esta_marcado(archivo: str):
     assert VALIDAR in _texto(QUERIES / archivo)
@@ -352,7 +353,7 @@ def test_lo_no_confirmado_esta_marcado(archivo: str):
 def test_catalogo_y_diagnostico_existen():
     for archivo in ("catalogo/tablas.sql", "catalogo/campos_usuario.sql",
                     "catalogo/tablas_usuario.sql", "catalogo/columnas.sql",
-                    "diagnostico/listas_precios.sql"):
+                    "diagnostico/listas_precios.sql", "diagnostico/produccion_fechas.sql"):
         assert (QUERIES / archivo).is_file(), archivo
 
 

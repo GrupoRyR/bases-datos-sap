@@ -156,7 +156,7 @@ def _conexion() -> tuple[sqlite3.Connection, date]:
         CREATE TABLE "DUMMY" ("X" TEXT); INSERT INTO "DUMMY" VALUES ('X');
         CREATE TABLE "OITM" ("ItemCode" TEXT, "ItmsGrpCod" INT, "U_GSP_FAMILIA" TEXT);
         CREATE TABLE "OITB" ("ItmsGrpCod" INT, "ItmsGrpNam" TEXT);
-        CREATE TABLE "OIGN" ("DocEntry" INT, "DocNum" INT, "DocDate" TEXT);
+        CREATE TABLE "OIGN" ("DocEntry" INT, "DocNum" INT, "DocDate" TEXT, "CreateDate" TEXT);
         CREATE TABLE "IGN1" ("DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "Dscription" TEXT,
             "U_beas_belnrid" INT, "U_beas_belposid" INT, "Quantity" REAL, "LineTotal" REAL);
         CREATE TABLE "OIGE" ("DocEntry" INT, "DocDate" TEXT);
@@ -189,7 +189,7 @@ def _filas(con: sqlite3.Connection, parte: str) -> list[dict]:
 def test_terminado_trae_una_fila_por_linea_dentro_de_la_ventana():
     con, hoy = _conexion()
     inicio = date.fromisoformat(con.execute(f"SELECT {VENTANA}").fetchone()[0])
-    con.executemany('INSERT INTO "OIGN" VALUES (?, ?, ?)', [
+    con.executemany('INSERT INTO "OIGN" ("DocEntry", "DocNum", "DocDate") VALUES (?, ?, ?)', [
         (1, 501, hoy.isoformat()), (2, 502, inicio.isoformat()),
         (3, 503, (inicio - timedelta(days=1)).isoformat()),  # antes de la ventana: no sale
     ])
@@ -264,3 +264,89 @@ def test_costos_trae_los_conceptos_redondeados_sin_ceros_y_con_nulos():
     assert (comprado["grupo_material"], comprado["codigo_material"]) == ("MATERIA PRIMA", "MP1")
     # El artículo que se fabrica es el de la posición de la OT, no el material.
     assert {(f["codigo_articulo"], f["linea_producto"]) for f in filas} == {("PZ1", "JUPITER"), ("PT1", "MEGA")}
+
+
+# --- Diagnóstico: cómo se fechan las entradas de producto terminado ----------------------
+#
+# robot/queries/diagnostico/produccion_fechas.sql cuenta las entradas de producto terminado
+# (las de produccion_terminado.sql) creadas en los últimos 30 días según su DocDate frente
+# a su CreateDate. Solo conteos: ninguna cantidad, valor, artículo ni nombre.
+
+FECHAS = PRODUCCION.parent / "diagnostico" / "produccion_fechas.sql"
+
+
+def _codigo_fechas() -> str:
+    return re.sub(r"--[^\n]*", "", FECHAS.read_text(encoding="utf-8"))
+
+
+def _lineas(codigo: str) -> list[str]:
+    return [re.sub(r"\s+", " ", x).strip() for x in codigo.splitlines() if x.strip()]
+
+
+def test_fechas_trae_solo_el_caso_y_el_conteo_de_documentos():
+    codigo = _codigo_fechas()
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == ["relacion", "documentos"]
+    assert 'COUNT(DISTINCT D."doc_entry")' in codigo
+    for prohibida in ("Quantity", "LineTotal", "Dscription", "ItemName", "U_GSP_FAMILIA", "DocTotal"):
+        assert prohibida not in codigo, prohibida
+    for caso in ("'igual'", "'un_dia_antes'", "'otra'"):
+        assert caso in codigo, caso
+    assert 'DAYS_BETWEEN(CAST(G0."DocDate" AS DATE), CAST(G0."CreateDate" AS DATE))' in codigo
+
+
+def test_fechas_usa_los_mismos_filtros_de_producto_terminado_salvo_la_ventana():
+    terminado, fechas = _codigo("produccion_terminado"), _codigo_fechas()
+    desde = terminado.index('FROM "OIGN" G0')
+    hasta = terminado.index("ORDER BY")
+    iguales = [x for x in _lineas(terminado[desde:hasta]) if '"DocDate"' not in x]
+    assert len(iguales) == 6  # FROM, tres JOIN, WHERE y el filtro de grupo
+    lineas = _lineas(fechas)
+    for linea in iguales:
+        assert linea in lineas, linea
+    assert 'AND CAST(G0."CreateDate" AS DATE) >= ADD_DAYS(CURRENT_DATE, -30)' in lineas
+    assert 'AND CAST(G0."CreateDate" AS DATE) <= CURRENT_DATE' in lineas
+
+
+def _dias_entre(desde: str | None, hasta: str | None) -> int | None:
+    if desde is None or hasta is None:
+        return None
+    return (date.fromisoformat(hasta) - date.fromisoformat(desde)).days
+
+
+def test_fechas_en_sqlite_cuenta_documentos_por_caso_en_los_ultimos_30_dias():
+    con, hoy = _conexion()
+    con.create_function("DAYS_BETWEEN", 2, _dias_entre)
+
+    def dia(n: int) -> str:
+        return (hoy - timedelta(days=n)).isoformat()
+
+    con.executemany('INSERT INTO "OIGN" VALUES (?, ?, ?, ?)', [
+        (1, 601, dia(1), dia(0)),    # digitada hoy con la fecha de ayer: un_dia_antes
+        (2, 602, dia(3), dia(2)),    # un_dia_antes
+        (3, 603, dia(5), dia(5)),    # igual
+        (4, 604, dia(10), dia(7)),   # tres días antes: otra
+        (5, 605, dia(0), dia(1)),    # fechada después de creada: otra
+        (6, 606, dia(30), dia(30)),  # el primer día de la ventana: igual
+        (7, 607, dia(31), dia(31)),  # creada antes de la ventana: no cuenta
+        (8, 608, dia(4), dia(4)),    # solo piezas: no es producto terminado
+        (9, 609, dia(4), dia(4)),    # producto terminado sin OT: no cuenta
+        (10, 610, dia(9), dia(8)),   # una pieza y un producto terminado: un_dia_antes, una vez
+    ])
+    con.executemany('INSERT INTO "IGN1" VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 0, "PT1", "Cerradura", 20, 1, 4, 100.0),
+        (1, 1, "PT2", "Otra", 21, 1, 6, 150.0),  # dos líneas: el documento cuenta una vez
+        (2, 0, "PT1", "Cerradura", 20, 1, 1, 10.0),
+        (3, 0, "PT1", "Cerradura", 20, 1, 1, 10.0),
+        (4, 0, "PT2", "Otra", 21, 1, 1, 10.0),
+        (5, 0, "PT1", "Cerradura", 20, 1, 1, 10.0),
+        (6, 0, "PT1", "Cerradura", 20, 1, 1, 10.0),
+        (7, 0, "PT1", "Cerradura", 20, 1, 1, 10.0),
+        (8, 0, "PZ1", "Pieza", 10, 1, 9, 50.0),
+        (9, 0, "PT1", "Cerradura", 0, 0, 1, 10.0),
+        (10, 0, "PZ1", "Pieza", 10, 1, 2, 5.0),
+        (10, 1, "PT1", "Cerradura", 20, 2, 1, 10.0),
+    ])
+    filas = con.execute(_a_sqlite(FECHAS.read_text(encoding="utf-8"))).fetchall()
+    assert filas == [("igual", 2), ("otra", 2), ("un_dia_antes", 3)]

@@ -155,6 +155,10 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "diagnostico/listas_precios": [
             {"ListNum": 1, "ListName": "PÚBLICA", "BASE_NUM": 1, "Factor": Decimal("1"), "ValidFor": "Y"},
         ],
+        # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
+        "diagnostico/produccion_fechas": [
+            {"relacion": "igual", "documentos": 4}, {"relacion": "un_dia_antes", "documentos": 21},
+        ],
     }
 
 
