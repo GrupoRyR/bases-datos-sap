@@ -1,14 +1,21 @@
 """Logging del robot: consola + archivo rotativo, con redacción de secretos."""
 from __future__ import annotations
 
+import faulthandler
 import logging
 import re
 import sys
 from logging.handlers import RotatingFileHandler
+from typing import IO
 
 import config
 
 _SECRETOS: list[str] = []
+# A native crash (an access violation inside a C extension such as hdbcli) kills the process
+# before any Python handler runs: robot.log ends mid-step. faulthandler writes the Python
+# stack of every thread to this file in robot/logs when that happens.
+ARCHIVO_FALLOS_NATIVOS = "fallos_nativos.log"
+_VOLCADO: IO[str] | None = None
 
 
 class _RedactarSecretos(logging.Filter):
@@ -107,7 +114,24 @@ def configurar(nivel: int = logging.INFO) -> logging.Logger:
     archivo.addFilter(filtro)
     logger.addHandler(archivo)
 
+    _volcado_nativo()
     return logger
+
+
+def _volcado_nativo() -> None:
+    """Sends the stack of a native crash to logs/fallos_nativos.log (pythonw has no stderr).
+
+    The file only gets text when the process crashes; its time is the file's modification
+    time. Failing to open it never stops the robot.
+    """
+    global _VOLCADO
+    try:
+        if _VOLCADO is None or _VOLCADO.closed:
+            _VOLCADO = open(config.LOGS_DIR / ARCHIVO_FALLOS_NATIVOS, "a", encoding="utf-8")
+        faulthandler.enable(file=_VOLCADO, all_threads=True)
+    except (OSError, ValueError, RuntimeError):
+        logging.getLogger("bases_sap").warning("No se pudo activar el registro de cierres nativos.",
+                                               exc_info=True)
 
 
 def obtener(nombre: str) -> logging.Logger:

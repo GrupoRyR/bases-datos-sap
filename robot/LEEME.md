@@ -16,7 +16,8 @@ El perfil de la VPN es de túnel completo: mientras está arriba no hay internet
 La VPN también la usan otros robots (cartera y cuentas por pagar). Para no bajarles el túnel:
 
 - El robot no corre a 15 minutos o menos de sus horas: **00:00, 05:00, 06:00, 12:00 y 12:30** (Bogotá, `BASES_SAP_FRANJAS_BLOQUEADAS`).
-- Un candado (`robot\state\robot.lock`) deja correr un solo proceso del robot a la vez. Si un proceso murió sin soltarlo, a las 3 horas se da por vencido y se toma.
+- Un candado (`robot\state\robot.lock`) deja correr un solo proceso del robot a la vez. Guarda el pid de quien lo tiene. Si ese proceso ya no existe (murió sin soltarlo), el siguiente lo toma enseguida, lo deja en el log como error y avisa por correo (etapa `CANDADO`). En Windows también cuenta como muerto un pid que ahora es de un proceso que arrancó después del candado. Si no se puede saber si el proceso vive, o si el candado no trae pid, a las 3 horas se da por vencido y se toma.
+- Un cierre nativo (por ejemplo, una violación de acceso dentro del driver de HANA) mata el proceso sin dejar error en `robot.log`. Para esos casos el robot escribe la pila de Python de cada hilo en `robot\logs\fallos_nativos.log`; ese archivo solo cambia cuando hay un cierre así, y su fecha de modificación es la del cierre. Windows también lo anota en el Visor de eventos (Aplicación, «Error de aplicación» de `pythonw.exe`).
 
 ## Instalación
 
