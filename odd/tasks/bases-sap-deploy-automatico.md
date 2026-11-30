@@ -86,7 +86,8 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
 - 2026-11-30: review of #103, three findings (branch merged with main at `171acc8`, plus the coordinator's `4e1feca` with `--abandoned=report`).
   - The robot updated about 1 minute after `deploy.sh` wrote `commit`, before the checks ended, and a revert left it on the bad release. Now `deploy.sh` always writes `storage/app/deploy/deployed` (the finished-deploy marker the dispatcher checks), and writes `commit` only when `DEPLOY_CONFIRM` is not `later`. `desplegar` passes `later`. The new `confirmar <sha>` writes `commit` atomically once HEAD and `deployed` equal `<sha>`. `revertir` writes `deployed` and `commit` with the reverted sha. `deploy.yml` runs `confirmar` only when deploy, smoke and `estado` passed, and adds a «Confirmado» row.
   - A revert deletes `previous`, so a second `revertir` cannot roll forward.
-  - Dispatcher tests RED (61 tests: 49 passed, 12 failed), then GREEN (61 passed, 284 assertions).
+  - The first step of `deploy.yml` stops unless `github.ref` is `refs/heads/main`.
+  - Dispatcher tests RED (61 tests: 49 passed, 12 failed), then GREEN (61 passed, 284 assertions). `composer lint` green; `composer test` 1098 passed, 2 skipped, on Windows. `deploy.yml` parses with PyYAML, and every `run` block passes `bash -n`.
 
 ## Next step
 

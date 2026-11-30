@@ -59,8 +59,15 @@ jobs:
         env:
           INPUT_SHA: ${{ inputs.sha }}
           EVENT_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          # A dispatch from another branch stops here. The dispatcher still refuses any commit
+          # that is not on origin/main, whatever an edited copy of this file sends.
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Deploy runs only from main, not from $REF."
+            exit 1
+          fi
           sha="${INPUT_SHA:-$EVENT_SHA}"
           if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::The sha must be 40 lowercase hex characters."
