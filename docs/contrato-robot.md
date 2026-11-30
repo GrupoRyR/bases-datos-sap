@@ -623,6 +623,7 @@ Llave: `codigo_articulo`, única por empresa. No puede repetirse en la corrida (
 - **Corrida nocturna.** Va en la `completa` de las 02:00, solo para `SGX`, con las seis partes.
 - **Conteo nocturno.** `conteo_sap.<parte>` es el `COUNT(*)` de la misma consulta, en la misma conexión, justo después de extraer. `activas_recibidas` = `recibidas`. `activas_mysql` son las filas de la parte y empresa en MySQL después de aplicar: en movimiento, las que tienen `fecha` desde `ventana_desde`; en maestros, todas.
 - **Solicitudes (§7.1).** `PRODUCCION` | `null` | las seis partes. Solo de `SGX`.
+- **Solicitudes programadas.** Además de la nocturna, el servidor pide cada día `PRODUCCION` completo de `SGX` a las 10:00 y a las 18:00 de Bogotá (`BASES_SAP_PRODUCCION_PROGRAMADA` en el servidor; vacía, no pide). Son solicitudes normales de §7: el robot las atiende en su revisión de cada minuto, con la misma forma de corrida. El día en curso puede llegar incompleto mientras se siga digitando, y cada corrida reescribe `sincronizado_en` en las filas de su ventana.
 - **Volumen esperado.** Por ventana, hasta unas 14 mil filas de costos, 2.500 de carga de planta y pocas centenas de producto terminado; 5 mil filas de maestros. La carga inicial, unas 50 mil filas en total.
 
 ### 12.4 Carpeta
