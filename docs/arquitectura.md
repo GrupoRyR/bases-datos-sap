@@ -284,13 +284,13 @@ restrict,command="bash ~/bases-sap/deploy/despachar.sh" ssh-ed25519 AAAA… base
 | `ping` | Responde `ok`. |
 | `pendientes` | `migrate:status --pending`. |
 | `puede-desplegar` | `sap:puede-desplegar`, con su mismo código de salida. |
-| `previsualizar <sha>` | Lista y cuenta las migraciones que `<sha>` agrega frente a HEAD. Nunca migra. |
+| `previsualizar <sha>` | Lista y cuenta las migraciones que `<sha>` agrega frente a HEAD. Nunca migra. Además revisa el `deploy/env-cambios` de `<sha>` con el `deploy/aplicar-env.sh` de HEAD (nunca con código de `<sha>`) y escribe en stderr qué claves cambiarían, solo los nombres; si una línea es mala, sale con 65. |
 | `desplegar <sha>` | Toma un candado, verifica que `<sha>` esté en `origin/main` y avance HEAD sin fusión, consulta `puede-desplegar`, corre `deploy/deploy.sh` con `DEPLOY_REF=<sha>` y `DEPLOY_CONFIRM=later` y comprueba que HEAD quedó en `<sha>`. Al terminar, `deploy.sh` escribe `storage/app/deploy/deployed`, pero no `commit`: el robot sigue en la versión anterior hasta `confirmar`. |
 | `confirmar <sha>` | Con el candado, exige que HEAD y `deployed` sean `<sha>`, escribe `storage/app/deploy/commit` (archivo temporal y `mv`) e imprime `confirmed: <sha>`. Desde ahí el robot se actualiza a esa versión (`POST /api/robot/v1/version` lee `commit`). |
 | `estado [desde]` | HEAD, si está en mantenimiento y los errores del log de hoy o, con `desde` (`AAAAMMDDHHMMSS`, hora de Bogotá), los de ese momento en adelante: cuántos y, de los últimos 5, solo la hora, el nivel y la clase de la excepción (o `(sin clase)`). Nunca el mensaje, que puede traer datos de SAP y termina en el log de Actions. |
 | `revertir <sha>` | Vuelve a la versión anterior. Solo si `<sha>` es el de `storage/app/deploy/previous` (lo escribe `deploy.sh` justo antes de mover HEAD), HEAD es el de `storage/app/deploy/deployed` (el despliegue terminó) y la versión actual no agrega migraciones. Con el mismo candado, corre `deploy.sh` con `DEPLOY_MODE=revert` (`git reset --hard` en vez de avanzar, y borra `previous` para que un segundo `revertir` no pueda volver a la versión mala), comprueba HEAD, deja `deployed` y `commit` en `<sha>` e imprime `reverted: <sha>`. El robot, que no se había actualizado, se queda donde estaba. |
 
-Cualquier otra cosa (vacío, argumentos de más, mayúsculas, caracteres de shell o un `desde` que no sea de 14 dígitos) sale con 64 sin correr nada; el pedido nunca se evalúa. Los demás códigos: 65 commit rechazado (también un `revertir` que no cumple sus condiciones, con el motivo), 70 HEAD no quedó en `<sha>`, 75 intenta más tarde (candado tomado o `puede-desplegar` dijo que no). Nunca lee ni muestra el `.env`. `tests/Feature/Deploy/DispatcherTest.php` prueba cada orden y cada rechazo con repos de prueba y stubs.
+Cualquier otra cosa (vacío, argumentos de más, mayúsculas, caracteres de shell o un `desde` que no sea de 14 dígitos) sale con 64 sin correr nada; el pedido nunca se evalúa. Los demás códigos: 65 commit rechazado (también un `revertir` que no cumple sus condiciones, con el motivo, o un `env-cambios` malo), 70 HEAD no quedó en `<sha>`, 75 intenta más tarde (candado tomado o `puede-desplegar` dijo que no). Nunca muestra el `.env`; solo `aplicar-env.sh` lo lee, para comparar, y no imprime valores. `tests/Feature/Deploy/DispatcherTest.php` prueba cada orden y cada rechazo con repos de prueba y stubs.
 
 **Solo despliegan commits de `origin/main`.** GrupoRyR es una cuenta GitHub Free, así que la llave es un secreto del repositorio y un workflow de cualquier rama podría usarla. Por eso decide el servidor: rechaza todo `<sha>` que no esté ya en `origin/main`. `desplegar` solo avanza y `revertir` solo vuelve a la versión inmediatamente anterior. Para cualquier otra vuelta atrás, haz `git revert` en `main` y despliega ese commit nuevo. El workflow solo corre desde `main`, pero alguien con permiso de escritura podría despachar una copia editada desde otra rama: es un riesgo aceptado, y lo acota el despachador, que solo ofrece su lista cerrada de órdenes.
 
@@ -318,3 +318,18 @@ La comparación con SAP no es parte del job: después de cada despliegue confirm
 4. En la pestaña Variables de esa misma pantalla, crea `BASES_SAP_DEPLOY_HOST` (`<host>`), `BASES_SAP_DEPLOY_USER` (`<usuario-cpanel>`) y `BASES_SAP_KNOWN_HOSTS` (la salida de `ssh-keyscan -t ed25519 <host>`, comparada antes con la huella que muestra cPanel).
 5. En la pestaña Actions, corre una vez «Deploy ping» (`deploy-ping.yml`). Debe terminar en verde con `ok`. Si el runner no llega al puerto 22, el piloto cambia a un cron en el servidor que trae los cambios.
 6. Para el despliegue automático, crea también la variable `BASES_SAP_APP_URL` con la URL pública de la app (`https://…`, sin `/` al final). No es secreta.
+
+### Cambios del `.env`
+
+Nadie abre el `.env` del servidor con `nano`. Los valores que no son secretos viajan en un PR y los aplica el despliegue; los secretos los pones tú en el servidor sin que se vean.
+
+**Un valor que no es secreto.** En tu PR, agrega a `deploy/env-cambios` una línea `CLAVE=valor` (los comentarios van con `#`). Al fusionar, `deploy.sh` corre `deploy/aplicar-env.sh` después de `composer install` y antes de `migrate` y `optimize`, así que `optimize` ya guarda la configuración nueva. Las reglas:
+
+- La clave tiene que estar en `deploy/env-permitidas`. Para sumar una, el mismo PR (u otro antes) agrega su nombre a esa lista. Un nombre con `KEY`, `SECRET`, `PASS` o `TOKEN`, o que empiece con `DB_` o `MAIL_`, se rechaza aunque esté en la lista, y `tests/Feature/Deploy/EnvChangesTest.php` falla si alguien lo agrega.
+- El valor solo lleva letras, números, espacios y `_ . , : / @ + -`: nada de comillas, `$`, `` ` ``, `#` ni `\`. Si tiene espacios, va entre comillas dobles en el `.env`.
+- Una línea mala (clave fuera de la lista, valor con otro carácter, clave repetida) detiene todo sin tocar el `.env`, y el mensaje dice solo el número de línea y la clave. `previsualizar <sha>` hace la misma revisión antes del despliegue, con el `aplicar-env.sh` que ya corre en el servidor, así que el workflow se detiene sin entrar en mantenimiento.
+- Reemplaza la línea de la clave o la agrega al final; el resto del `.env` queda igual, byte a byte. Escribe en un archivo temporal junto al `.env` y lo mueve encima, con el mismo modo del `.env`.
+- Antes de cambiar algo guarda el `.env` anterior en `storage/app/deploy/env.previous` (modo 600). `revertir` lo vuelve a poner y lo borra. Una versión que no cambia nada del `.env` borra el `env.previous` viejo, para que revertirla no traiga un `.env` más antiguo.
+- Solo imprime `CLAVE: cambia` o `CLAVE: igual`, nunca un valor. Correrlo dos veces no cambia nada la segunda.
+
+`deploy/env-cambios` puede quedar con sus líneas después del despliegue: la siguiente vez dicen `igual`. Para volver a un valor anterior, cámbialo en otro PR.

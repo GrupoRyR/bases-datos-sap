@@ -1,0 +1,8 @@
+# Non-secret values the next deploy writes to the server's .env (docs/arquitectura.md §12).
+# One KEY=value per line; comments with #. The key must be in deploy/env-permitidas. The value
+# may use only letters, digits, spaces and _ . , : / @ + - (no quotes, $, backticks, # or \).
+# deploy/aplicar-env.sh prints only "KEY: cambia" or "KEY: igual", never a value.
+# Secrets never go here: the user sets them with deploy/set-secret.sh on the server.
+#
+# Example:
+# LOG_LEVEL=warning

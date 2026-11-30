@@ -11,7 +11,9 @@
 #   ping                   prints "ok"
 #   pendientes             migrations not run yet (artisan migrate:status --pending)
 #   puede-desplegar        artisan sap:puede-desplegar, exit code passed through
-#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD; never migrates
+#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD; never migrates.
+#                          Also checks <sha>'s deploy/env-cambios with HEAD's deploy/aplicar-env.sh
+#                          and lists on stderr which keys would change, names only; exit 65 if invalid
 #   desplegar <sha>        fast-forwards to <sha>, which must already be on origin/main, with deploy/deploy.sh;
 #                          the robot does not follow it until `confirmar`
 #   confirmar <sha>        after the checks pass: lets the robot follow the finished deploy <sha>
@@ -21,10 +23,12 @@
 #                          migrations, with deploy/deploy.sh in DEPLOY_MODE=revert
 #
 # The request is never evaluated: it must match a strict character set, then it is split
-# into words and matched word by word. This script never reads, prints or sources .env.
+# into words and matched word by word. This script never reads, prints or sources .env itself;
+# previsualizar's check reads it through deploy/aplicar-env.sh, which prints key names only.
+# Secrets are never set through here: deploy/set-secret.sh is not an order, by design.
 #
 # Exit codes: 64 order not allowed, 65 commit refused (also a revertir or confirmar whose
-# conditions do not hold, with the reason), 70 HEAD did not land on <sha>,
+# conditions do not hold, or an invalid env-cambios, with the reason), 70 HEAD did not land on <sha>,
 # 75 try again later (lock held or sap:puede-desplegar refused).
 #
 # Overrides, for tests only: BASES_SAP_APP_DIR (default: the folder above this script),
@@ -80,6 +84,19 @@ previsualizar() {
     fi
 
     printf 'migrations: %s\n' "$count"
+
+    # <sha>'s files are only data here: the code that checks them is HEAD's, the deployed
+    # release. On stderr, so the workflow's migration summary (stdout) stays as it is. A bad
+    # env-cambios stops the workflow here, before maintenance mode.
+    if [ -f deploy/aplicar-env.sh ]; then
+        printf 'env-cambios:\n' >&2
+        bash deploy/aplicar-env.sh --previsualizar \
+            <(git show "$sha:deploy/env-cambios" 2>/dev/null || true) \
+            <(git show "$sha:deploy/env-permitidas" 2>/dev/null || true) >&2 \
+            || refuse 65 "deploy/env-cambios of $sha refused"
+    else
+        printf 'env-cambios: no deploy/aplicar-env.sh on HEAD, not checked\n' >&2
+    fi
 }
 
 release_lock() {
