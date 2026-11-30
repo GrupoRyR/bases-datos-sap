@@ -12,7 +12,7 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
 
 - Base zone (`deploy/`, `.github/`, `tests/Deploy/`, `docs/arquitectura.md` §12): approved by the user when they accepted the pilot.
 - `app/Modules/Sap/**`: Datos y API. `robot/**`: Robot.
-- Any change to `docs/contrato-robot.md` needs the user's yes before its PR merges.
+- Any change to `docs/contrato-robot.md` needed the user's yes before its PR merged. Since 2026-11-30 the coordinator approves contract changes alone and tells the user in one line (#113).
 - Only the user creates and installs keys, stores the GitHub secret, sets secrets on the server and authorizes the first runner test (`ping`) and the first real deploy through the workflow.
 - No agent reads a `.env`, a key or a secret; no agent runs anything remote.
 - GrupoRyR is a personal account (GitHub Free): the deploy key is a repository secret, so the server must refuse to deploy any commit that is not already on `origin/main`.
@@ -65,7 +65,7 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
 - [x] T5 `deploy/env-cambios`, the allowlist and `set-secret`. Route: delegated writer. Done in `de5b5f6` (`deploy/aplicar-env.sh`, `deploy/env-permitidas`, `deploy/env-cambios` with no active line, `deploy.sh` applies it before `migrate` and restores `env.previous` on revert, `previsualizar` checks it) and `6633d34` (`deploy/set-secret.sh`, run only by the user).
 - [x] T6 Robot self-update and post-deploy complements; deployed-version endpoint. Route: Robot and Datos y API. The user approved the contract change on 2026-11-27 («Ambas piezas»). `deploy.sh` writes the deployed commit to `storage/app/deploy/commit` (git-ignored); `POST /api/robot/v1/version` reads it. Done in #99 and #100.
 - [x] T7 Robot `--comparar` read-only mode and its aggregates endpoint, as the last step of each deploy and complement. Route: Robot and Datos y API, approved 2026-11-27. The `/totales` shape is fixed by the coordinator: groups by month (VENTAS), `actual` (CARTERA) or part (MAESTROS), with `filas`, `sumas` and `nulos`. Counts must match exactly; sums must match after rounding. Done in #99 and #100.
-- [ ] T8 Five deploys in a row with no user commands (success criterion).
+- [x] T8 Five deploys in a row with no user commands (success criterion). Done 2026-11-30: #97 `7812d44`, #106 `b9d8119`, #110 `d7854fa`, #111 `44f55a3` (one migration) and #114 `f6c9433`.
 
 ## Acceptance
 
@@ -104,6 +104,9 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
   - `cdabe3c`: `same_value` reads `KEY=value # note` (unquoted) as `value`, so the line stays byte for byte and no `env.previous` is written; quoted values keep the old rule.
   - Deploy tests RED (140 tests: 132 passed, 8 failed, all new assertions), then GREEN (140 passed, 727 assertions). `composer lint` green; `composer test` 1177 passed, 2 skipped, on Windows. `bash -n` passes on the three scripts; shellcheck is not installed locally.
 
+- 2026-11-30: #106 (T5) and #110 (its four review fixes) merged and deployed unattended.
+- 2026-11-30: T8 done. Five deploys in a row ran through `deploy.yml` with no command or output from the user: #97 `7812d44`, #106 `b9d8119`, #110 `d7854fa`, #111 `44f55a3` (migration `2026_11_02_000020`) and #114 `f6c9433`. Each has its deploy record in the offices hub (`despliegues/`). After `f6c9433` the robot updated itself and the manual `--comparar --conjunto VENTAS` matched SAP for SGX and SDC.
+
 ## Next step
 
-T8: the next merges into `main` deploy unattended. Count five in a row with no manual step. T5 (`env-cambios` and `set-secret`) is in review.
+None: the pilot is closed and ticket `20261125-centro-001` is done. Deploys stay automatic on every merge into `main`.
