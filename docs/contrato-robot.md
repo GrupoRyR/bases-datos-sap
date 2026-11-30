@@ -1,6 +1,6 @@
 # Contrato del robot
 
-Versión 1. Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin avisar al usuario**: cualquier cambio se propone, el usuario lo aprueba y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
+Versión 1. Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
 
 ## 1. Términos
 
