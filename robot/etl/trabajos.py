@@ -48,7 +48,8 @@ _ORDEN = list(esquema.PARTES)
 # Conjuntos que llevan fecha_corte: en la completa nocturna, ayer (la fecha de la foto diaria);
 # en una solicitud, hoy. CARTERA (contrato §6) y CUENTAS_POR_PAGAR, «como CARTERA» (§14.3).
 CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
-# Conjuntos que la nocturna lleva solo con su interruptor encendido (config.INTERRUPTORES).
+# Conjuntos que la nocturna lleva solo con su interruptor encendido (config.INTERRUPTORES:
+# encendido por defecto, apagado con su variable en false).
 CONJUNTOS_CON_INTERRUPTOR = tuple(config.INTERRUPTORES)
 
 # Contrato §4.3: las corridas que cierran con el COUNT(*) de SAP (conteo_sap). La forma de

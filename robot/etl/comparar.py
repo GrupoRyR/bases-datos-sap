@@ -21,16 +21,17 @@ que guardó la app:
   contabiliza durante el día serían diferencias falsas. El mismo `hasta` va a /totales y a
   /comparaciones.
 - CUENTAS_POR_PAGAR (contrato §14.5): un grupo por parte y cuenta, `cxp-<cuenta>` y `sf-<cuenta>`,
-  con filas, `sumas.saldo` y `nulos.fecha_vencimiento`. Va solo si su interruptor está encendido
-  (config.INTERRUPTORES, conjuntos_por_defecto) o si se pide con --conjunto.
+  con filas, `sumas.saldo` y `nulos.fecha_vencimiento`. Va si su interruptor está encendido
+  (config.INTERRUPTORES: encendido por defecto, apagado con su variable en false;
+  conjuntos_por_defecto) o si se pide con --conjunto.
 Las sumas van exactas en Decimal y se redondean al final, la mitad lejos del cero (como cada
 línea ya va redondeada, no cambian), y se comparan como texto.
 
 Un conjunto que falla en SAP o en /totales no se compara: queda en el log y en los fallos, y
 los demás siguen. El resumen va al log sin valores de SAP más allá de la clave y el campo.
 
-`run_robot.py --comparar` compara conjuntos_por_defecto (MAESTROS, CARTERA, VENTAS y, con su
-interruptor, CUENTAS_POR_PAGAR) o los de --conjunto; --tras-despliegue, solo VENTAS; y la
+`run_robot.py --comparar` compara conjuntos_por_defecto (MAESTROS, CARTERA, VENTAS y, salvo que
+su interruptor esté apagado, CUENTAS_POR_PAGAR) o los de --conjunto; --tras-despliegue, solo VENTAS; y la
 comparación diaria, los de conjuntos_por_defecto, una vez al día después de una --completa buena
 (run_robot._comparacion_diaria), con el día anotado en robot/state/comparacion_diaria.json
 (comparada_el y anotar_dia).
@@ -61,8 +62,7 @@ log = obtener("comparar")
 # En el orden de §1; PEDIDOS y PRODUCCION no tienen totales.
 CONJUNTOS = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR")
 # Los que se comparan por defecto sin mirar la configuración: sin los de un interruptor
-# (config.INTERRUPTORES), que el servidor quizá todavía no admite. Con la configuración,
-# conjuntos_por_defecto.
+# (config.INTERRUPTORES), que se pueden apagar. Con la configuración, conjuntos_por_defecto.
 CONJUNTOS_SIN_INTERRUPTOR = tuple(c for c in CONJUNTOS if c not in config.INTERRUPTORES)
 PRIMER_DIA = complemento.PRIMER_MES  # VENTAS desde 2025-01-01, como el complemento
 TIPO = "comparar"  # tipo de los trabajos de MAESTROS y CARTERA: sin COUNT(*) (trabajos.TIPOS_CON_CONTEO)
@@ -187,7 +187,7 @@ def _extraer(conn: Any, empresa_cfg: EmpresaHana, trabajo: Any, ahora: Callable[
 
 def conjuntos_por_defecto(cfg: Config) -> tuple[str, ...]:
     """Los conjuntos que se comparan sin --conjunto: CONJUNTOS menos los de un interruptor
-    apagado (config.INTERRUPTORES), que el servidor quizá todavía no admite."""
+    apagado (config.INTERRUPTORES, encendidos por defecto; apagados con su variable en false)."""
     return tuple(c for c in CONJUNTOS if c not in config.INTERRUPTORES or c in cfg.conjuntos_encendidos)
 
 

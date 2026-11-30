@@ -316,7 +316,7 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 | Robot | `BASES_SAP_API_URL` | Base de la app, p. ej. `https://<subdominio>` |
 | Robot | `BASES_SAP_ROBOT_KEY_ID`, `BASES_SAP_ROBOT_SECRET` | Su llave |
 | Robot | `BASES_SAP_CSV_DIR` | Carpeta de CSV, fuera del repo |
-| Robot | `BASES_SAP_CUENTAS_POR_PAGAR` | `true` para que la nocturna y la comparación diaria incluyan CUENTAS_POR_PAGAR (§14). Por defecto `false`, hasta que el servidor reciba el conjunto |
+| Robot | `BASES_SAP_CUENTAS_POR_PAGAR` | Decide si la nocturna y la comparación diaria incluyen CUENTAS_POR_PAGAR (§14). Encendido por defecto (sin la variable o vacía); `false` lo apaga |
 | Robot | `HANA_<EMP>_CUENTAS_CXP` | Cuentas de proveedores de CUENTAS_POR_PAGAR, separadas por comas (§14.1). Opcional: sin ella, las de §14.1 |
 | Robot | `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` | `TransId` que CUENTAS_POR_PAGAR no trae, separados por comas (§14.1). Opcional: sin ella, los de §14.1 |
 

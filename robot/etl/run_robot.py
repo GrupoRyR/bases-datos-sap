@@ -18,7 +18,8 @@ siguen las mismas dos fases y nunca llaman a la API.
 Uso:
     python run_robot.py --completa                 # nocturna: MAESTROS, CARTERA, VENTAS y PEDIDOS de SGX y SDC,
                                                    # PRODUCCION solo de SGX, CUENTAS_POR_PAGAR de
-                                                   # las dos si BASES_SAP_CUENTAS_POR_PAGAR=true,
+                                                   # las dos (encendido por defecto; para apagarlo,
+                                                   # BASES_SAP_CUENTAS_POR_PAGAR=false),
                                                    # más los registros del archivo (AUDITORIA, ORTT);
                                                    # si salió bien, la comparación diaria con SAP
     python run_robot.py --completa --empresa SGX   # solo una empresa (se puede repetir)
@@ -42,7 +43,7 @@ Uso:
                                                    # kilos
     python run_robot.py --comparar [--empresa SGX] [--conjunto VENTAS]
                                                    # solo lee: totales de MAESTROS, CARTERA, VENTAS y,
-                                                   # si está encendido, CUENTAS_POR_PAGAR
+                                                   # salvo que esté apagado, CUENTAS_POR_PAGAR
                                                    # (VENTAS hasta ayer) en SAP contra los de la app
                                                    # (/totales), y el resultado a /comparaciones
                                                    # (comparar.py)
@@ -256,7 +257,7 @@ def _asignar_solicitudes(
 def _error_apagado(conjunto: str) -> ConfigError:
     """Why the nightly run fails a request of a dataset whose switch is off."""
     return ConfigError(
-        f"{conjunto} va apagado en la nocturna ({config.INTERRUPTORES[conjunto]} no está en true en "
+        f"{conjunto} va apagado en la nocturna ({config.INTERRUPTORES[conjunto]} está en false en "
         "robot/.env): vuelve a pedirla; la revisión de cada minuto atiende las solicitudes aunque esté apagado."
     )
 
@@ -347,9 +348,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Robot de Bases de datos SAP")
     modo = parser.add_mutually_exclusive_group(required=True)
     modo.add_argument("--completa", action="store_true",
-                      help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y, "
-                           "con BASES_SAP_CUENTAS_POR_PAGAR=true, CUENTAS_POR_PAGAR completos, con la foto de "
-                           "cartera y los registros del archivo.")
+                      help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y "
+                           "CUENTAS_POR_PAGAR completos (encendido por defecto; para apagarlo, "
+                           "BASES_SAP_CUENTAS_POR_PAGAR=false), con la foto de cartera y los registros del "
+                           "archivo.")
     modo.add_argument("--archivo", choices=("fotos", "registros"),
                       help="Tablas que solo van a la carpeta: fotos (domingo, con el catálogo) "
                            "o registros.")
@@ -373,7 +375,7 @@ def _parser() -> argparse.ArgumentParser:
                            "otras opciones.")
     modo.add_argument("--comparar", action="store_true",
                       help="Solo lee: calcula en SAP los totales de MAESTROS, CARTERA, VENTAS (de 2025-01-01 "
-                           "a ayer) y, si está encendido, CUENTAS_POR_PAGAR, o los de --conjunto, y los compara con los de la app (/totales); "
+                           "a ayer) y, salvo que esté apagado, CUENTAS_POR_PAGAR, o los de --conjunto, y los compara con los de la app (/totales); "
                            "guarda cada resultado en /comparaciones. No escribe en SAP ni abre corridas. Respeta "
                            "las franjas y espera el candado.")
     modo.add_argument("--diagnostico", action="store_true",
@@ -383,8 +385,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="Empresa a procesar (se puede repetir). Por defecto, todas.")
     parser.add_argument("--conjunto", action="append", choices=comparar.CONJUNTOS,
                         help="Conjunto que compara --comparar (se puede repetir), aunque su interruptor esté "
-                             "apagado. Por defecto, MAESTROS, CARTERA, VENTAS y, con "
-                             "BASES_SAP_CUENTAS_POR_PAGAR=true, CUENTAS_POR_PAGAR.")
+                             "apagado. Por defecto, MAESTROS, CARTERA, VENTAS y CUENTAS_POR_PAGAR (encendido "
+                             "por defecto; para apagarlo, BASES_SAP_CUENTAS_POR_PAGAR=false).")
     parser.add_argument("--sin-vpn", action="store_true",
                         help="No gestionar la VPN (asume que ya está activa).")
     parser.add_argument("--forzar", action="store_true",
@@ -815,8 +817,8 @@ def _comparacion_diaria(
     renovar: Callable[[], Any],
 ) -> None:
     """After a --completa that ended OK, with the lock still held: the full comparison of the
-    datasets with totals (comparar.conjuntos_por_defecto: CUENTAS_POR_PAGAR only with its switch
-    on), at most once per Bogotá day (comparar.comparada_el / anotar_dia).
+    datasets with totals (comparar.conjuntos_por_defecto: CUENTAS_POR_PAGAR unless its switch
+    is false), at most once per Bogotá day (comparar.comparada_el / anotar_dia).
 
     Only after a completa of every company (the nightly one): a partial one does not compare.
     It never changes the completa's exit code or state: a mismatch or a failure goes to the
