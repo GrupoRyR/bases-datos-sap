@@ -280,3 +280,72 @@ def test_renovar_sin_tomar_no_hace_nada(tmp_path):
     ruta = tmp_path / "robot.lock"
     assert Bloqueo(ruta, reloj=_reloj).renovar() is False
     assert not ruta.exists()
+
+
+# --- Candado de un proceso muerto (robot.log 2026-11-30 13:23: cierre nativo de pythonw) -------
+
+
+def _vivo(respuesta, llamadas=None):
+    def vivo(pid, desde):
+        if llamadas is not None:
+            llamadas.append((pid, desde))
+        return respuesta
+    return vivo
+
+
+def test_candado_de_un_proceso_muerto_se_toma_enseguida(tmp_path, caplog):
+    ruta = tmp_path / "robot.lock"
+    _escribir(ruta, pid=48608, tomado_en=AHORA - timedelta(minutes=1))
+    llamadas: list = []
+    candado = Bloqueo(ruta, reloj=_reloj, vivo=_vivo(False, llamadas))
+    with caplog.at_level(logging.WARNING, logger="bases_sap"):
+        assert candado.tomar()
+    assert llamadas == [(48608, AHORA - timedelta(minutes=1))]
+    assert json.loads(ruta.read_text(encoding="utf-8"))["pid"] == os.getpid()
+    assert candado.huerfano == {"pid": 48608, "tomado_en": (AHORA - timedelta(minutes=1)).isoformat()}
+    [registro] = [r for r in caplog.records if "48608" in r.getMessage()]
+    assert registro.levelno == logging.ERROR and "ya no existe" in registro.getMessage()
+
+
+@pytest.mark.parametrize("respuesta", [True, None])  # vivo, o no se sabe: manda la regla de las 3 horas
+def test_candado_de_un_proceso_vivo_o_desconocido_no_se_toma(tmp_path, respuesta):
+    ruta = tmp_path / "robot.lock"
+    _escribir(ruta, pid=4242, tomado_en=AHORA - timedelta(minutes=1))
+    candado = Bloqueo(ruta, reloj=_reloj, vivo=_vivo(respuesta))
+    assert not candado.tomar()
+    assert candado.huerfano is None
+    assert json.loads(ruta.read_text(encoding="utf-8"))["pid"] == 4242
+
+
+def test_candado_sin_pid_sigue_la_regla_de_las_3_horas(tmp_path):
+    ruta = tmp_path / "robot.lock"
+    ruta.write_text(json.dumps({"tomado_en": (AHORA - timedelta(minutes=1)).isoformat()}), encoding="utf-8")
+    llamadas: list = []
+    assert not Bloqueo(ruta, reloj=_reloj, vivo=_vivo(False, llamadas)).tomar()
+    assert llamadas == []
+
+
+def test_un_candado_vencido_por_horas_no_es_huerfano(tmp_path):
+    ruta = tmp_path / "robot.lock"
+    _escribir(ruta, pid=1234, tomado_en=AHORA - timedelta(hours=3, seconds=1))
+    candado = Bloqueo(ruta, reloj=_reloj, vivo=_vivo(True))
+    assert candado.tomar() and candado.huerfano is None
+
+
+def test_proceso_vivo_de_este_proceso():
+    assert bloqueo.proceso_vivo_del_sistema(os.getpid(), datetime.now(timezone.utc)) is True
+
+
+def test_proceso_vivo_de_un_proceso_que_termino():
+    import subprocess
+    import sys
+
+    hijo = subprocess.Popen([sys.executable, "-c", "pass"])
+    hijo.wait(timeout=60)
+    assert bloqueo.proceso_vivo_del_sistema(hijo.pid, datetime.now(timezone.utc)) is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="la hora de inicio del proceso solo se lee en Windows")
+def test_proceso_vivo_con_un_pid_reutilizado_despues_del_candado():
+    # Este proceso arrancó después del 2000: si el candado es de entonces, el pid es de otro.
+    assert bloqueo.proceso_vivo_del_sistema(os.getpid(), datetime(2000, 1, 1, tzinfo=timezone.utc)) is False

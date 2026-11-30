@@ -636,3 +636,18 @@ def test_diagnostico_con_el_candado_ocupado_sale_sin_vpn(entorno, correos, monke
     assert "unos minutos" in caplog.text
     assert e.linea == []
     assert correos == []
+
+
+def test_completa_toma_el_candado_de_un_proceso_muerto_y_avisa(entorno, correos, candado_ajeno, monkeypatch):
+    import bloqueo
+
+    e = entorno
+    candado_ajeno(pid=48608)
+    monkeypatch.setattr(bloqueo, "proceso_vivo", lambda pid, desde: False)
+    esperas: list[float] = []
+    assert _main(e, "--completa", dormir=esperas.append) == 0
+    assert esperas == []  # no espera a nadie
+    assert [c[3] for c in _corridas(e)] == ["cerrada"] * 9
+    [(etapa, mensaje)] = [f for fallos in correos for f in fallos]
+    assert etapa == "CANDADO" and "48608" in mensaje
+    assert not (config.STATE_DIR / CANDADO).exists()
