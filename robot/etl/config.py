@@ -34,6 +34,20 @@ CUENTAS_CARTERA_POR_DEFECTO: dict[str, tuple[str, ...]] = {
     "SGX": ("13050505", "13050510", "13051005"),
     "SDC": ("13050501", "13051005"),
 }
+# CUENTAS_POR_PAGAR (contrato §14.1): cuentas de proveedores (JDT1.Account) de cada empresa y
+# asientos (JDT1.TransId) que no se traen. Segurex excluye 143851 por decisión de tesorería.
+CUENTAS_CXP_POR_DEFECTO: dict[str, tuple[str, ...]] = {
+    "SGX": ("22050505", "22100505"),  # proveedores nacionales y del exterior
+    "SDC": ("22050550", "22100505"),  # proveedor nacional y extranjero
+}
+CXP_EXCLUIR_ASIENTOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("143851",), "SDC": ()}
+# Valor de HANA_<EMP>_CXP_EXCLUIR_ASIENTOS para no excluir ningún asiento.
+NINGUNO = "ninguno"
+# Conjuntos que el robot no manda en la nocturna ni compara por defecto hasta que su
+# variable diga true: así el robot puede llegar antes que el servidor que los recibe. Una
+# solicitud del conjunto o un --comparar --conjunto explícito sí corren (si llega una
+# solicitud, el servidor ya lo admite).
+INTERRUPTORES: dict[str, str] = {"CUENTAS_POR_PAGAR": "BASES_SAP_CUENTAS_POR_PAGAR"}
 # Carpeta real del PC de TI, fuera del repo. En otro PC se pone BASES_SAP_CSV_DIR (LEEME).
 CSV_DIR_POR_DEFECTO = r"C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS"
 FRANJAS_POR_DEFECTO = "00:00,05:00,06:00,12:00,12:30"
@@ -99,15 +113,21 @@ def _int_o_nada(nombre: str, por_defecto: int | None, invalidos: list[str]) -> i
         return por_defecto
 
 
-def _cuentas(nombre: str, por_defecto: tuple[str, ...], invalidos: list[str]) -> tuple[str, ...]:
+def _cuentas(
+    nombre: str, por_defecto: tuple[str, ...], invalidos: list[str], admite_ninguno: bool = False
+) -> tuple[str, ...]:
     """Cuentas separadas por coma; si la variable falta o está vacía, las de por defecto.
 
     Una cuenta que no sea solo dígitos usa las de por defecto, pero queda en `invalidos`:
-    el robot pone estas cuentas dentro de la consulta, así que no admite otra cosa.
+    el robot pone estas cuentas dentro de la consulta, así que no admite otra cosa. Con
+    `admite_ninguno` (los asientos excluidos), `ninguno` deja la lista vacía: vacía, la
+    variable ya quiere decir «las de por defecto».
     """
     valor = (os.getenv(nombre) or "").strip()
     if not valor:
         return por_defecto
+    if admite_ninguno and valor.lower() == NINGUNO:
+        return ()
     cuentas = tuple(c.strip() for c in valor.split(",") if c.strip())
     if not cuentas or not all(_RE_CUENTA.fullmatch(c) for c in cuentas):
         invalidos.append(f"{nombre}={valor}")
@@ -123,6 +143,22 @@ def variable_lista_precios(empresa: str) -> str:
 def variable_cuentas_cartera(empresa: str) -> str:
     """Nombre de la variable con las cuentas de cartera de la empresa."""
     return f"HANA_{empresa}_CUENTAS_CARTERA"
+
+
+def variable_cuentas_cxp(empresa: str) -> str:
+    """Nombre de la variable con las cuentas de proveedores de CUENTAS_POR_PAGAR de la empresa."""
+    return f"HANA_{empresa}_CUENTAS_CXP"
+
+
+def variable_cxp_excluir_asientos(empresa: str) -> str:
+    """Nombre de la variable con los asientos (TransId) que CUENTAS_POR_PAGAR no trae."""
+    return f"HANA_{empresa}_CXP_EXCLUIR_ASIENTOS"
+
+
+def _encendidos() -> frozenset[str]:
+    """Conjuntos de INTERRUPTORES con su variable en true (1, si, yes...). Cualquier otro
+    valor, o ninguno, los deja apagados."""
+    return frozenset(c for c, nombre in INTERRUPTORES.items() if _bool(os.getenv(nombre), False))
 
 
 def _texto(nombre: str, por_defecto: str = "") -> str:
@@ -165,6 +201,10 @@ class EmpresaHana:
     lista_precios: int | None = None
     # Cuentas de cartera de la empresa (JDT1.Account); cargar_config() siempre las llena.
     cuentas_cartera: tuple[str, ...] = ()
+    # CUENTAS_POR_PAGAR (contrato §14.1): cuentas de proveedores (JDT1.Account) y asientos
+    # (JDT1.TransId) que no se traen; cargar_config() siempre las llena.
+    cuentas_cxp: tuple[str, ...] = ()
+    cxp_excluir_asientos: tuple[str, ...] = ()
 
     @property
     def variable_lista_precios(self) -> str:
@@ -173,6 +213,10 @@ class EmpresaHana:
     @property
     def variable_cuentas_cartera(self) -> str:
         return variable_cuentas_cartera(self.codigo)
+
+    @property
+    def variable_cuentas_cxp(self) -> str:
+        return variable_cuentas_cxp(self.codigo)
 
     @property
     def sin_precios(self) -> bool:
@@ -234,6 +278,8 @@ class Config:
     historial_documentos: bool
     alertas: AlertaConfig
     numeros_invalidos: tuple[str, ...] = ()
+    # Conjuntos de INTERRUPTORES encendidos (van en la nocturna y en la comparación por defecto).
+    conjuntos_encendidos: frozenset[str] = frozenset()
 
     def validar(
         self,
@@ -347,6 +393,13 @@ def cargar_config(env_path: Path | None = None) -> Config:
                     cuentas_cartera=_cuentas(
                         variable_cuentas_cartera(codigo), CUENTAS_CARTERA_POR_DEFECTO[codigo], invalidos
                     ),
+                    cuentas_cxp=_cuentas(
+                        variable_cuentas_cxp(codigo), CUENTAS_CXP_POR_DEFECTO[codigo], invalidos
+                    ),
+                    cxp_excluir_asientos=_cuentas(
+                        variable_cxp_excluir_asientos(codigo), CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[codigo],
+                        invalidos, admite_ninguno=True,
+                    ),
                 )
                 for codigo in EMPRESAS
             },
@@ -369,6 +422,7 @@ def cargar_config(env_path: Path | None = None) -> Config:
             smtp_password=os.getenv("ALERTA_SMTP_PASSWORD", ""),
             destinatarios=destinatarios,
         ),
+        conjuntos_encendidos=_encendidos(),
         numeros_invalidos=tuple(invalidos),
     )
 

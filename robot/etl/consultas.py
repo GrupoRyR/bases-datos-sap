@@ -294,6 +294,18 @@ def sql_cuentas(sql: str, cuentas: tuple[str, ...]) -> str:
     return _envolver(sql, f'X."Cuenta visible" IN ({lista})')
 
 
+def sql_cxp(sql: str, cuentas: tuple[str, ...], excluir: tuple[str, ...] = ()) -> str:
+    """Solo las filas de esas cuentas de proveedores y sin esos asientos (CUENTAS_POR_PAGAR,
+    contrato §14.1): `X."Cuenta visible" IN (...)` y, si hay asientos, `X."trans_id" NOT IN
+    (...)`. Cuentas y asientos son solo dígitos (config._cuentas); los asientos van como número
+    y se revisan otra vez aquí, porque se escriben dentro del SQL."""
+    lista = ", ".join(f"'{cuenta}'" for cuenta in cuentas)
+    condicion = f'X."Cuenta visible" IN ({lista})'
+    if excluir:
+        condicion += f' AND X."trans_id" NOT IN ({", ".join(str(int(t)) for t in excluir)})'
+    return _envolver(sql, condicion)
+
+
 def sql_id_pedido_app(sql: str, empresa: str) -> str:
     """La consulta de ventas con solo el id del pedido de la app de la empresa: tal cual en
     Segurex; en las demás, con la expresión marcada `-- @id_pedido_app` cambiada por un NULL
@@ -355,10 +367,12 @@ def _campos_de_empresa(sql: str, empresa: str, campos: tuple[CampoMarcado, ...],
 def leer_parte(parte: Parte, empresa: EmpresaHana) -> str:
     """Consulta de una parte para una empresa, con el filtro propio de la empresa.
 
-    Dos partes cambian por empresa y lo hacen afuera del archivo, que es uno solo y
+    Algunas partes cambian por empresa y lo hacen afuera del archivo, que es uno solo y
     corre tal cual en el Query Manager: `precios` trae todas las listas y el robot se
     queda con la pública, por número (HANA_<EMPRESA>_LISTA_PRECIOS); `cartera` trae
-    todas las cuentas y se queda con las de la empresa (HANA_<EMPRESA>_CUENTAS_CARTERA).
+    todas las cuentas y se queda con las de la empresa (HANA_<EMPRESA>_CUENTAS_CARTERA), y
+    las dos de CUENTAS_POR_PAGAR, con sus cuentas de proveedores y sin sus asientos excluidos
+    (HANA_<EMPRESA>_CUENTAS_CXP y HANA_<EMPRESA>_CXP_EXCLUIR_ASIENTOS, contrato §14.1).
     `ventas` es la consulta del gestor: en Derivados cambia la expresión marcada del id
     del pedido de la app por un NULL y en Segurex la de los kilos (sql_ventas); `pedidos`
     cambia en Derivados el id del pedido de la app y la familia (sql_pedidos).
@@ -375,6 +389,13 @@ def leer_parte(parte: Parte, empresa: EmpresaHana) -> str:
                 f"{empresa.variable_cuentas_cartera} (robot/.env)."
             )
         return sql_cuentas(sql, empresa.cuentas_cartera)
+    if parte.conjunto == "CUENTAS_POR_PAGAR":
+        if not empresa.cuentas_cxp:
+            raise config.ConfigError(
+                f"{empresa.codigo} no tiene cuentas de proveedores: pon sus números separados por coma "
+                f"en {empresa.variable_cuentas_cxp} (robot/.env)."
+            )
+        return sql_cxp(sql, empresa.cuentas_cxp, empresa.cxp_excluir_asientos)
     return sql
 
 

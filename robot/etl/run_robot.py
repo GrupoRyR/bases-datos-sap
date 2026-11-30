@@ -17,7 +17,8 @@ siguen las mismas dos fases y nunca llaman a la API.
 
 Uso:
     python run_robot.py --completa                 # nocturna: MAESTROS, CARTERA, VENTAS y PEDIDOS de SGX y SDC,
-                                                   # PRODUCCION solo de SGX,
+                                                   # PRODUCCION solo de SGX, CUENTAS_POR_PAGAR de
+                                                   # las dos si BASES_SAP_CUENTAS_POR_PAGAR=true,
                                                    # más los registros del archivo (AUDITORIA, ORTT);
                                                    # si salió bien, la comparación diaria con SAP
     python run_robot.py --completa --empresa SGX   # solo una empresa (se puede repetir)
@@ -25,8 +26,8 @@ Uso:
     python run_robot.py --archivo fotos            # domingo 03:00: fotos del archivo y catálogo
     python run_robot.py --archivo registros        # solo los registros del archivo
     python run_robot.py --catalogo                 # solo el catálogo
-    python run_robot.py --diagnostico              # cifras de MAESTROS, CARTERA, VENTAS, PEDIDOS y
-                                                   # PRODUCCION (solo SGX), sin enviar
+    python run_robot.py --diagnostico              # cifras de MAESTROS, CARTERA, VENTAS, PEDIDOS,
+                                                   # PRODUCCION (solo SGX) y CUENTAS_POR_PAGAR, sin enviar
     python run_robot.py --completa --forzar        # no espera la franja bloqueada
     python run_robot.py --carga-produccion --desde 2026-08-01
                                                    # una vez, a mano: PRODUCCION de SGX desde esa
@@ -40,7 +41,8 @@ Uso:
                                                    # orden 016). No corre si ventas.sql no trae los
                                                    # kilos
     python run_robot.py --comparar [--empresa SGX] [--conjunto VENTAS]
-                                                   # solo lee: totales de MAESTROS, CARTERA y VENTAS
+                                                   # solo lee: totales de MAESTROS, CARTERA, VENTAS y,
+                                                   # si está encendido, CUENTAS_POR_PAGAR
                                                    # (VENTAS hasta ayer) en SAP contra los de la app
                                                    # (/totales), y el resultado a /comparaciones
                                                    # (comparar.py)
@@ -159,7 +161,7 @@ def ejecutar_trabajos(
     `antes_de_enviar(resultados)` corre con la VPN ya abajo, antes del envío
     (la nocturna toma ahí las solicitudes). `registros` lee el archivo en la
     misma sesión de VPN y lo escribe en la fase 2; sus fallos van a la lista,
-    pero nunca frenan MAESTROS, CARTERA, VENTAS ni PEDIDOS.
+    pero nunca frenan los conjuntos que van a la API.
     """
     api = api or ApiCliente(cfg.api)
     carpeta = carpeta or Carpeta(cfg.csv_dir)
@@ -205,14 +207,17 @@ def _tomar_solicitudes(api: ApiCliente) -> list[dict[str, Any]]:
 
 
 def _asignar_solicitudes(
-    trabajos: Iterable[Trabajo], tomadas: list[dict[str, Any]], hoy: date, hana: HanaConfig
+    trabajos: Iterable[Trabajo], tomadas: list[dict[str, Any]], hoy: date, hana: HanaConfig,
+    encendidos: Iterable[str] = (),
 ) -> tuple[list[tuple[str, str]], list[extraccion.Resultado]]:
     """Pega cada solicitud tomada a la corrida completa de su empresa y conjunto (§7.3).
 
     Ya no se extrae nada: una solicitud de una empresa que no está en esta
     corrida queda tomada y la API la vence. Una inválida va a los fallos. Una de
-    solo precios de una empresa sin lista no cabe en su corrida (va sin precios):
-    sale como resultado ya fallido, para que se envíe fallida con el motivo.
+    solo precios de una empresa sin lista no cabe en su corrida (va sin precios),
+    ni una de un conjunto con su interruptor apagado (config.INTERRUPTORES), que la
+    nocturna no lleva: salen como resultados ya fallidos, para que se envíen
+    fallidas con el motivo.
     """
     por_grupo = {(t.empresa, t.conjunto): t for t in trabajos}
     fallos: list[tuple[str, str]] = []
@@ -225,21 +230,35 @@ def _asignar_solicitudes(
             fallos.append(("SOLICITUDES", str(exc)))
             continue
         validas.append(solicitud)
+    apagados = [s for s in validas
+                if s["conjunto"] in config.INTERRUPTORES and s["conjunto"] not in set(encendidos)]
+    validas = [s for s in validas if s not in apagados]
     resto, aparte = separar_solo_precios(validas, hana.sin_precios())
     fallidos = [
         extraccion.resultado_fallido(t, hana.empresas[t.empresa].error_sin_precios())
         for t in trabajos_de_solicitudes(aparte, hoy)
+    ] + [
+        extraccion.resultado_fallido(t, _error_apagado(t.conjunto))
+        for t in trabajos_de_solicitudes(apagados, hoy)
     ]
     for solicitud in resto:
         trabajo = por_grupo.get((solicitud["empresa"], solicitud["conjunto"]))
         if trabajo is None:
             log.warning(
-                "Solicitud %s (%s %s): esa empresa no está en esta corrida; queda tomada "
+                "Solicitud %s (%s %s): esa empresa no está en esta corrida (--empresa); queda tomada "
                 "y la API la vence.", solicitud.get("id"), solicitud["conjunto"], solicitud["empresa"],
             )
             continue
         trabajo.solicitudes.append(solicitud["id"])
     return fallos, fallidos
+
+
+def _error_apagado(conjunto: str) -> ConfigError:
+    """Why the nightly run fails a request of a dataset whose switch is off."""
+    return ConfigError(
+        f"{conjunto} va apagado en la nocturna ({config.INTERRUPTORES[conjunto]} no está en true en "
+        "robot/.env): vuelve a pedirla; la revisión de cada minuto atiende las solicitudes aunque esté apagado."
+    )
 
 
 def _completa(
@@ -254,13 +273,14 @@ def _completa(
 ) -> tuple[list[Trabajo], list[tuple[str, str]]]:
     api = fabrica_api(cfg.api)
     hoy = ahora().date()
-    trabajos = trabajos_completos(empresas, hoy, [], cfg.hana.sin_precios())
+    trabajos = trabajos_completos(empresas, hoy, [], cfg.hana.sin_precios(), cfg.conjuntos_encendidos)
     log.info("Trabajos: %s.", ", ".join(t.nombre for t in trabajos))
     fallos_solicitudes: list[tuple[str, str]] = []
 
     def tomar(resultados: list[extraccion.Resultado]) -> None:
         # Los resultados comparten los objetos Trabajo: las solicitudes llegan a la corrida.
-        fallos, fallidos = _asignar_solicitudes(trabajos, _tomar_solicitudes(api), hoy, cfg.hana)
+        fallos, fallidos = _asignar_solicitudes(trabajos, _tomar_solicitudes(api), hoy, cfg.hana,
+                                                cfg.conjuntos_encendidos)
         fallos_solicitudes.extend(fallos)
         resultados.extend(fallidos)
         trabajos.extend(r.trabajo for r in fallidos)  # el estado de la ejecución los lista
@@ -327,9 +347,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Robot de Bases de datos SAP")
     modo = parser.add_mutually_exclusive_group(required=True)
     modo.add_argument("--completa", action="store_true",
-                      help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS y PRODUCCION (solo SGX) completos, "
-                           "con la foto de cartera "
-                           "y los registros del archivo.")
+                      help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y, "
+                           "con BASES_SAP_CUENTAS_POR_PAGAR=true, CUENTAS_POR_PAGAR completos, con la foto de "
+                           "cartera y los registros del archivo.")
     modo.add_argument("--archivo", choices=("fotos", "registros"),
                       help="Tablas que solo van a la carpeta: fotos (domingo, con el catálogo) "
                            "o registros.")
@@ -352,17 +372,19 @@ def _parser() -> argparse.ArgumentParser:
                            "comparación de VENTAS con SAP (--comparar --conjunto VENTAS). Respeta las franjas y espera el candado; no lleva "
                            "otras opciones.")
     modo.add_argument("--comparar", action="store_true",
-                      help="Solo lee: calcula en SAP los totales de MAESTROS, CARTERA y VENTAS (VENTAS de "
-                           "2025-01-01 a ayer), o los de --conjunto, y los compara con los de la app (/totales); "
+                      help="Solo lee: calcula en SAP los totales de MAESTROS, CARTERA, VENTAS (de 2025-01-01 "
+                           "a ayer) y, si está encendido, CUENTAS_POR_PAGAR, o los de --conjunto, y los compara con los de la app (/totales); "
                            "guarda cada resultado en /comparaciones. No escribe en SAP ni abre corridas. Respeta "
                            "las franjas y espera el candado.")
     modo.add_argument("--diagnostico", action="store_true",
-                      help="Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS y PRODUCCION (solo SGX) con sus conteos "
-                           "a _DIAGNOSTICO; no envía nada.")
+                      help="Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y CUENTAS_POR_PAGAR "
+                           "con sus conteos a _DIAGNOSTICO; no envía nada.")
     parser.add_argument("--empresa", action="append", choices=EMPRESAS,
                         help="Empresa a procesar (se puede repetir). Por defecto, todas.")
     parser.add_argument("--conjunto", action="append", choices=comparar.CONJUNTOS,
-                        help="Conjunto que compara --comparar (se puede repetir). Por defecto, los tres.")
+                        help="Conjunto que compara --comparar (se puede repetir), aunque su interruptor esté "
+                             "apagado. Por defecto, MAESTROS, CARTERA, VENTAS y, con "
+                             "BASES_SAP_CUENTAS_POR_PAGAR=true, CUENTAS_POR_PAGAR.")
     parser.add_argument("--sin-vpn", action="store_true",
                         help="No gestionar la VPN (asume que ya está activa).")
     parser.add_argument("--forzar", action="store_true",
@@ -516,8 +538,6 @@ def main(
     if args.conjunto and not args.comparar:
         parser.error("--conjunto va solo con --comparar.")
     empresas = list(dict.fromkeys(args.empresa or EMPRESAS))
-    # Los conjuntos de --comparar, en el orden de comparar.CONJUNTOS.
-    conjuntos = [c for c in comparar.CONJUNTOS if not args.conjunto or c in args.conjunto]
     carga: Trabajo | None = None
     # (--desde, --hasta) del histórico o del complemento de ventas
     meses: tuple[date, date | None] | None = None
@@ -603,7 +623,8 @@ def main(
         estimado = (sum((plan.estimado for _, plan in planes), timedelta())
                     + comparar.duracion_estimada(len(EMPRESAS), comparar.hoy_bogota(ahora), CONJUNTOS_TRAS_DESPLIEGUE))
     elif args.comparar:
-        estimado = comparar.duracion_estimada(len(empresas), comparar.hoy_bogota(ahora), conjuntos)
+        estimado = comparar.duracion_estimada(len(empresas), comparar.hoy_bogota(ahora),
+                                              _conjuntos_a_comparar(cfg, args))
 
     programado = (completa or carga is not None or meses is not None or tras or args.comparar
                   or modo.startswith("archivo"))
@@ -758,6 +779,14 @@ def _tras_despliegue(
     return fallos, {"complementos": resumen, "comparaciones": [c.para_estado() for c in comparaciones]}
 
 
+def _conjuntos_a_comparar(cfg: Config, args: argparse.Namespace) -> list[str]:
+    """The datasets of --comparar, in the order of comparar.CONJUNTOS: the ones of --conjunto,
+    even one whose switch is off; without --conjunto, comparar.conjuntos_por_defecto."""
+    if args.conjunto:
+        return [c for c in comparar.CONJUNTOS if c in args.conjunto]
+    return list(comparar.conjuntos_por_defecto(cfg))
+
+
 def _comparar(
     cfg: Config,
     args: argparse.Namespace,
@@ -786,7 +815,8 @@ def _comparacion_diaria(
     renovar: Callable[[], Any],
 ) -> None:
     """After a --completa that ended OK, with the lock still held: the full comparison of the
-    three datasets, at most once per Bogotá day (comparar.comparada_el / anotar_dia).
+    datasets with totals (comparar.conjuntos_por_defecto: CUENTAS_POR_PAGAR only with its switch
+    on), at most once per Bogotá day (comparar.comparada_el / anotar_dia).
 
     Only after a completa of every company (the nightly one): a partial one does not compare.
     It never changes the completa's exit code or state: a mismatch or a failure goes to the
@@ -804,7 +834,8 @@ def _comparacion_diaria(
     # Its VPN phase must fit before the next blocked slot of the other robots, now: it never
     # waits (the load is done) and, if it does not fit, the day stays free for a later completa.
     momento = ahora()
-    estimado = comparar.duracion_estimada(len(EMPRESAS), hoy, comparar.CONJUNTOS)
+    conjuntos = comparar.conjuntos_por_defecto(cfg)
+    estimado = comparar.duracion_estimada(len(EMPRESAS), hoy, conjuntos)
     minutos = int(estimado.total_seconds() // 60)
     try:
         inicio = bloqueo.inicio_hueco(momento, estimado, cfg.franjas, cfg.margen_franja_min)
@@ -816,12 +847,12 @@ def _comparacion_diaria(
         log.warning("La comparación diaria no se hace ahora (%s): %s; no se anota el día y la puede hacer "
                     "otra completa buena de hoy.", f"{momento:%H:%M}", motivo)
         return
-    log.info("Comparación diaria con SAP: %s.", ", ".join(comparar.CONJUNTOS))
+    log.info("Comparación diaria con SAP: %s.", ", ".join(conjuntos))
     renovar()
     try:
         comparaciones, fallos = _comparar(cfg, args, list(EMPRESAS), fabrica_api=fabrica_api,
                                           fabrica_vpn=fabrica_vpn, conectar=conectar, ahora=ahora,
-                                          renovar=renovar, conjuntos=comparar.CONJUNTOS)
+                                          renovar=renovar, conjuntos=conjuntos)
     except Exception as exc:  # the load already went well: nothing here changes it
         log.exception("Error inesperado en la comparación diaria con SAP.")
         comparaciones, fallos = [], [("INESPERADO", f"Comparación diaria: {extraccion.mensaje_seguro(exc)}")]
@@ -871,7 +902,7 @@ def _ejecutar(
             comparaciones, fallos = _comparar(
                 cfg, args, empresas, fabrica_api=fabrica_api, fabrica_vpn=fabrica_vpn, conectar=conectar,
                 ahora=ahora, renovar=renovar,
-                conjuntos=[c for c in comparar.CONJUNTOS if not args.conjunto or c in args.conjunto],
+                conjuntos=_conjuntos_a_comparar(cfg, args),
             )
             extra["comparaciones"] = [c.para_estado() for c in comparaciones]
         elif meses is not None and modo == "complemento ventas":

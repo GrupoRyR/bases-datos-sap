@@ -287,8 +287,10 @@ def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
             r.conteo_sap[nombre] = hana.contar(
                 conn, consultas.sql_contar(sql), f"{t.empresa} {nombre} (conteo)"
             )
-        # Un mes del histórico sin ventas no es un error: no se envía (historico.py).
-        if modo == "todo" and not filas and t.tipo != "historico":
+        # Un mes del histórico sin ventas no es un error: no se envía (historico.py). Tampoco
+        # una parte que puede quedar vacía, como saldos_favor (contrato §14.3): se envía sin filas.
+        if (modo == "todo" and not filas and t.tipo != "historico"
+                and nombre not in esquema.PARTES_QUE_PUEDEN_LLEGAR_VACIAS):
             raise FalloTrabajo(
                 "VALIDACION",
                 f"La parte {nombre} llegó con 0 filas de SAP; no se envía para no vaciar la tabla.",

@@ -39,7 +39,12 @@ PARTES = {
         "produccion_terminado", "produccion_carga_planta", "produccion_costos",
         "produccion_despiece", "produccion_rutas", "produccion_costeo_teorico",
     ),
+    "CUENTAS_POR_PAGAR": ("cuentas_por_pagar", "saldos_favor"),
 }
+# Contrato §14.3: partes todo que pueden cerrar sin filas.
+PUEDEN_LLEGAR_VACIAS = frozenset({"saldos_favor"})
+# Contrato §4.1, §6 y §14.3: conjuntos con fecha_corte; en los demás, 422.
+CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
 # Contrato §10.1 y §12: conjuntos con ventana_desde y la columna que filtra cada parte.
 CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")
 COLUMNA_VENTANA = {
@@ -63,6 +68,7 @@ PARTES_POR_SOLICITUD = {
     ("VENTAS", None): {"ventas"},
     ("PEDIDOS", None): {"pedidos"},
     ("PRODUCCION", None): set(PARTES["PRODUCCION"]),
+    ("CUENTAS_POR_PAGAR", None): set(PARTES["CUENTAS_POR_PAGAR"]),
     ("MAESTROS", None): set(PARTES["MAESTROS"]),
     ("MAESTROS", "clientes"): {"clientes", "direcciones", "contactos"},
     ("MAESTROS", "proveedores"): {"proveedores", "direcciones", "contactos"},
@@ -89,7 +95,7 @@ _RE_CERRAR = re.compile(r"^/corridas/(\d+)/cerrar$")
 _RE_FALLAR = re.compile(r"^/corridas/(\d+)/fallar$")
 _RE_FECHA = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Contract §13.2 and §13.3: datasets with totals and the limits of a comparison.
-CONJUNTOS_CON_TOTALES = ("MAESTROS", "CARTERA", "VENTAS")
+CONJUNTOS_CON_TOTALES = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR")
 MAX_DIFERENCIAS = 500
 LLAVES_DIFERENCIA = {"clave", "campo", "sap", "mysql"}
 LARGOS_DIFERENCIA = {"clave": 20, "campo": 40, "sap": 40, "mysql": 40}
@@ -399,7 +405,7 @@ class ApiFalsa:
             fechas[campo] = None
             if valor is None:
                 continue
-            if conjunto in ("MAESTROS", "CARTERA"):
+            if conjunto in ("MAESTROS", "CARTERA", "CUENTAS_POR_PAGAR"):
                 errores[campo] = [f"{campo} va solo en VENTAS."]
                 continue
             try:
@@ -442,6 +448,18 @@ class ApiFalsa:
                 activas = sum(1 for f in filas if f.get("activo", True) is True)
                 grupos.append({"clave": parte, "filas": activas, "sumas": {}, "nulos": {}})
             return grupos
+        if conjunto == "CUENTAS_POR_PAGAR":
+            # §14.3 and §14.5: every closed run replaces both parts; one group per part and account.
+            cerradas = [c for c in self.corridas.values()
+                        if (c.conjunto, c.empresa, c.estado) == (conjunto, empresa, "cerrada")]
+            ultima = max(cerradas, key=lambda c: c.run_id) if cerradas else None
+            por_grupo: dict[str, list[dict[str, Any]]] = {}
+            for parte, prefijo in (("cuentas_por_pagar", "cxp"), ("saldos_favor", "sf")):
+                for f in (ultima.filas(parte) if ultima else []):
+                    por_grupo.setdefault(f"{prefijo}-{f['cuenta']}", []).append(f)
+            return [{"clave": clave, "filas": len(filas), "sumas": {"saldo": suma([f["saldo"] for f in filas], 2)},
+                     "nulos": {"fecha_vencimiento": sum(1 for f in filas if f["fecha_vencimiento"] is None)}}
+                    for clave, filas in sorted(por_grupo.items())]
         if conjunto == "CARTERA":
             corrida = self._ultima_completa(conjunto, empresa)
             filas = corrida.filas("cartera") if corrida else []
@@ -545,8 +563,8 @@ class ApiFalsa:
             ):
                 raise _rechazo(f"La solicitud {sid} no corresponde a esta corrida.", "solicitudes")
         fecha_corte = datos.get("fecha_corte")
-        if (conjunto == "CARTERA") != (fecha_corte is not None):
-            raise _rechazo("fecha_corte va solo, y siempre, en CARTERA.", "fecha_corte")
+        if (conjunto in CONJUNTOS_CON_FECHA_CORTE) != (fecha_corte is not None):
+            raise _rechazo("fecha_corte va solo, y siempre, en CARTERA y CUENTAS_POR_PAGAR.", "fecha_corte")
         if not datos.get("extraida_en"):
             raise _rechazo("extraida_en es obligatorio.", "extraida_en")
         # Contrato §4.1 y §12: ventana_desde va solo, y siempre, en VENTAS y PRODUCCION. El
@@ -654,7 +672,8 @@ class ApiFalsa:
         sobran = [n for n in corrida.lotes if n > batches]
         if faltan or sobran or any(recibidas.get(p, 0) != filas.get(p, 0) for p in corrida.partes):
             raise _Error(409, {"message": "Faltan lotes o las filas no cuadran.", "faltan": faltan})
-        vacias = [p for p, modo in corrida.partes.items() if modo == "todo" and recibidas.get(p, 0) == 0]
+        vacias = [p for p, modo in corrida.partes.items()
+                  if modo == "todo" and recibidas.get(p, 0) == 0 and p not in PUEDEN_LLEGAR_VACIAS]
         if vacias:
             self._terminar(corrida, "fallida", f"Parte todo sin filas: {', '.join(vacias)}")
             raise _rechazo("Una parte todo llegó sin filas.", f"filas.{vacias[0]}")
