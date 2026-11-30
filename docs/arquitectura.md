@@ -293,6 +293,21 @@ Cualquier otra cosa (vacío, argumentos de más, mayúsculas, caracteres de shel
 
 **Solo despliegan commits de `origin/main`.** GrupoRyR es una cuenta GitHub Free, así que la llave es un secreto del repositorio y un workflow de cualquier rama podría usarla. Por eso decide el servidor: rechaza todo `<sha>` que no esté ya en `origin/main`. `desplegar` solo avanza y `revertir` solo vuelve a la versión inmediatamente anterior. Para cualquier otra vuelta atrás, haz `git revert` en `main` y despliega ese commit nuevo.
 
+**Fusionar en `main` despliega.** `.github/workflows/deploy.yml` corre con cada push a `main`, salvo los que solo tocan `docs/`, `odd/` o archivos `.md`. Corre de a uno (nunca cancela un despliegue a medias) y nunca reintenta uno que falló. Lee la URL de la app de la variable `BASES_SAP_APP_URL` y falla si está vacía. En orden:
+
+1. `composer audit --locked --no-dev`: si sale con error, no toca el servidor.
+2. `puede-desplegar`: si dice que no, pregunta otra vez cada 5 minutos, hasta 45. Si no hay hueco, falla con «no hubo hueco para desplegar».
+3. `previsualizar <sha>`: las migraciones van al resumen del job.
+4. `desplegar <sha>`.
+5. Humo contra `BASES_SAP_APP_URL`: `/up` responde 200 (hasta 6 intentos, cada 10 s), `/` responde 302 y hasta 5 assets de `public/build/manifest.json` responden 200.
+6. `estado <inicio>`: falla si hay errores en el log desde que empezó el despliegue.
+
+**Cuándo revierte solo.** Si falla el humo o `estado` y `previsualizar` contó `migrations: 0`, corre `revertir <anterior>` y vuelve a probar `/up`. Con migraciones no revierte: falla con «hay migraciones: revisa a mano». Si falla `desplegar` tampoco revierte, porque `revertir` rechaza un despliegue que no terminó. En todos los casos el resumen del job dice qué paso falló y cómo volver atrás, sin secretos ni texto del log.
+
+**Desplegar a mano.** En Actions › Deploy › Run workflow, elige `main` y, si quieres, pega un `sha` de 40 caracteres; vacío, despliega la punta de `main`. Sirve para terminar un despliegue que falló una vez arreglado o para reintentar tras «no hubo hueco».
+
+La comparación con SAP no es parte del job: después de cada despliegue, el robot se actualiza al commit desplegado y compara VENTAS con SAP por su cuenta (`robot/LEEME.md`).
+
 **Tus pasos únicos (fase 0):**
 
 1. En tu PC, en Git Bash, crea la llave sin frase de paso, porque la usa GitHub y no tú: `ssh-keygen -t ed25519 -N "" -C "bases-sap-deploy" -f ~/.ssh/bases-sap-deploy_ed25519`.
@@ -300,3 +315,4 @@ Cualquier otra cosa (vacío, argumentos de más, mayúsculas, caracteres de shel
 3. En GitHub › Settings › Secrets and variables › Actions, guarda la llave privada (`bases-sap-deploy_ed25519`) como el secreto `BASES_SAP_DEPLOY_KEY`.
 4. En la pestaña Variables de esa misma pantalla, crea `BASES_SAP_DEPLOY_HOST` (`<host>`), `BASES_SAP_DEPLOY_USER` (`<usuario-cpanel>`) y `BASES_SAP_KNOWN_HOSTS` (la salida de `ssh-keyscan -t ed25519 <host>`, comparada antes con la huella que muestra cPanel).
 5. En la pestaña Actions, corre una vez «Deploy ping» (`deploy-ping.yml`). Debe terminar en verde con `ok`. Si el runner no llega al puerto 22, el piloto cambia a un cron en el servidor que trae los cambios.
+6. Para el despliegue automático, crea también la variable `BASES_SAP_APP_URL` con la URL pública de la app (`https://…`, sin `/` al final). No es secreta.
