@@ -653,7 +653,13 @@ Cuerpo: `{}`. Respuesta 200:
 {"commit": "0123456789abcdef0123456789abcdef01234567"}
 ```
 
-- `commit`: el commit que corre el servidor, 40 caracteres hexadecimales en minúscula. Lo lee del archivo `storage/app/deploy/commit` que escribe `deploy/deploy.sh` después de un despliegue bueno: una línea con el sha. La API nunca corre `git` ni ningún otro proceso.
+- `commit`: el commit que corre el servidor **y que ya pasó las pruebas de después del despliegue**, 40 caracteres hexadecimales en minúscula. Lo lee del archivo `storage/app/deploy/commit`, una línea con el sha. Ese archivo se escribe solo con una versión confirmada:
+  - la orden `confirmar` del despachador, que el workflow de despliegue corre cuando pasaron la prueba de humo y la revisión de errores;
+  - la orden `revertir`, que lo deja en la versión a la que volvió;
+  - un `deploy/deploy.sh` corrido a mano.
+
+  Mientras una versión se despliega y se prueba, `commit` sigue en la anterior. Así el robot no se adelanta a una versión que después se revierte (`docs/arquitectura.md` §12). La API nunca corre `git` ni ningún otro proceso.
+- Cambio aprobado por el usuario el 2026-11-30: antes, `deploy.sh` escribía el archivo apenas terminaba el despliegue, sin esperar las pruebas.
 - `{"commit": null}` si el archivo no existe, está vacío o no trae exactamente un sha de 40 caracteres hexadecimales (sin contar espacios ni saltos de línea alrededor). Un sha en mayúscula se acepta y se responde en minúscula.
 - **Servidor primero.** El robot solo se actualiza al commit que ya corre el servidor: si `commit` es `null` o el robot no lo tiene, no se actualiza. Así el robot nunca va adelante del servidor (§4.2, excepciones de transición).
 
