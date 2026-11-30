@@ -6,6 +6,11 @@
 #   ssh cartera-cpanel
 #   cd ~/bases-sap && bash deploy/set-secret.sh NAME
 #
+# Before asking for the value it takes the dispatcher's lock (storage/despachar.lock, with mkdir;
+# one older than 30 minutes is stale and taken over), holds it for the .env writes and
+# `config:cache`, and releases it on exit. If a deploy holds it, it exits 75: try again in a few
+# minutes.
+#
 # It asks for the value twice without echo and refuses an empty value, two different ones or
 # control characters. It refuses a key listed in deploy/env-permitidas: non-secret values go
 # through a PR in deploy/env-cambios. It writes with the writer of deploy/aplicar-env.sh (temp
@@ -17,7 +22,8 @@
 # Optional variables:
 #   PHP=/usr/local/bin/php    PHP binary (the same one deploy/deploy.sh uses)
 #
-# Exit codes: 64 bad usage or key name, 65 refused key or value, 66 no .env.
+# Exit codes: 64 bad usage or key name, 65 refused key or value, 66 no .env, 75 a deploy holds
+# the lock.
 
 set -euo pipefail
 
@@ -27,6 +33,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 . deploy/aplicar-env.sh
 
 PHP="${PHP:-php}"
+LOCK_DIR=storage/despachar.lock
 
 fail() { # <exit code> <message>
     printf '%s\n' "$2" >&2
@@ -41,6 +48,22 @@ load_allowlist deploy/env-permitidas || fail 65 'deploy/env-permitidas has inval
 [ -z "${ALLOWED[$key]+x}" ] \
     || fail 65 "$key is in deploy/env-permitidas: change it in deploy/env-cambios through a PR"
 [ -f "$ENV_FILE" ] || fail 66 'no .env here: run this from the app folder on the server'
+
+release_lock() {
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+
+# The dispatcher's lock, taken the same way (see deploy/despachar.sh), so a deploy never runs
+# while this writes .env and caches the config.
+mkdir -p "$(dirname "$LOCK_DIR")"
+if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -type d -mmin +30 2>/dev/null)" ]; then
+    printf 'removing a stale lock (older than 30 minutes)\n' >&2
+    rmdir "$LOCK_DIR"
+fi
+mkdir "$LOCK_DIR" 2>/dev/null \
+    || fail 75 'a deploy is running (lock: storage/despachar.lock): nothing written, try again in a few minutes'
+# Only once this run owns the lock: a refused run must not release someone else's.
+trap 'cleanup_tmp; release_lock' EXIT
 
 # -s: no echo. -p prints the prompt only when the input is a terminal.
 value=''
@@ -63,8 +86,6 @@ fi
 KEYS=("$key")
 VALUE[$key]="$value"
 unset value again
-
-trap cleanup_tmp EXIT
 
 write_env "$ENV_FILE"
 status="${STATUS[$key]}"

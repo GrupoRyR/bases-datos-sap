@@ -98,6 +98,11 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
   - `deploy/set-secret.sh` also writes into `env.previous` when it exists, so a revert keeps the secret; values round-trip through `Dotenv::parse`. The dispatcher refuses `set-secret`.
   - Deploy tests RED (131 tests: 60 passed, 62 failed, 9 errors), then GREEN (131 passed). Mode assertions run only off Windows (NTFS has no Unix modes). shellcheck is not installed locally.
   - First deploy of this PR: the server's old `deploy.sh` runs (bash keeps reading the file it opened), and `env-cambios` has no active line, so nothing in `.env` changes. From the next deploy on, the applier runs.
+- 2026-11-30: follow-up to #106 with the four review findings, branch `fix/deploy-env-robustez`.
+  - `1ee5957`: `deploy.sh` runs `aplicar-env.sh --previsualizar` on the target's `env-cambios` and `env-permitidas` before writing `previous` and moving HEAD, with the target's own applier (temp file, umask 077, removed on exit), else the server's, else no check; a refusal exits with HEAD, release files and `.env` untouched. A revert restores `env.previous` right after `git reset --hard`, before `composer install`.
+  - `cb22a22`: `set-secret.sh` takes `storage/despachar.lock` (mkdir, stale after 30 minutes) before asking for the value and holds it for the writes and `config:cache`; while a deploy holds it, it exits 75.
+  - `cdabe3c`: `same_value` reads `KEY=value # note` (unquoted) as `value`, so the line stays byte for byte and no `env.previous` is written; quoted values keep the old rule.
+  - Deploy tests RED (140 tests: 132 passed, 8 failed, all new assertions), then GREEN (140 passed, 727 assertions). `composer lint` green; `composer test` 1177 passed, 2 skipped, on Windows. `bash -n` passes on the three scripts; shellcheck is not installed locally.
 
 ## Next step
 

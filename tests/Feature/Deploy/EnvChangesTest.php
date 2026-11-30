@@ -54,9 +54,13 @@ function envFixture(string $bash): array
 
     file_put_contents("{$root}/app/deploy/env-permitidas", ENV_TEST_ALLOWLIST);
 
+    // Also notes whether the deploy lock is held while artisan runs (set-secret.sh must hold it).
     file_put_contents("{$root}/php-stub", <<<'BASH'
         #!/usr/bin/env bash
         printf '%s\n' "$*" >> "$STUB_LOG"
+        if [ -d storage/despachar.lock ]; then
+            printf 'lock held\n' >> "$STUB_LOG.lock"
+        fi
 
         BASH);
     chmod("{$root}/php-stub", 0755);
@@ -226,6 +230,36 @@ describe('aplicar-env.sh', function () {
             ->and(envGet($this->fx, '.env'))->toBe($dotenv)
             ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBeNull();
     });
+
+    it('treats an unquoted value followed by a comment as unchanged', function () {
+        // dotenv reads an unquoted value up to the whitespace before #.
+        $dotenv = "APP_NAME=Demo # set by hand\nLOG_LEVEL=warning\t# tab before\nAPP_TIMEZONE=UTC   #no space after\n";
+        envPut($this->fx, '.env', $dotenv);
+        envPut($this->fx, 'deploy/env-cambios', "APP_NAME=Demo\nLOG_LEVEL=warning\nAPP_TIMEZONE=UTC\n");
+
+        $process = envRun($this->fx, ['deploy/aplicar-env.sh']);
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getOutput())->toBe("APP_NAME: igual\nLOG_LEVEL: igual\nAPP_TIMEZONE: igual\n")
+            ->and(envGet($this->fx, '.env'))->toBe($dotenv)
+            ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBeNull();
+    });
+
+    it('still rewrites a commented line whose value differs, or that is not a plain value with a comment', function (string $line) {
+        envPut($this->fx, '.env', "{$line}\n");
+        envPut($this->fx, 'deploy/env-cambios', "APP_NAME=Demo\n");
+
+        $process = envRun($this->fx, ['deploy/aplicar-env.sh']);
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getOutput())->toBe("APP_NAME: cambia\n")
+            ->and(envGet($this->fx, '.env'))->toBe("APP_NAME=Demo\n")
+            ->and(envGet($this->fx, 'storage/app/deploy/env.previous'))->toBe("{$line}\n");
+    })->with([
+        'other value' => ['APP_NAME=Other # note'],
+        'hash with no space before it' => ['APP_NAME=Demo#note'],
+        'quoted value with a comment' => ['APP_NAME="Demo" # note'],
+    ]);
 
     it('keeps every other line byte for byte', function () {
         // CRLF endings, a comment with trailing spaces, blank lines, `export`, spaces around
@@ -414,7 +448,39 @@ describe('set-secret.sh', function () {
             ->and($output)->not->toContain('not-a-secret')
             ->and(envGet($this->fx, '.env'))->toBe("# Demo app\nAPP_NAME=Demo\nFAKE_SECRET=zz-new-value\nLOG_LEVEL=debug\n")
             ->and((string) file_get_contents($this->fx['log']))->toBe("artisan config:cache\n")
-            ->and(envRootFiles($this->fx))->toBe(['.env']);
+            ->and(envRootFiles($this->fx))->toBe(['.env'])
+            // The deploy lock was held for the writes and config:cache, and released at the end.
+            ->and((string) @file_get_contents("{$this->fx['log']}.lock"))->toBe("lock held\n")
+            ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+    });
+
+    it('refuses while a deploy holds the lock, before asking for the value', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        mkdir("{$this->fx['app']}/storage/despachar.lock", 0777, true);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
+
+        expect($process->getExitCode())->toBe(75)
+            ->and($process->getErrorOutput())->toContain('a deploy is running')
+            ->and($process->getErrorOutput())->toContain('try again in a few minutes')
+            ->and($process->getOutput().$process->getErrorOutput())->not->toContain('zz-new')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_file($this->fx['log']))->toBeFalse()
+            // The refused run must not release a lock it does not own.
+            ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
+    });
+
+    it('takes over a deploy lock older than 30 minutes, like the dispatcher', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        mkdir("{$this->fx['app']}/storage/despachar.lock", 0777, true);
+        touch("{$this->fx['app']}/storage/despachar.lock", time() - 31 * 60);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
+
+        expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+            ->and($process->getErrorOutput())->toContain('stale lock')
+            ->and($process->getOutput())->toContain("FAKE_SECRET: cambia\n")
+            ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
     });
 
     it('appends a secret that is not in .env yet and keeps the mode of .env', function () {
@@ -487,7 +553,8 @@ describe('set-secret.sh', function () {
             ->and($output)->not->toContain('zz-')
             ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
             ->and(is_file($this->fx['log']))->toBeFalse()
-            ->and(envRootFiles($this->fx))->toBe(['.env']);
+            ->and(envRootFiles($this->fx))->toBe(['.env'])
+            ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
     })->with([
         'two different values' => ["zz-one\nzz-two\n", 'the two values differ'],
         'empty value' => ["\n\n", 'empty value'],

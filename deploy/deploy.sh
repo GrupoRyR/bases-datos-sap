@@ -33,10 +33,15 @@
 #             deploy/aplicar-env.sh only when it changes something, dropped when HEAD moves to a
 #             new release, and restored (then deleted) by DEPLOY_MODE=revert.
 #
-# The .env: after composer install and before migrate and optimize (so `optimize` caches the new
-# config), deploy/aplicar-env.sh applies deploy/env-cambios through the deploy/env-permitidas
-# allowlist and prints only key names. A revert instead puts env.previous back. Secrets never
-# pass through here: the user sets them with deploy/set-secret.sh.
+# The .env: before HEAD moves (and before `previous` is written), the target's deploy/env-cambios
+# and deploy/env-permitidas are checked with `aplicar-env.sh --previsualizar`, using the target's
+# own applier (copied to a temp file under umask 077, removed on exit), else the one here, else
+# no check. A refusal exits non-zero with HEAD, the release files and .env untouched. Then, after
+# composer install and before migrate and optimize (so `optimize` caches the new config),
+# deploy/aplicar-env.sh applies deploy/env-cambios through the deploy/env-permitidas allowlist
+# and prints only key names. A revert instead puts env.previous back right after `git reset
+# --hard`, before composer install, so a composer failure never leaves the old code with the new
+# .env. Secrets never pass through here: the user sets them with deploy/set-secret.sh.
 #
 # COMPOSER_BIN is used instead of COMPOSER because Composer reads the COMPOSER variable
 # as the name of the composer.json file.
@@ -84,6 +89,52 @@ bring_up() {
     "$PHP" artisan up || true
 }
 
+# The target's copy of deploy/aplicar-env.sh, while the check below runs it.
+CHECK_APPLIER=''
+
+remove_check_applier() {
+    if [ -n "$CHECK_APPLIER" ]; then
+        rm -f "$CHECK_APPLIER"
+        CHECK_APPLIER=''
+    fi
+}
+
+on_exit() {
+    remove_check_applier
+    bring_up
+}
+
+# Checks <target>'s deploy/env-cambios and deploy/env-permitidas before HEAD moves, so a refused
+# file stops the deploy with HEAD, the release files and .env untouched. The applier is the
+# target's own (it is the code that will apply them), else the one here, else none.
+check_env_changes() { # <target>
+    local target="$1" applier status=0
+
+    if git cat-file -e "$target:deploy/aplicar-env.sh" 2>/dev/null; then
+        CHECK_APPLIER="$(umask 077 && mktemp)"
+        git show "$target:deploy/aplicar-env.sh" > "$CHECK_APPLIER"
+        applier="$CHECK_APPLIER"
+    elif [ -f deploy/aplicar-env.sh ]; then
+        applier=deploy/aplicar-env.sh
+    else
+        log "No deploy/aplicar-env.sh here or in $target: env-cambios not checked"
+        return 0
+    fi
+
+    log "Checking deploy/env-cambios of $target"
+    # Only the verdict matters here: the key list is printed when the change is applied.
+    bash "$applier" --previsualizar \
+        <(git show "$target:deploy/env-cambios" 2>/dev/null || true) \
+        <(git show "$target:deploy/env-permitidas" 2>/dev/null || true) > /dev/null \
+        || status=$?
+    remove_check_applier
+
+    if [ "$status" -ne 0 ]; then
+        printf 'deploy/env-cambios of %s refused: HEAD and .env not changed\n' "$target" >&2
+        exit "$status"
+    fi
+}
+
 # On the first install there is no vendor/ yet, so maintenance mode is not available.
 if [ -f vendor/autoload.php ]; then
     log "Entering maintenance mode"
@@ -91,7 +142,7 @@ if [ -f vendor/autoload.php ]; then
 fi
 
 # Whatever happens from here on, the site must not stay in maintenance mode.
-trap bring_up EXIT
+trap on_exit EXIT
 
 # A revert goes back to a commit that is already here, so it needs no network.
 # Separate commands, not `fetch && merge`: set -e ignores a failure on the left of &&.
@@ -104,6 +155,10 @@ if [ -n "${DEPLOY_REF:-}" ]; then
     target="$(git rev-parse --verify "$DEPLOY_REF^{commit}")"
 else
     target="$(git rev-parse --verify '@{upstream}^{commit}')"
+fi
+
+if [ "$MODE" != revert ]; then
+    check_env_changes "$target"
 fi
 
 # A retry on the commit already checked out (a deploy that died halfway) keeps the file as is.
@@ -119,16 +174,9 @@ fi
 if [ "$MODE" = revert ]; then
     log "Resetting to $target"
     git reset --hard "$target"
-else
-    log "Fast-forwarding to $target"
-    git merge --ff-only "$target"
-fi
 
-log "Installing PHP dependencies"
-# shellcheck disable=SC2086 # COMPOSER_BIN may be "php composer.phar" on purpose.
-$COMPOSER_BIN install --no-dev --optimize-autoloader --no-interaction
-
-if [ "$MODE" = revert ]; then
+    # Right after the code goes back, before composer: if composer fails, the old code already
+    # has its old .env, never the reverted release's.
     if [ -f storage/app/deploy/env.previous ]; then
         log "Restoring the .env saved before the reverted release"
         # mv keeps it atomic; the restored file takes the mode .env has now (600 if none).
@@ -140,6 +188,15 @@ if [ "$MODE" = revert ]; then
         mv -f storage/app/deploy/env.previous .env
     fi
 else
+    log "Fast-forwarding to $target"
+    git merge --ff-only "$target"
+fi
+
+log "Installing PHP dependencies"
+# shellcheck disable=SC2086 # COMPOSER_BIN may be "php composer.phar" on purpose.
+$COMPOSER_BIN install --no-dev --optimize-autoloader --no-interaction
+
+if [ "$MODE" != revert ]; then
     log "Applying deploy/env-cambios"
     bash deploy/aplicar-env.sh
 fi
@@ -162,6 +219,7 @@ if [ "${DEPLOY_CONFIRM:-}" != later ]; then
 fi
 
 trap - EXIT
+remove_check_applier
 bring_up
 
 log "Deploy finished"
