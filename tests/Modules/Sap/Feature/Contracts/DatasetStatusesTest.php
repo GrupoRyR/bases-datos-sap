@@ -31,14 +31,18 @@ it('lists every company and dataset in enum order, PRODUCCION only for SGX', fun
     $statuses = app(DatasetStatuses::class)->all();
 
     expect(array_map(fn (DatasetStatusData $status): string => $status->company->value.' '.$status->dataset->value, $statuses))
-        ->toBe(['SGX MAESTROS', 'SGX CARTERA', 'SGX VENTAS', 'SGX PEDIDOS', 'SGX PRODUCCION', 'SDC MAESTROS', 'SDC CARTERA', 'SDC VENTAS', 'SDC PEDIDOS'])
+        ->toBe([
+            'SGX MAESTROS', 'SGX CARTERA', 'SGX VENTAS', 'SGX PEDIDOS', 'SGX PRODUCCION', 'SGX CUENTAS_POR_PAGAR',
+            'SDC MAESTROS', 'SDC CARTERA', 'SDC VENTAS', 'SDC PEDIDOS', 'SDC CUENTAS_POR_PAGAR',
+        ])
         ->and($statuses[0]->lastAppliedAt)->toBeNull()
         ->and($statuses[0]->lastRun)->toBeNull()
         ->and($statuses[0]->rows)->toHaveCount(count(Part::forDataset(Dataset::Maestros)))
         ->and($statuses[1]->rows)->toBe(['cartera' => 0])
         ->and($statuses[2]->rows)->toBe(['ventas' => 0])
         ->and($statuses[3]->rows)->toBe(['pedidos' => 0])
-        ->and(array_keys($statuses[4]->rows))->toBe(array_map(fn (Part $part): string => $part->value, Part::forDataset(Dataset::Produccion)));
+        ->and(array_keys($statuses[4]->rows))->toBe(array_map(fn (Part $part): string => $part->value, Part::forDataset(Dataset::Produccion)))
+        ->and($statuses[5]->rows)->toBe(['cuentas_por_pagar' => 0, 'saldos_favor' => 0]);
 });
 
 it('tells the last applied time and the latest run in any state', function () {
@@ -108,6 +112,11 @@ it('counts the active master rows and every receivable, sales and order line of 
         'codigo_cliente' => 'C1', 'codigo_articulo' => 'A1', 'cantidad_pedida' => '400.000000',
         'cantidad_pendiente' => '400.000000', 'total_pendiente' => '100.00', 'sincronizado_en' => $synced,
     ], [0, 1, 2]));
+    // Accounts payable have no flag either: every row of each part counts.
+    DB::connection('cartera')->table('saldos_favor')->insert(array_map(fn (int $line): array => [
+        'empresa' => 'SDC', 'codigo_sn' => 'PN1', 'cuenta' => '22050550', 'no_plazo' => $line, 'trans_id' => 77,
+        'fecha_contabilizacion' => '2026-10-20', 'saldo' => '5.00', 'por_pagar' => '-5.00', 'sincronizado_en' => $synced,
+    ], [0, 1]));
 
     $statuses = app(DatasetStatuses::class)->all();
 
@@ -117,8 +126,10 @@ it('counts the active master rows and every receivable, sales and order line of 
         ->and($statuses[2]->rows)->toBe(['ventas' => 0])
         ->and($statuses[3]->rows)->toBe(['pedidos' => 3])
         ->and($statuses[4]->rows['produccion_despiece'])->toBe(0)
-        ->and($statuses[5]->rows['clientes'])->toBe(1)
-        ->and($statuses[6]->rows)->toBe(['cartera' => 0])
-        ->and($statuses[7]->rows)->toBe(['ventas' => 2])
-        ->and($statuses[8]->rows)->toBe(['pedidos' => 0]);
+        ->and($statuses[5]->rows)->toBe(['cuentas_por_pagar' => 0, 'saldos_favor' => 0])
+        ->and($statuses[6]->rows['clientes'])->toBe(1)
+        ->and($statuses[7]->rows)->toBe(['cartera' => 0])
+        ->and($statuses[8]->rows)->toBe(['ventas' => 2])
+        ->and($statuses[9]->rows)->toBe(['pedidos' => 0])
+        ->and($statuses[10]->rows)->toBe(['cuentas_por_pagar' => 0, 'saldos_favor' => 2]);
 });

@@ -50,7 +50,7 @@ final class StartRun
         $type = RunType::tryFrom(is_string($input['tipo'] ?? null) ? $input['tipo'] : '');
 
         if ($dataset === null) {
-            $this->fail('conjunto', 'Conjunto desconocido: solo MAESTROS, CARTERA, VENTAS, PEDIDOS o PRODUCCION.');
+            $this->fail('conjunto', 'Conjunto desconocido: solo MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION o CUENTAS_POR_PAGAR.');
         }
 
         if ($company === null) {
@@ -240,9 +240,13 @@ final class StartRun
         }
     }
 
+    /**
+     * The run's cut-off date, only in the datasets with a daily photo
+     * (contract sections 4.1, 6 and 14.3), where it is required.
+     */
     private function cutOff(mixed $date, Dataset $dataset): ?string
     {
-        if ($dataset !== Dataset::Cartera) {
+        if (! $dataset->hasCutOff()) {
             if ($date !== null) {
                 $this->fail('fecha_corte', "{$dataset->value} no lleva fecha de corte.");
             }
@@ -251,7 +255,7 @@ final class StartRun
         }
 
         if (! SapTime::isDate($date)) {
-            $this->fail('fecha_corte', 'CARTERA lleva fecha de corte AAAA-MM-DD.');
+            $this->fail('fecha_corte', "{$dataset->value} lleva fecha de corte AAAA-MM-DD.");
 
             return null;
         }
