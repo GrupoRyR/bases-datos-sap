@@ -127,7 +127,8 @@ it('opens a CUENTAS_POR_PAGAR run of either company with its cut-off date and no
     expect($run->conjunto->value)->toBe('CUENTAS_POR_PAGAR')
         ->and($run->fecha_corte->toDateString())->toBe('2026-11-30')
         ->and($run->ventana_desde)->toBeNull()
-        ->and($run->partes)->toBe(['cuentas_por_pagar' => 'todo', 'saldos_favor' => 'todo']);
+        // toEqual, not toBe: MySQL's JSON type keeps object keys in its own order.
+        ->and($run->partes)->toEqual(['cuentas_por_pagar' => 'todo', 'saldos_favor' => 'todo']);
 })->with(['SGX', 'SDC']);
 
 it('refuses a CUENTAS_POR_PAGAR run with a window, without cut-off date, in changes or without its parts', function (array $overrides, string $field) {
