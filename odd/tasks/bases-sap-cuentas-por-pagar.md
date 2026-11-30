@@ -23,7 +23,7 @@ Bring accounts payable (what each company owes its suppliers) of both companies,
 
 - [ ] C1 Contract §14 and plan row. Route: coordinator (docs).
 - [ ] C2 Server: tables, views `v_cuentas_por_pagar` and `v_saldos_favor`, photo, close rules, requests, totals. Route: Datos y API.
-- [ ] C3 Robot: query for both companies, config of accounts and exclusions, CSV folder, nightly run, requests, `--comparar`. Route: Robot. Server first (deploy C2 before the robot sends the dataset).
+- [x] C3 Robot: query for both companies, config of accounts and exclusions, CSV folder, nightly run, requests, `--comparar`. Route: Robot. Server first (deploy C2 before the robot sends the dataset). Built on branch `feat/robot-cuentas-por-pagar` (PR against `main`, not merged); robot tests green. The nightly run and the default comparisons skip the dataset until `BASES_SAP_CUENTAS_POR_PAGAR=true` in `robot/.env`; turn it on once C2 is deployed. Requests, `--comparar --conjunto CUENTAS_POR_PAGAR` and `--diagnostico` work with the switch off.
 - [ ] C4 Verify against SAP: `--comparar --conjunto CUENTAS_POR_PAGAR` matches for both companies; SGX equals CxPWeb at the same hour; SDC checked against the SAP report «Antigüedad de saldos de proveedores» by the user. Route: coordinator and user.
 
 ## Acceptance
@@ -34,3 +34,4 @@ Bring accounts payable (what each company owes its suppliers) of both companies,
 ## Progress
 
 - 2026-11-30: design approved by the user. CxPWeb-ETL mapped: SGX only today; SDC's national payables account is 22050550 (checked in Cerebro's `CONTABILIDAD\SDC\OACT`).
+- 2026-11-30: C3 built (Robot). The two queries are CxPWeb's, checked by git blob in `robot/tests/test_queries.py`, with the accounts and excluded entries applied outside per company. The robot sends `fecha_corte` for CUENTAS_POR_PAGAR as for CARTERA (§14.3), although §4.1 still names only CARTERA: C2 must accept it.
