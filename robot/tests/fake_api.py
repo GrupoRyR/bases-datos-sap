@@ -43,8 +43,7 @@ PARTES = {
 }
 # Contrato §14.3: partes todo que pueden cerrar sin filas.
 PUEDEN_LLEGAR_VACIAS = frozenset({"saldos_favor"})
-# Contrato §6 y §14.3: conjuntos con fecha_corte. CUENTAS_POR_PAGAR la lleva «como CARTERA» (la
-# foto diaria va con la fecha_corte de la corrida), aunque §4.1 todavía la nombra solo en CARTERA.
+# Contrato §4.1, §6 y §14.3: conjuntos con fecha_corte; en los demás, 422.
 CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
 # Contrato §10.1 y §12: conjuntos con ventana_desde y la columna que filtra cada parte.
 CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")

@@ -29,8 +29,9 @@ línea ya va redondeada, no cambian), y se comparan como texto.
 Un conjunto que falla en SAP o en /totales no se compara: queda en el log y en los fallos, y
 los demás siguen. El resumen va al log sin valores de SAP más allá de la clave y el campo.
 
-`run_robot.py --comparar` compara los tres conjuntos (o los de --conjunto); --tras-despliegue,
-solo VENTAS; y la comparación diaria, los tres, una vez al día después de una --completa buena
+`run_robot.py --comparar` compara conjuntos_por_defecto (MAESTROS, CARTERA, VENTAS y, con su
+interruptor, CUENTAS_POR_PAGAR) o los de --conjunto; --tras-despliegue, solo VENTAS; y la
+comparación diaria, los de conjuntos_por_defecto, una vez al día después de una --completa buena
 (run_robot._comparacion_diaria), con el día anotado en robot/state/comparacion_diaria.json
 (comparada_el y anotar_dia).
 """
@@ -82,8 +83,9 @@ _SIN_SESION = "SIN_SESION"  # la VPN o la conexión fallaron: el fallo ya lo da 
 # 2 minutos fijos y 10 s por mes de cada empresa) por VENTAS, que es el mismo recorrido mes a
 # mes pero con la consulta completa del histórico (que en el histórico real del 2026-11-24 tardó
 # 1 a 2 s por tramo con su COUNT(*)), más 30 s por empresa para MAESTROS y otros 30 para
-# CARTERA, que son una consulta por parte como en la nocturna. Sin medir todavía con SAP: va
-# con holgura. Desde enero de 2025, los tres conjuntos de las dos empresas dan unos 11 minutos;
+# CARTERA (y otros 30 para CUENTAS_POR_PAGAR si va), que son una consulta por parte como en la
+# nocturna. Sin medir todavía con SAP: va con holgura. Desde enero de 2025, MAESTROS, CARTERA y
+# VENTAS de las dos empresas dan unos 11 minutos;
 # solo VENTAS (después de un despliegue), unos 9.
 SEGUNDOS_POR_CONJUNTO = 30
 

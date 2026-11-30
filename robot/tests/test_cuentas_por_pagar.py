@@ -251,9 +251,61 @@ def test_el_filtro_de_cada_empresa_llega_a_sap(entorno, correos, monkeypatch):
         _cxp("cuentas_por_pagar", 2, "22100505", Decimal("-20"), trans_id=143851),  # excluded in SGX
         _cxp("cuentas_por_pagar", 3, "22050550", Decimal("-30")),  # SDC's account
     ]
+    e.hana.datos["SDC"]["cuentas_por_pagar"] = [
+        _cxp("cuentas_por_pagar", 4, "22050550", Decimal("-40")),
+        _cxp("cuentas_por_pagar", 5, "22100505", Decimal("-50"), trans_id=143851),  # SDC excludes nothing
+        _cxp("cuentas_por_pagar", 6, "22050505", Decimal("-60")),  # SGX's account
+    ]
     assert _main(e, "--completa") == 0
     [sgx] = [c for c in e.servidor.corridas.values() if (c.conjunto, c.empresa) == (CONJUNTO, "SGX")]
+    [sdc] = [c for c in e.servidor.corridas.values() if (c.conjunto, c.empresa) == (CONJUNTO, "SDC")]
     assert [(f["cuenta"], f["trans_id"]) for f in sgx.filas("cuentas_por_pagar")] == [("22050505", 1001)]
+    assert [(f["cuenta"], f["trans_id"]) for f in sdc.filas("cuentas_por_pagar")] == [
+        ("22050550", 1004), ("22100505", 143851)]
+
+
+def test_ninguno_deja_a_una_empresa_sin_asientos_excluidos(entorno_completo, monkeypatch):
+    monkeypatch.setenv("HANA_SGX_CXP_EXCLUIR_ASIENTOS", " Ninguno ")
+    cfg = config.cargar_config()
+    assert cfg.hana.empresas["SGX"].cxp_excluir_asientos == ()
+    cfg.validar()
+
+
+def test_las_cuentas_no_aceptan_ninguno(entorno_completo, monkeypatch):
+    monkeypatch.setenv("HANA_SGX_CUENTAS_CXP", "ninguno")
+    cfg = config.cargar_config()
+    assert cfg.hana.empresas["SGX"].cuentas_cxp == ("22050505", "22100505")
+    with pytest.raises(config.ConfigError, match="HANA_SGX_CUENTAS_CXP=ninguno"):
+        cfg.validar()
+
+
+def test_sin_el_interruptor_una_solicitud_tomada_en_la_nocturna_falla_con_el_motivo(entorno, correos):
+    # Before, it got no run and expired in silence (review of #108).
+    e = entorno
+    e.servidor.encolar_solicitud({"id": 70, "empresa": "SDC", "conjunto": CONJUNTO, "parte": None, "desde": {}})
+    assert _main(e, "--completa") == 1
+    assert [(c.empresa, c.tipo, c.estado, c.solicitudes) for c in e.servidor.corridas.values()
+            if c.conjunto == CONJUNTO] == [("SDC", "solicitud", "fallida", [70])]
+    assert e.servidor.estado_solicitudes[70] == "fallida"
+    [mensaje] = [m for fallos in correos for _, m in fallos]
+    assert "apagado en la nocturna" in mensaje and "BASES_SAP_CUENTAS_POR_PAGAR" in mensaje
+    assert {x.parte for x in e.hana.ejecutadas} & set(PARTES) == set()
+
+
+def test_con_el_interruptor_una_solicitud_tomada_en_la_nocturna_va_en_su_corrida(entorno, correos, monkeypatch):
+    monkeypatch.setenv("BASES_SAP_CUENTAS_POR_PAGAR", "true")
+    e = entorno
+    e.servidor.encolar_solicitud({"id": 71, "empresa": "SDC", "conjunto": CONJUNTO, "parte": None, "desde": {}})
+    assert _main(e, "--completa") == 0
+    assert [(c.empresa, c.tipo, c.estado, c.solicitudes) for c in e.servidor.corridas.values()
+            if c.conjunto == CONJUNTO] == [("SGX", "completa", "cerrada", []), ("SDC", "completa", "cerrada", [71])]
+    assert e.servidor.estado_solicitudes[71] == "terminada"
+
+
+def test_la_lista_de_interruptores_esta_en_un_solo_lugar():
+    import trabajos
+
+    assert trabajos.CONJUNTOS_CON_INTERRUPTOR == tuple(config.INTERRUPTORES)
 
 
 def test_comparar_agrupa_por_parte_y_cuenta(escenario):

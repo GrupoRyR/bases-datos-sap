@@ -41,6 +41,8 @@ CUENTAS_CXP_POR_DEFECTO: dict[str, tuple[str, ...]] = {
     "SDC": ("22050550", "22100505"),  # proveedor nacional y extranjero
 }
 CXP_EXCLUIR_ASIENTOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("143851",), "SDC": ()}
+# Valor de HANA_<EMP>_CXP_EXCLUIR_ASIENTOS para no excluir ningún asiento.
+NINGUNO = "ninguno"
 # Conjuntos que el robot no manda en la nocturna ni compara por defecto hasta que su
 # variable diga true: así el robot puede llegar antes que el servidor que los recibe. Una
 # solicitud del conjunto o un --comparar --conjunto explícito sí corren (si llega una
@@ -111,15 +113,21 @@ def _int_o_nada(nombre: str, por_defecto: int | None, invalidos: list[str]) -> i
         return por_defecto
 
 
-def _cuentas(nombre: str, por_defecto: tuple[str, ...], invalidos: list[str]) -> tuple[str, ...]:
+def _cuentas(
+    nombre: str, por_defecto: tuple[str, ...], invalidos: list[str], admite_ninguno: bool = False
+) -> tuple[str, ...]:
     """Cuentas separadas por coma; si la variable falta o está vacía, las de por defecto.
 
     Una cuenta que no sea solo dígitos usa las de por defecto, pero queda en `invalidos`:
-    el robot pone estas cuentas dentro de la consulta, así que no admite otra cosa.
+    el robot pone estas cuentas dentro de la consulta, así que no admite otra cosa. Con
+    `admite_ninguno` (los asientos excluidos), `ninguno` deja la lista vacía: vacía, la
+    variable ya quiere decir «las de por defecto».
     """
     valor = (os.getenv(nombre) or "").strip()
     if not valor:
         return por_defecto
+    if admite_ninguno and valor.lower() == NINGUNO:
+        return ()
     cuentas = tuple(c.strip() for c in valor.split(",") if c.strip())
     if not cuentas or not all(_RE_CUENTA.fullmatch(c) for c in cuentas):
         invalidos.append(f"{nombre}={valor}")
@@ -390,7 +398,7 @@ def cargar_config(env_path: Path | None = None) -> Config:
                     ),
                     cxp_excluir_asientos=_cuentas(
                         variable_cxp_excluir_asientos(codigo), CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[codigo],
-                        invalidos,
+                        invalidos, admite_ninguno=True,
                     ),
                 )
                 for codigo in EMPRESAS

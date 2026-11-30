@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Collection, Iterable
 
+import config
 import esquema
 from config import BOGOTA, EMPRESAS
 
@@ -48,7 +49,7 @@ _ORDEN = list(esquema.PARTES)
 # en una solicitud, hoy. CARTERA (contrato §6) y CUENTAS_POR_PAGAR, «como CARTERA» (§14.3).
 CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
 # Conjuntos que la nocturna lleva solo con su interruptor encendido (config.INTERRUPTORES).
-CONJUNTOS_CON_INTERRUPTOR = ("CUENTAS_POR_PAGAR",)
+CONJUNTOS_CON_INTERRUPTOR = tuple(config.INTERRUPTORES)
 
 # Contrato §4.3: las corridas que cierran con el COUNT(*) de SAP (conteo_sap). La forma de
 # la corrida complemento (§10.5) está en complemento.py.
