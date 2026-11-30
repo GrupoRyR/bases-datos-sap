@@ -78,7 +78,9 @@ jobs:
         id: audit
         run: |
           set -euo pipefail
-          composer audit --locked --no-dev
+          # Vulnerabilities fail the job; an abandoned package is only reported (recent Composer
+          # fails on it by default, which would block every deploy for a non-security reason).
+          composer audit --locked --no-dev --abandoned=report
 
       - name: Write the deploy key and known_hosts
         id: ssh
