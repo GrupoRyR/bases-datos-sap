@@ -88,7 +88,10 @@ Today the coordinator deploys by SSH with the user's own key (alias `cartera-cpa
   - A revert deletes `previous`, so a second `revertir` cannot roll forward.
   - The first step of `deploy.yml` stops unless `github.ref` is `refs/heads/main`.
   - Dispatcher tests RED (61 tests: 49 passed, 12 failed), then GREEN (61 passed, 284 assertions). `composer lint` green; `composer test` 1098 passed, 2 skipped, on Windows. `deploy.yml` parses with PyYAML, and every `run` block passes `bash -n`.
+- 2026-11-30: #103 merged (88d22f6). Its first automatic run (46454947923) stopped at `composer audit` before touching the server: 14 advisories in laravel/framework, phpseclib/phpseclib and symfony/http-foundation, http-kernel, mailer and routing. They were already in production.
+- 2026-11-30: with the user's yes, #104 updated those packages (40 lock updates, same majors; audit clean, 1098 tests passed). Its automatic run (46458125848) deployed 874c9a8 and passed smoke with 0 errors. As expected, `confirmar` failed, because the server's old `deploy.sh` did not write `deployed`. The coordinator reran the workflow with the same sha (46458372292): all green and confirmed. The robot updated itself, and VENTAS matched SAP. T8: this deploy counts as partial, because it needed one manual rerun.
+- 2026-11-30: §13.1 of `docs/contrato-robot.md` now says `commit` is written only for a confirmed release (user's yes, 2026-11-30).
 
 ## Next step
 
-PR for T4 (`feat/deploy-workflow`). Before it merges, the coordinator sets the `BASES_SAP_APP_URL` repository variable. Its merge is the first automatic deploy, and it starts T8.
+T8: the next merges into `main` deploy unattended. Count five in a row with no manual step. T5 (`env-cambios` and `set-secret`) is still open.
