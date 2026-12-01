@@ -3,8 +3,10 @@
 Por empresa extrae cada parte de MAESTROS (completa), CARTERA, VENTAS y PEDIDOS con su
 COUNT(*), y la lista de listas de precios (OPLN). En Segurex (la empresa de PRODUCCION)
 cuenta además cómo se fechan las entradas de producto terminado de los últimos 30 días
-(produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia); solo
-conteos, que también quedan en el log. Nunca envía nada a la API:
+(produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
+las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
+guarda el día real del trabajo frente al DocDate (produccion_fecha_real); solo conteos,
+que también quedan en el log. Nunca envía nada a la API:
 este módulo no importa el cliente de la API y no necesita su configuración.
 
 VENTAS pide su ventana a HANA antes y después de la consulta, como la corrida
@@ -15,6 +17,7 @@ se repite la consulta, basta con volver a correr el diagnóstico.
     _DIAGNOSTICO\\<EMPRESA>\\<parte>\\aaaa-mm-dd_hhmm.csv
     _DIAGNOSTICO\\<EMPRESA>\\listas_precios\\aaaa-mm-dd_hhmm.csv
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
+    _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
         empresa;conjunto;parte;filas;conteo_sap;activos;inactivos;ventana_desde;error
 
@@ -44,6 +47,12 @@ PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
 CASOS_FECHAS = ("igual", "un_dia_antes", "otra")
+PRODUCCION_FECHA_REAL = "produccion_fecha_real"
+CONSULTA_FECHA_REAL = "diagnostico/produccion_fecha_real.sql"
+# Fuentes y relaciones de produccion_fecha_real.sql, en el orden del log; una combinación
+# sin documentos va en 0.
+FUENTES_FECHA_REAL = ("oign_taxdate", "arbzeit_inicio", "arbzeit_fin", "arbzeit_docdate")
+RELACIONES_FECHA_REAL = ("igual", "un_dia_antes", "antes_mas", "despues", "sin_dato")
 COLUMNAS_RESUMEN = [
     "empresa", "conjunto", "parte", "filas", "conteo_sap", "activos", "inactivos", "ventana_desde", "error",
 ]
@@ -83,6 +92,8 @@ class Diagnostico:
     fallos: list[tuple[str, str]] = field(default_factory=list)
     # Empresa -> documentos por caso de produccion_fechas (solo si la consulta salió bien).
     fechas_produccion: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> fuente -> documentos por relación de produccion_fecha_real (si salió bien).
+    fecha_real_produccion: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -120,6 +131,7 @@ class Diagnostico:
             self._fallo(p, exc)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
+            self._leer_fecha_real_produccion(conn, empresa, esquema_db)
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
@@ -134,6 +146,25 @@ class Diagnostico:
             conteos = dict.fromkeys(CASOS_FECHAS, 0)
             conteos.update({str(caso): int(documentos) for caso, documentos in datos})
             self.fechas_produccion[empresa] = conteos
+        except Exception as exc:
+            self._fallo(p, exc)
+
+    def _leer_fecha_real_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántas de esas entradas tienen otra fecha candidata a la del trabajo real (TaxDate
+        y los reportes de tiempo de BEAS) igual, antes o después de su DocDate, o sin dato
+        (ticket del Panel 20261201-panel-001)."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", PRODUCCION_FECHA_REAL)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(CONSULTA_FECHA_REAL, esquema_db), f"{empresa} {PRODUCCION_FECHA_REAL}",
+                esquema_db,
+            )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            conteos = {fuente: dict.fromkeys(RELACIONES_FECHA_REAL, 0) for fuente in FUENTES_FECHA_REAL}
+            for fuente, relacion, documentos in datos:
+                conteos.setdefault(str(fuente), {})[str(relacion)] = int(documentos)
+            self.fecha_real_produccion[empresa] = conteos
         except Exception as exc:
             self._fallo(p, exc)
 
@@ -196,6 +227,14 @@ class Diagnostico:
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
                 empresa, ", ".join(f"{caso}={conteos[caso]}" for caso in CASOS_FECHAS),
             )
+        for empresa, por_fuente in self.fecha_real_produccion.items():
+            for fuente in FUENTES_FECHA_REAL:
+                log.info(
+                    "Fecha real de producción %s, %s (frente al DocDate de las entradas de producto "
+                    "terminado creadas en los últimos 30 días): %s.",
+                    empresa, fuente,
+                    ", ".join(f"{r}={por_fuente[fuente][r]}" for r in RELACIONES_FECHA_REAL),
+                )
         try:
             self.carpeta.purgar_diagnostico(self.momento.date())
         except OSError as exc:

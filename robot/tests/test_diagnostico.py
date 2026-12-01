@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import csv
 import logging
+import re
+import sqlite3
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import diagnostico
@@ -35,7 +37,7 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert fallos == []
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
-    partes = [*esquema.PARTES, "listas_precios", "produccion_fechas"]
+    partes = [*esquema.PARTES, "listas_precios", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
@@ -230,3 +232,166 @@ def test_fechas_de_produccion_que_fallan_quedan_en_el_resumen_y_lo_demas_sigue(e
     assert _fila(resumen, "SGX", "listas_precios")["error"] == ""
     assert _fila(resumen, "SGX", "produccion_terminado")["error"] == ""
     assert not [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SGX (")]
+
+
+# --- produccion_fecha_real: ¿BEAS guarda la fecha real del trabajo? (ticket 20261201-panel-001)
+
+FECHA_REAL = "diagnostico/produccion_fecha_real"
+CONSULTAS = Path(__file__).resolve().parent.parent / "queries" / "diagnostico"
+SQL_FECHA_REAL = CONSULTAS / "produccion_fecha_real.sql"
+CONTEXTO_FECHA_REAL = "frente al DocDate de las entradas de producto terminado creadas en los últimos 30 días"
+
+
+def _lineas_fecha_real(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Fecha real de producción")]
+
+
+def test_fecha_real_de_produccion_solo_en_segurex_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    assert [x.tipo for x in e.hana.de("SGX", parte=FECHA_REAL)] == ["todo"]
+    assert not e.hana.de("SDC", parte=FECHA_REAL)
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fecha_real" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+        "fuente;relacion;documentos",
+        "arbzeit_docdate;igual;23", "arbzeit_docdate;sin_dato;2",
+        "arbzeit_fin;despues;5", "arbzeit_fin;igual;18", "arbzeit_fin;sin_dato;2",
+        "arbzeit_inicio;antes_mas;3", "arbzeit_inicio;sin_dato;2", "arbzeit_inicio;un_dia_antes;20",
+        "oign_taxdate;igual;25",
+    ]
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "produccion_fecha_real").exists()
+    real = _fila(_resumen(e), "SGX", "produccion_fecha_real")
+    assert (real["conjunto"], real["filas"], real["conteo_sap"], real["error"]) == ("DIAGNOSTICO", "9", "", "")
+    # Una línea por fuente, en orden fijo; la combinación sin documentos sale en 0.
+    assert _lineas_fecha_real(caplog) == [
+        f"Fecha real de producción SGX, oign_taxdate ({CONTEXTO_FECHA_REAL}): "
+        "igual=25, un_dia_antes=0, antes_mas=0, despues=0, sin_dato=0.",
+        f"Fecha real de producción SGX, arbzeit_inicio ({CONTEXTO_FECHA_REAL}): "
+        "igual=0, un_dia_antes=20, antes_mas=3, despues=0, sin_dato=2.",
+        f"Fecha real de producción SGX, arbzeit_fin ({CONTEXTO_FECHA_REAL}): "
+        "igual=18, un_dia_antes=0, antes_mas=0, despues=5, sin_dato=2.",
+        f"Fecha real de producción SGX, arbzeit_docdate ({CONTEXTO_FECHA_REAL}): "
+        "igual=23, un_dia_antes=0, antes_mas=0, despues=0, sin_dato=2.",
+    ]
+    revisar_fases(e.linea)
+
+
+def test_fecha_real_que_falla_queda_en_el_resumen_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", FECHA_REAL))
+    e.hana.texto_de_falla = "invalid column name 'PostInDocEntry'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX produccion_fecha_real: Error ejecutando la consulta "
+                                      "'SGX produccion_fecha_real'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    real = _fila(resumen, "SGX", "produccion_fecha_real")
+    assert real["filas"] == "" and real["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fecha_real").exists()
+    assert _fila(resumen, "SGX", "produccion_fechas")["error"] == ""
+    assert _fila(resumen, "SGX", "produccion_terminado")["error"] == ""
+    assert not _lineas_fecha_real(caplog)
+    assert [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SGX (")]
+
+
+def _sin_comentarios(sql: str) -> str:
+    return re.sub(r"--[^\n]*", "", sql)
+
+
+def _lineas_sql(codigo: str) -> list[str]:
+    return [re.sub(r"\s+", " ", x).strip() for x in codigo.splitlines() if x.strip()]
+
+
+def test_fecha_real_trae_solo_fuente_relacion_y_conteo_de_documentos():
+    texto = SQL_FECHA_REAL.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and "PostInDocEntry" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == ["fuente", "relacion", "documentos"]
+    assert 'COUNT(DISTINCT R."doc_entry")' in codigo
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in ("Quantity", "LineTotal", "Dscription", "ItemName", "U_GSP_FAMILIA", "DocTotal",
+                      "MENGE", "KOSTEN", "DisplayName"):
+        assert prohibida not in codigo, prohibida
+    for valor in ("'oign_taxdate'", "'arbzeit_inicio'", "'arbzeit_fin'", "'arbzeit_docdate'",
+                  "'igual'", "'un_dia_antes'", "'antes_mas'", "'despues'", "'sin_dato'"):
+        assert valor in codigo, valor
+    lineas = _lineas_sql(codigo)
+    assert 'LEFT JOIN "BEAS_ARBZEIT" Z ON Z."PostInDocEntry" = E."doc_entry"' in lineas
+    assert 'AND Z."CANCEL" = 0' in lineas
+
+
+def test_fecha_real_usa_las_mismas_entradas_de_produccion_fechas():
+    fechas = _lineas_sql(_sin_comentarios((CONSULTAS / "produccion_fechas.sql").read_text(encoding="utf-8")))
+    desde = fechas.index('FROM "OIGN" G0')
+    hasta = next(i for i in range(desde, len(fechas)) if fechas[i].startswith(")"))
+    filtros = fechas[desde:hasta]
+    assert len(filtros) == 8  # FROM, tres JOIN, WHERE, el grupo y la ventana de CreateDate
+    real = _lineas_sql(_sin_comentarios(SQL_FECHA_REAL.read_text(encoding="utf-8")))
+    for linea in filtros:
+        assert linea in real, linea
+
+
+def _a_sqlite(sql: str) -> str:
+    return re.sub(r"CAST\(([^()]*) AS DATE\)", r"DATE(\1)", sql)
+
+
+def _dias_entre(desde: str | None, hasta: str | None) -> int | None:
+    if desde is None or hasta is None:
+        return None
+    return (date.fromisoformat(hasta) - date.fromisoformat(desde)).days
+
+
+def test_fecha_real_en_sqlite_compara_cada_fuente_con_el_docdate():
+    con = sqlite3.connect(":memory:")
+    con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
+    con.create_function("DAYS_BETWEEN", 2, _dias_entre)
+    hoy = date.fromisoformat(con.execute("SELECT CURRENT_DATE").fetchone()[0])
+
+    def dia(n: int, hora: str = "") -> str:
+        return (hoy - timedelta(days=n)).isoformat() + (f" {hora}" if hora else "")
+
+    con.executescript("""
+        CREATE TABLE "DUMMY" ("X" TEXT); INSERT INTO "DUMMY" VALUES ('X');
+        CREATE TABLE "OITM" ("ItemCode" TEXT, "ItmsGrpCod" INT);
+        CREATE TABLE "OITB" ("ItmsGrpCod" INT, "ItmsGrpNam" TEXT);
+        CREATE TABLE "OIGN" ("DocEntry" INT, "DocDate" TEXT, "TaxDate" TEXT, "CreateDate" TEXT);
+        CREATE TABLE "IGN1" ("DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "U_beas_belnrid" INT);
+        CREATE TABLE "BEAS_ARBZEIT" ("DocDate" TEXT, "ANFZEIT" TEXT, "ENDZEIT" TEXT,
+            "PostInDocEntry" INT, "CANCEL" INT);
+        INSERT INTO "OITB" VALUES (1, 'PRODUCTO TERMINADO SEGUREX'), (2, 'PIEZAS');
+        INSERT INTO "OITM" VALUES ('PT1', 1), ('PZ1', 2);
+    """)
+    con.executemany('INSERT INTO "OIGN" VALUES (?, ?, ?, ?)', [
+        (1, dia(1), dia(1), dia(1)),
+        (2, dia(2), dia(3), dia(2)),
+        (3, dia(5), dia(5), dia(5)),     # sin reportes de tiempo
+        (4, dia(31), dia(31), dia(31)),  # creada antes de la ventana: no cuenta
+        (5, dia(4), dia(4), dia(4)),     # solo piezas: no es producto terminado
+        (6, dia(4), dia(4), dia(4)),     # producto terminado sin OT: no cuenta
+        (7, dia(5), dia(4), dia(5)),     # TaxDate después del DocDate; solo un reporte anulado
+    ])
+    con.executemany('INSERT INTO "IGN1" VALUES (?, ?, ?, ?)', [
+        (1, 0, "PT1", 20), (2, 0, "PT1", 20), (2, 1, "PT1", 21),  # dos líneas: cuenta una vez
+        (3, 0, "PT1", 20), (4, 0, "PT1", 20), (5, 0, "PZ1", 10), (6, 0, "PT1", 0), (7, 0, "PT1", 20),
+    ])
+    con.executemany('INSERT INTO "BEAS_ARBZEIT" VALUES (?, ?, ?, ?, ?)', [
+        (dia(1), dia(2, "07:00:00"), dia(2, "15:00:00"), 1, 0),
+        (dia(1), dia(3, "08:00:00"), dia(2, "10:00:00"), 1, 0),  # empezó dos días antes
+        (dia(0), dia(9, "08:00:00"), dia(0, "10:00:00"), 1, 1),  # anulado: no cuenta
+        (dia(2), dia(3, "22:00:00"), dia(1, "06:00:00"), 2, 0),  # terminó después del DocDate
+        (dia(31), dia(32, "08:00:00"), dia(31, "10:00:00"), 4, 0),
+        (dia(5), dia(5, "08:00:00"), dia(5, "10:00:00"), 7, 1),
+    ])
+    filas = con.execute(_a_sqlite(SQL_FECHA_REAL.read_text(encoding="utf-8"))).fetchall()
+    assert filas == [
+        ("arbzeit_docdate", "igual", 2), ("arbzeit_docdate", "sin_dato", 2),
+        ("arbzeit_fin", "despues", 1), ("arbzeit_fin", "sin_dato", 2), ("arbzeit_fin", "un_dia_antes", 1),
+        ("arbzeit_inicio", "antes_mas", 1), ("arbzeit_inicio", "sin_dato", 2),
+        ("arbzeit_inicio", "un_dia_antes", 1),
+        ("oign_taxdate", "despues", 1), ("oign_taxdate", "igual", 2), ("oign_taxdate", "un_dia_antes", 1),
+    ]
