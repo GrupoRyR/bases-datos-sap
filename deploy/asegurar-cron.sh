@@ -30,9 +30,12 @@
 #   /usr/bin/crontab, /bin/crontab and /usr/local/bin/crontab; "cron: usando <path>" goes to
 #   stderr once. With none it fails with "cron: no se encontró crontab (PATH=<PATH>)".
 #
-# Exit codes: 0 done (or nothing to do), 1 failed (no crontab found, crontab unreadable,
-# write or check failed; the backup was restored when it had written), 64 bad arguments,
-# 75 lock not taken.
+# Exit codes: 0 done (or nothing to do), 1 failed (no crontab found, write or check failed;
+# the backup was restored when it had written), 64 bad arguments, 69 crontab unreadable,
+# nothing changed (`crontab -l` failed with something other than "no crontab"; nothing was
+# written and no backup was made), 75 lock not taken. Through the restricted deploy key of
+# this cPanel account `crontab -l` answers "Invalid argument" (deploy run 46718307070), so
+# despachar.sh only warns on 69 and lets the heartbeat prove the scheduler runs.
 #
 # Overrides, for tests only: HOME, CRONTAB_BIN (the crontab to use), CRONTAB_NAME (the
 # name looked up on PATH, default crontab), CRONTAB_FALLBACKS (space-separated fixed paths,
@@ -161,7 +164,7 @@ if ! "$CRONTAB_BIN" -l >"$work/before" 2>"$work/error"; then
     if grep -qi 'no crontab' "$work/error"; then
         : >"$work/before"
     else
-        fail 1 "$(with_reason "cron: no se pudo leer el crontab, no se cambió nada" "$work/error")"
+        fail 69 "$(with_reason "cron: no se pudo leer el crontab, no se cambió nada" "$work/error")"
     fi
 fi
 

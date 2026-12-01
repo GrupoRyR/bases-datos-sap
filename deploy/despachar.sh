@@ -27,11 +27,16 @@
 #                          When `crontab -l` fails with something other than "no crontab", or no
 #                          crontab is found, a third line "cron-error: <reason>" (the first line of
 #                          crontab's stderr, without control characters, at most 200 characters).
-#                          Never prints the crontab; exit 66 until both hold and the heartbeat is < 120 s
+#                          Never prints the crontab. Exit 0 when the heartbeat is < 120 s, even with
+#                          "cron: falta" or a "cron-error:" line (only schedule:run writes it); exit 66
+#                          when the heartbeat is missing or stale
 #
 # After deploy.sh finishes, desplegar (also on an "already deployed" commit) runs
 # deploy/asegurar-cron.sh, which adds or adopts this app's line in the crontab the cPanel
 # account shares with other apps, marked "# oficina:bases-sap", with a backup and a check.
+# Its exit 69 (crontab unreadable, nothing changed) only prints "cron: aviso: …" on stderr and
+# desplegar goes on: through this restricted key `crontab -l` answers "Invalid argument" on the
+# server (deploy run 46718307070), so the line is best effort and the heartbeat is the proof.
 #
 # sshd may start this with a minimal environment (CageFS, no pty): when PATH lacks /usr/bin,
 # /usr/local/bin:/usr/bin:/bin is appended, also for deploy.sh and asegurar-cron.sh. estado-cron
@@ -45,8 +50,9 @@
 #
 # Exit codes: 64 order not allowed, 65 commit refused (also a revertir or confirmar whose
 # conditions do not hold, or an invalid env-cambios, with the reason), 66 estado-cron: the
-# scheduler is not proven yet, 70 HEAD did not land on <sha>, 71 the deploy finished but its
-# cron line could not be ensured (revertir still works), 75 try again later (lock held or
+# scheduler is not proven yet (no fresh heartbeat), 70 HEAD did not land on <sha>, 71 the deploy
+# finished but its cron line could not be ensured (revertir still works; an unreadable crontab
+# is only a warning), 75 try again later (lock held or
 # sap:puede-desplegar refused).
 #
 # Overrides, for tests only: BASES_SAP_APP_DIR (default: the folder above this script),
@@ -154,9 +160,31 @@ cron_line() {
 }
 
 # Runs the release's deploy/asegurar-cron.sh: it only touches the line marked as this office's.
+# Its exit 69 (crontab unreadable, nothing changed) is only a warning: through this restricted
+# key `crontab -l` answers "Invalid argument" on the server, and estado-cron's heartbeat is the
+# proof that the scheduler runs. Any other failure is fatal (71).
 ensure_cron() {
-    bash "$CRON_SCRIPT" "$OFFICE" "$APP_DIR" "$(cron_line)" \
-        || refuse 71 "could not ensure the cron line of the scheduler (deploy/asegurar-cron.sh): the code is deployed but the scheduler may not run; revertir or fix and deploy again"
+    local code=0 errfile="" reason=""
+    errfile="$(mktemp 2>/dev/null)" || errfile=""
+    if [ -n "$errfile" ]; then
+        # Its stderr is replayed as it is, and its reason line gives the warning's reason.
+        bash "$CRON_SCRIPT" "$OFFICE" "$APP_DIR" "$(cron_line)" 2>"$errfile" || code=$?
+        cat "$errfile" >&2
+        reason="$(LC_ALL=C sed -n 's/^cron: no se pudo leer el crontab, no se cambi.* nada (\(.*\))$/\1/p' "$errfile" | tail -n 1)"
+        rm -f "$errfile"
+    else
+        bash "$CRON_SCRIPT" "$OFFICE" "$APP_DIR" "$(cron_line)" || code=$?
+    fi
+
+    case "$code" in
+        0) ;;
+        69)
+            printf 'cron: aviso: no se pudo leer el crontab con esta llave (%s); la línea no se aseguró\n' "${reason:-sin motivo}" >&2
+            ;;
+        *)
+            refuse 71 "could not ensure the cron line of the scheduler (deploy/asegurar-cron.sh): the code is deployed but the scheduler may not run; revertir or fix and deploy again"
+            ;;
+    esac
 }
 
 desplegar() {
@@ -428,7 +456,9 @@ estado_cron() {
         printf 'cron-error: %s\n' "$cron_error"
     fi
 
-    if [ "$cron" != ok ] || [[ ! "$latido" =~ ^[0-9]+$ ]] || [ "$latido" -ge "$HEARTBEAT_MAX_AGE" ]; then
+    # Only schedule:run writes the heartbeat, so a fresh one proves cron runs it, also when
+    # the marked line is missing or this key cannot read the crontab ("Invalid argument").
+    if [[ ! "$latido" =~ ^[0-9]+$ ]] || [ "$latido" -ge "$HEARTBEAT_MAX_AGE" ]; then
         code=66
     fi
     exit "$code"

@@ -4,8 +4,8 @@
 #
 # QA before: composer audit, then the sap:puede-desplegar guard (blocked slots, the nightly
 # window and open robot runs), waiting up to 45 minutes for a free gap. QA after: /up, /, the
-# compiled assets, the scheduler (estado-cron: this app's marked line in the shared crontab
-# and a heartbeat younger than 120 s) and the errors logged since the deploy started. When a check after the
+# compiled assets, the scheduler (estado-cron: a heartbeat younger than 120 s; a missing marked
+# line in the shared crontab is only a warning) and the errors logged since the deploy started. When a check after the
 # deploy fails and the release added no migrations, the dispatcher goes back to the previous
 # commit by itself; with migrations it stops and asks for a hand revert. A failed deploy is
 # never retried: rerun it by hand from Actions › Deploy › Run workflow.
@@ -254,11 +254,14 @@ jobs:
             exit 1
           fi
 
-      # Proves the Laravel scheduler runs: the marked line is in the shared crontab and
-      # core:latido wrote storage/app/scheduler-heartbeat less than 120 s ago. Asked every 15 s,
-      # up to 150 s. The first deploy of this step runs the previous release's dispatcher, which
-      # writes no cron line: on "cron: falta" desplegar is sent once more, and on a commit that
-      # is already deployed it only ensures the line.
+      # Proves the Laravel scheduler runs: core:latido wrote storage/app/scheduler-heartbeat less
+      # than 120 s ago, which only schedule:run does. Asked every 15 s, up to 150 s. The first
+      # deploy of this step runs the previous release's dispatcher, which writes no cron line:
+      # on "cron: falta" without "cron-error:" desplegar is sent once more, and on a commit that
+      # is already deployed it only ensures the line. With "cron-error:" the deploy key cannot
+      # read the crontab (on this account `crontab -l` answers "Invalid argument" through it,
+      # run 46718307070), so re-sending cannot help: the marked line is best effort there and a
+      # fresh heartbeat passes with a warning.
       - name: Scheduler running (estado-cron)
         id: cron
         env:
@@ -281,14 +284,19 @@ jobs:
             # break the summary table.
             state="$(printf '%s\n' "$output" | grep -E '^(cron|latido|cron-error): ' | paste -sd ',' - | sed 's/,/, /g' | tr '|' '/' || true)"
             case "$code" in
-              0) finish 0 "ok ($state)" ;;
-              66) ;;
+              0 | 66) ;;
               *)
                 echo "::error::estado-cron failed with exit code $code."
                 finish 1 "falló (código $code)"
                 ;;
             esac
-            if [ "$ensured" -eq 0 ] && printf '%s\n' "$output" | grep -qx 'cron: falta'; then
+            missing=0
+            if printf '%s\n' "$output" | grep -qx 'cron: falta'; then
+              missing=1
+            fi
+            cron_error="$(printf '%s\n' "$output" | sed -n 's/^cron-error: //p' | head -n 1 | tr '|' '/' || true)"
+            # Re-sent even with a fresh heartbeat, so a readable crontab gets its marked line.
+            if [ "$ensured" -eq 0 ] && [ "$missing" -eq 1 ] && [ -z "$cron_error" ]; then
               ensured=1
               # stdout and stderr together, so asegurar-cron.sh's reason line ("cron: no se
               # pudo …", "cron: usando …") lands in this log and in the summary.
@@ -301,6 +309,14 @@ jobs:
                 finish 1 "falló (no se pudo asegurar la línea${reason:+: $reason})"
               fi
               continue
+            fi
+            if [ "$code" -eq 0 ]; then
+              # A fresh heartbeat proves cron runs schedule:run, with or without the marked line.
+              if [ "$missing" -eq 1 ] || [ -n "$cron_error" ]; then
+                echo "::warning::the scheduler runs (fresh heartbeat), but this app's marked cron line is not in place${cron_error:+: $cron_error}."
+                finish 0 "ok, sin línea marcada (${cron_error:-$state})"
+              fi
+              finish 0 "ok ($state)"
             fi
             if [ $(( $(date +%s) - started )) -ge 150 ]; then
               echo "::error::the scheduler is not running: no fresh heartbeat after 150 s."

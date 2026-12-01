@@ -139,9 +139,13 @@ function dispatcherFixture(string $bash): array
         BASH);
 
     // deploy/asegurar-cron.sh: logs its three arguments, one per line, to cron.log.
+    // STUB_CRON_STDERR is a line it writes to stderr, like the real script's reason.
     file_put_contents("{$root}/cron-stub", <<<'BASH'
         printf '%s\n' "$@" >> "$STUB_CRON_LOG"
         printf 'cron: stub\n'
+        if [ -n "${STUB_CRON_STDERR:-}" ]; then
+            printf '%s\n' "$STUB_CRON_STDERR" >&2
+        fi
         exit "${STUB_CRON_EXIT:-0}"
 
         BASH);
@@ -558,22 +562,65 @@ it('asks for the cron line with the PHP binary of CRON_PHP', function () {
         ->and(dispatcherCronCalls($this->fx))->toBe([['bases-sap', $this->fx['app'], dispatcherCronLine($this->fx, '/usr/local/bin/php')]]);
 });
 
-it('fails the deploy when the cron line cannot be ensured', function () {
+it('fails the deploy when the cron line cannot be ensured', function (string $exit) {
     dispatcherRepos($this->fx);
     $previous = dispatcherHead($this->fx);
     $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
 
-    $process = dispatcherRun($this->fx, "desplegar {$sha}", ['STUB_CRON_EXIT' => '1']);
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", [
+        'STUB_CRON_EXIT' => $exit,
+        'STUB_CRON_STDERR' => 'cron: no se pudo escribir (crontab: disk full), restaurado ~/respaldos/crontab/x.txt',
+    ]);
 
     // deploy.sh finished, so the workflow can still revertir to the previous release.
     expect($process->getExitCode())->toBe(71)
         ->and($process->getErrorOutput())->toContain('could not ensure the cron line')
+        // asegurar-cron.sh's own reason still reaches the log.
+        ->and($process->getErrorOutput())->toContain('cron: no se pudo escribir (crontab: disk full)')
+        ->and($process->getErrorOutput())->not->toContain('cron: aviso')
         ->and($process->getOutput())->toContain("previous: {$previous}\n")
         ->and($process->getOutput())->not->toContain('deployed:')
         ->and(dispatcherHead($this->fx))->toBe($sha)
         ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
         ->and(dispatcherMarker($this->fx, 'commit'))->toBeNull()
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+})->with([
+    'failed (write, check, no crontab)' => ['1'],
+    'lock not taken' => ['75'],
+]);
+
+it('deploys with a warning when the key cannot read the crontab', function () {
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", [
+        'STUB_CRON_EXIT' => '69',
+        'STUB_CRON_STDERR' => 'cron: no se pudo leer el crontab, no se cambió nada (Invalid argument)',
+    ]);
+
+    // The heartbeat, checked by estado-cron, is the proof that the scheduler runs.
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getErrorOutput())->toContain("cron: no se pudo leer el crontab, no se cambió nada (Invalid argument)\n")
+        ->and($process->getErrorOutput())->toContain("cron: aviso: no se pudo leer el crontab con esta llave (Invalid argument); la línea no se aseguró\n")
+        ->and($process->getErrorOutput())->not->toContain('could not ensure the cron line')
+        ->and($process->getOutput())->toContain("deployed: {$sha}\n")
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'commit'))->toBeNull()
+        ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+});
+
+it('answers already deployed with a warning when the key cannot read the crontab', function () {
+    dispatcherRepos($this->fx);
+    $head = dispatcherHead($this->fx);
+    mkdir("{$this->fx['app']}/storage/app/deploy", 0777, true);
+    file_put_contents("{$this->fx['app']}/storage/app/deploy/deployed", "{$head}\n");
+
+    $process = dispatcherRun($this->fx, "desplegar {$head}", ['STUB_CRON_EXIT' => '69']);
+
+    // Without a reason line from the script the warning still says something.
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain('already deployed')
+        ->and($process->getErrorOutput())->toContain("cron: aviso: no se pudo leer el crontab con esta llave (sin motivo); la línea no se aseguró\n");
 });
 
 it('does nothing but ensure the cron line when the commit is already deployed', function () {
@@ -626,6 +673,34 @@ it('ensures the cron line in the shared crontab with the real script', function 
         ->and($estado->getOutput())->toBe("cron: ok\nlatido: sin latido\n");
 });
 
+it('deploys without touching an unreadable crontab with the real script, and the heartbeat proves cron', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx, ['asegurar-cron.sh']);
+    $crontab = "{$this->fx['root']}/crontab";
+    $hand = "* * * * * cd {$this->fx['app']} && /opt/alt/php83/usr/bin/php artisan schedule:run >> /dev/null 2>&1\n";
+    file_put_contents($crontab, $hand);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    // The crontab stub fails -l the way the restricted key does on the server.
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", [
+        'CRON_SCRIPT' => 'deploy/asegurar-cron.sh',
+        'FAKE_CRONTAB_LIST_ERROR' => 'Invalid argument',
+    ]);
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and($process->getErrorOutput())->toContain('cron: aviso: no se pudo leer el crontab con esta llave (crontab: Invalid argument); la línea no se aseguró')
+        ->and($process->getOutput())->toContain("deployed: {$sha}\n")
+        ->and(file_get_contents($crontab))->toBe($hand)
+        ->and(glob("{$this->fx['root']}/home/respaldos/crontab/*.txt") ?: [])->toBe([]);
+
+    // The hand-made line runs the scheduler: a fresh heartbeat passes estado-cron.
+    file_put_contents("{$this->fx['app']}/storage/app/scheduler-heartbeat", (time() - 10)."\n");
+    $estado = dispatcherRun($this->fx, 'estado-cron', ['FAKE_CRONTAB_LIST_ERROR' => 'Invalid argument']);
+
+    expect($estado->getExitCode())->toBe(0, $estado->getErrorOutput())
+        ->and($estado->getOutput())->toMatch('/^cron: falta\nlatido: 1[01]\ncron-error: crontab: Invalid argument\n$/');
+});
+
 it('reports the cron line and a fresh heartbeat without printing the crontab', function () {
     dispatcherRepos($this->fx);
     file_put_contents("{$this->fx['root']}/crontab", implode("\n", [
@@ -642,6 +717,27 @@ it('reports the cron line and a fresh heartbeat without printing the crontab', f
         ->and($process->getOutput().$process->getErrorOutput())->not->toContain('SENTINEL_CRONTAB_7f3a')
         ->and(dispatcherLog($this->fx))->toBe('');
 });
+
+it('passes estado-cron on a fresh heartbeat even without the marked line', function (?string $crontab, string $expected) {
+    dispatcherRepos($this->fx);
+
+    if ($crontab !== null) {
+        file_put_contents("{$this->fx['root']}/crontab", $crontab);
+    }
+
+    mkdir("{$this->fx['app']}/storage/app", 0777, true);
+    file_put_contents("{$this->fx['app']}/storage/app/scheduler-heartbeat", (time() - 10)."\n");
+
+    $process = dispatcherRun($this->fx, 'estado-cron');
+
+    // The heartbeat is written by schedule:run, so it alone proves cron runs it. The
+    // lines stay as they are, so the workflow can still warn about the missing line.
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toMatch($expected);
+})->with([
+    'no crontab' => [null, '/^cron: falta\nlatido: 1[01]\n$/'],
+    'only the unmarked line' => ["* * * * * cd /home/fixture/bases-sap && php artisan schedule:run\n", '/^cron: falta\nlatido: 1[01]\n$/'],
+]);
 
 it('fails estado-cron until the scheduler is proven', function (?string $crontab, ?int $age, string $expected) {
     dispatcherRepos($this->fx);
@@ -662,9 +758,9 @@ it('fails estado-cron until the scheduler is proven', function (?string $crontab
     expect($process->getExitCode())->toBe(66)
         ->and($process->getOutput())->toMatch($expected);
 })->with([
-    'no crontab' => [null, 10, '/^cron: falta\nlatido: 1[01]\n$/'],
-    'only the unmarked line' => ["* * * * * cd /home/fixture/bases-sap && php artisan schedule:run\n", 10, '/^cron: falta\nlatido: 1[01]\n$/'],
-    'another office marked line' => ["{marked}x\n", 10, '/^cron: falta\nlatido: 1[01]\n$/'],
+    'no crontab and no heartbeat' => [null, null, '/^cron: falta\nlatido: sin latido\n$/'],
+    'only the unmarked line and a stale heartbeat' => ["* * * * * cd /home/fixture/bases-sap && php artisan schedule:run\n", 300, '/^cron: falta\nlatido: 30[01]\n$/'],
+    'another office marked line and a stale heartbeat' => ["{marked}x\n", 300, '/^cron: falta\nlatido: 30[01]\n$/'],
     'stale heartbeat' => ["{marked}\n", 600, '/^cron: ok\nlatido: 60[01]\n$/'],
     'heartbeat at the limit' => ["{marked}\n", 120, '/^cron: ok\nlatido: 12[01]\n$/'],
     'no heartbeat' => ["{marked}\n", null, '/^cron: ok\nlatido: sin latido\n$/'],
@@ -682,11 +778,30 @@ it('adds the reason to estado-cron when crontab -l fails, never the crontab', fu
     $process = dispatcherRun($this->fx, 'estado-cron', ['FAKE_CRONTAB_LIST_ERROR' => "permission denied\e[0m".str_repeat('y', 300)]);
     $reason = substr('crontab: permission denied[0m'.str_repeat('y', 300), 0, 200);
 
-    expect($process->getExitCode())->toBe(66)
+    // The heartbeat is fresh, so the scheduler is proven even though the crontab is unreadable.
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
         ->and($process->getOutput())->toMatch('/^cron: falta\nlatido: 1[01]\ncron-error: '.preg_quote($reason, '/').'\n$/')
         ->and($process->getOutput().$process->getErrorOutput())->not->toContain('SENTINEL_CRONTAB_7f3a')
         ->and($process->getOutput().$process->getErrorOutput())->not->toContain('SECOND_LINE_5e2a');
 });
+
+it('fails estado-cron when the crontab is unreadable and the heartbeat is stale or missing', function (?int $age, string $latido) {
+    dispatcherRepos($this->fx);
+    file_put_contents("{$this->fx['root']}/crontab", dispatcherCronLine($this->fx)." # oficina:bases-sap\n");
+
+    if ($age !== null) {
+        mkdir("{$this->fx['app']}/storage/app", 0777, true);
+        file_put_contents("{$this->fx['app']}/storage/app/scheduler-heartbeat", (time() - $age)."\n");
+    }
+
+    $process = dispatcherRun($this->fx, 'estado-cron', ['FAKE_CRONTAB_LIST_ERROR' => 'Invalid argument']);
+
+    expect($process->getExitCode())->toBe(66)
+        ->and($process->getOutput())->toMatch('/^cron: falta\nlatido: '.$latido.'\ncron-error: crontab: Invalid argument\n$/');
+})->with([
+    'stale heartbeat' => [600, '60[01]'],
+    'no heartbeat' => [null, 'sin latido'],
+]);
 
 it('finds crontab for estado-cron in the fixed paths when PATH has none', function () {
     dispatcherRepos($this->fx);
