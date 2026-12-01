@@ -64,7 +64,10 @@ function cronBash(): ?string
  * A temp HOME and the fake crontab. The fake answers `-l` like the real one
  * (exit 1 and "no crontab for …" when there is none), installs a file or
  * stdin, and logs every call. With FAKE_CRONTAB_CORRUPT set, its first
- * install changes the first line, the way a broken write would.
+ * install changes the first line, the way a broken write would; with
+ * FAKE_CRONTAB_WRITE_ERROR, its first install fails with that message.
+ * FAKE_CRONTAB_LIST_ERROR (plus FAKE_CRONTAB_LIST_LEAK, which prints the
+ * table first) and FAKE_CRONTAB_LIST_STDERR (a file) make `-l` fail.
  *
  * @return array{root: string, home: string, bash: string, crontab: string, table: string, log: string}
  */
@@ -81,7 +84,15 @@ function cronFixture(string $bash): array
         case "${1:-}" in
             -l)
                 if [ -n "${FAKE_CRONTAB_LIST_ERROR:-}" ]; then
+                    # A crontab that leaks the table on stdout before it fails.
+                    if [ -n "${FAKE_CRONTAB_LIST_LEAK:-}" ] && [ -f "$table" ]; then
+                        cat "$table"
+                    fi
                     echo "crontab: $FAKE_CRONTAB_LIST_ERROR" >&2
+                    exit 1
+                fi
+                if [ -n "${FAKE_CRONTAB_LIST_STDERR:-}" ]; then
+                    cat "$FAKE_CRONTAB_LIST_STDERR" >&2
                     exit 1
                 fi
                 if [ ! -f "$table" ]; then
@@ -93,6 +104,11 @@ function cronFixture(string $bash): array
             *)
                 source="${1:--}"
                 [ "$source" = - ] && source=/dev/stdin
+                if [ -n "${FAKE_CRONTAB_WRITE_ERROR:-}" ] && [ ! -f "$table.refused" ]; then
+                    touch "$table.refused"
+                    echo "crontab: $FAKE_CRONTAB_WRITE_ERROR" >&2
+                    exit 1
+                fi
                 if [ -n "${FAKE_CRONTAB_CORRUPT:-}" ] && [ ! -f "$table.corrupted" ]; then
                     touch "$table.corrupted"
                     sed '1s/.*/MAILTO="broken"/' "$source" > "$table"
@@ -119,7 +135,7 @@ function cronFixture(string $bash): array
  * Runs `bash deploy/asegurar-cron.sh bases-sap <app> <line>`.
  *
  * @param  array{root: string, home: string, bash: string, crontab: string, table: string, log: string}  $fx
- * @param  array<string, string>  $env
+ * @param  array<string, string|false>  $env  false removes the variable
  * @param  list<string>|null  $args
  */
 function cronRun(array $fx, array $env = [], ?array $args = null): Process
@@ -168,6 +184,17 @@ function cronWrites(array $fx): array
     $calls = is_file($fx['log']) ? file($fx['log'], FILE_IGNORE_NEW_LINES) ?: [] : [];
 
     return array_values(array_filter($calls, fn (string $call): bool => $call !== '-l'));
+}
+
+/**
+ * PATH set to one folder only. On Windows the inherited variable is "Path",
+ * so it is removed, or the child would get both.
+ *
+ * @return array<string, string|false>
+ */
+function cronPathEnv(string $dir): array
+{
+    return PHP_OS_FAMILY === 'Windows' ? ['Path' => false, 'PATH' => $dir] : ['PATH' => $dir];
 }
 
 function cronRemove(string $path): void
@@ -220,8 +247,11 @@ it('adds the marked line at the end when it is missing, after a backup', functio
         ->and(cronBackups($this->fx))->toHaveCount(1)
         ->and(file_get_contents(cronBackups($this->fx)[0]))->toBe($before)
         ->and(basename(cronBackups($this->fx)[0]))->toMatch('/^\d{4}-\d{2}-\d{2}_\d{6}_bases-sap\.txt$/')
+        // Which crontab it used, once, on stderr.
+        ->and(substr_count($process->getErrorOutput(), 'cron: usando '))->toBe(1)
+        ->and($process->getErrorOutput())->toContain("cron: usando {$this->fx['crontab']}\n")
         // It never prints the crontab.
-        ->and($process->getOutput())->not->toContain('panel/current');
+        ->and($process->getOutput().$process->getErrorOutput())->not->toContain('panel/current');
 });
 
 it('touches nothing and makes no backup when the marked line is already there', function () {
@@ -311,17 +341,117 @@ it('handles an empty crontab and one without a trailing newline', function (stri
     'adopted last line without newline' => ["MAILTO=\"\"\n".CRON_TEST_LINE, "MAILTO=\"\"\n".CRON_TEST_WANT."\n"],
 ]);
 
-it('never writes when the crontab cannot be read for another reason', function () {
+it('never writes when the crontab cannot be read for another reason, and says why', function () {
     // Treating the error as an empty table would wipe the other apps' lines.
     file_put_contents($this->fx['table'], CRON_TEST_SHARED);
 
     $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_ERROR' => 'permission denied']);
 
-    expect($process->getExitCode())->not->toBe(0)
-        ->and($process->getErrorOutput())->toContain('cron: no se pudo leer el crontab')
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain("cron: no se pudo leer el crontab, no se cambió nada (crontab: permission denied)\n")
         ->and(cronTable($this->fx))->toBe(CRON_TEST_SHARED)
         ->and(cronWrites($this->fx))->toBe([])
         ->and(cronBackups($this->fx))->toBe([]);
+});
+
+it('never prints what crontab -l wrote on stdout when it fails', function () {
+    file_put_contents($this->fx['table'], CRON_TEST_SHARED);
+
+    $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_ERROR' => 'permission denied', 'FAKE_CRONTAB_LIST_LEAK' => '1']);
+    $output = $process->getOutput().$process->getErrorOutput();
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($output)->toContain('(crontab: permission denied)')
+        ->and($output)->not->toContain('MAILTO')
+        ->and($output)->not->toContain('gestor-cartera')
+        ->and($output)->not->toContain('firmas')
+        ->and(cronWrites($this->fx))->toBe([]);
+});
+
+it('gives only the first line of the error, without control characters and at most 200 characters', function () {
+    file_put_contents($this->fx['table'], CRON_TEST_SHARED);
+    $stderr = "{$this->fx['root']}/stderr";
+    file_put_contents($stderr, "crontab: \e[31mdenied\t".str_repeat('x', 300)."\nSECOND_LINE_9c1d\n");
+
+    $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_STDERR' => $stderr]);
+    $reason = substr('crontab: [31mdenied'.str_repeat('x', 300), 0, 200);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain("cron: no se pudo leer el crontab, no se cambió nada ({$reason})\n")
+        ->and($process->getErrorOutput())->not->toContain("\e")
+        ->and($process->getErrorOutput())->not->toContain('SECOND_LINE_9c1d')
+        ->and(cronWrites($this->fx))->toBe([]);
+});
+
+it('says why the write failed and restores the backup', function () {
+    file_put_contents($this->fx['table'], CRON_TEST_SHARED);
+
+    $process = cronRun($this->fx, ['FAKE_CRONTAB_WRITE_ERROR' => 'cannot write the table']);
+    $backups = cronBackups($this->fx);
+    $writes = cronWrites($this->fx);
+
+    // The refused new table, then `crontab <backup>`.
+    expect($process->getExitCode())->toBe(1)
+        ->and($backups)->toHaveCount(1)
+        ->and($process->getErrorOutput())->toContain('cron: no se pudo escribir (crontab: cannot write the table), restaurado ~/respaldos/crontab/'.basename($backups[0]))
+        ->and(cronTable($this->fx))->toBe(CRON_TEST_SHARED)
+        ->and($writes)->toHaveCount(2)
+        ->and(basename($writes[1]))->toBe(basename($backups[0]))
+        ->and($process->getOutput().$process->getErrorOutput())->not->toContain('gestor-cartera');
+});
+
+it('finds crontab on PATH without CRONTAB_BIN, also when PATH lacks /usr/bin', function () {
+    file_put_contents($this->fx['table'], "MAILTO=\"\"\n");
+    $bin = "{$this->fx['root']}/bin";
+    mkdir($bin);
+    copy($this->fx['crontab'], "{$bin}/crontab-fixture");
+    chmod("{$bin}/crontab-fixture", 0755);
+
+    // Only the fixture folder: the script appends /usr/local/bin:/usr/bin:/bin for its own tools.
+    $process = cronRun($this->fx, [
+        ...cronPathEnv($bin),
+        'CRONTAB_BIN' => false,
+        'CRONTAB_NAME' => 'crontab-fixture',
+        'CRONTAB_FALLBACKS' => "{$this->fx['root']}/missing/crontab",
+    ]);
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and($process->getErrorOutput())->toMatch('#cron: usando \S*/bin/crontab-fixture\n#')
+        ->and(cronTable($this->fx))->toBe("MAILTO=\"\"\n".CRON_TEST_WANT."\n");
+});
+
+it('falls back to the fixed crontab paths when PATH has none', function () {
+    file_put_contents($this->fx['table'], "MAILTO=\"\"\n");
+    mkdir("{$this->fx['root']}/usr-bin");
+    $fallback = "{$this->fx['root']}/usr-bin/crontab";
+    copy($this->fx['crontab'], $fallback);
+    chmod($fallback, 0755);
+
+    $process = cronRun($this->fx, [
+        'CRONTAB_BIN' => false,
+        'CRONTAB_NAME' => 'crontab-not-on-path-4b2e',
+        'CRONTAB_FALLBACKS' => "{$this->fx['root']}/missing/crontab {$fallback}",
+    ]);
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and($process->getErrorOutput())->toContain("cron: usando {$fallback}\n")
+        ->and(cronTable($this->fx))->toBe("MAILTO=\"\"\n".CRON_TEST_WANT."\n");
+});
+
+it('fails without touching anything when no crontab can be found', function () {
+    file_put_contents($this->fx['table'], CRON_TEST_SHARED);
+
+    $process = cronRun($this->fx, [
+        'CRONTAB_BIN' => false,
+        'CRONTAB_NAME' => 'crontab-not-on-path-4b2e',
+        'CRONTAB_FALLBACKS' => "{$this->fx['root']}/missing/crontab",
+    ]);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain('cron: no se encontró crontab (PATH=')
+        ->and(cronTable($this->fx))->toBe(CRON_TEST_SHARED)
+        ->and(cronWrites($this->fx))->toBe([])
+        ->and(is_dir("{$this->fx['home']}/respaldos"))->toBeFalse();
 });
 
 it('restores the backup and fails when the write changed another line', function () {

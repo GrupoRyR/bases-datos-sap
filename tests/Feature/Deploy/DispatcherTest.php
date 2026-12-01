@@ -146,10 +146,16 @@ function dispatcherFixture(string $bash): array
 
         BASH);
 
-    // `crontab -l` only, from FAKE_CRONTAB_FILE: estado-cron never writes.
+    // `crontab -l` only, from FAKE_CRONTAB_FILE: estado-cron never writes. With
+    // FAKE_CRONTAB_LIST_ERROR it prints the table on stdout anyway and fails.
     file_put_contents("{$root}/crontab-stub", <<<'BASH'
         #!/usr/bin/env bash
         [ "${1:-}" = -l ] || { echo "crontab stub: only -l" >&2; exit 2; }
+        if [ -n "${FAKE_CRONTAB_LIST_ERROR:-}" ]; then
+            cat "$FAKE_CRONTAB_FILE" 2>/dev/null
+            printf 'crontab: %s\nSECOND_LINE_5e2a\n' "$FAKE_CRONTAB_LIST_ERROR" >&2
+            exit 1
+        fi
         [ -f "$FAKE_CRONTAB_FILE" ] || { echo "no crontab for fixture" >&2; exit 1; }
         cat "$FAKE_CRONTAB_FILE"
 
@@ -197,7 +203,7 @@ function dispatcherRepos(array $fx): void
  * SSH_ORIGINAL_COMMAND.
  *
  * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
- * @param  array<string, string>  $env
+ * @param  array<string, string|false>  $env  false removes the variable
  */
 function dispatcherRun(array $fx, string $order, array $env = []): Process
 {
@@ -663,6 +669,52 @@ it('fails estado-cron until the scheduler is proven', function (?string $crontab
     'heartbeat at the limit' => ["{marked}\n", 120, '/^cron: ok\nlatido: 12[01]\n$/'],
     'no heartbeat' => ["{marked}\n", null, '/^cron: ok\nlatido: sin latido\n$/'],
 ]);
+
+it('adds the reason to estado-cron when crontab -l fails, never the crontab', function () {
+    dispatcherRepos($this->fx);
+    file_put_contents("{$this->fx['root']}/crontab", implode("\n", [
+        'MAILTO="SENTINEL_CRONTAB_7f3a"',
+        dispatcherCronLine($this->fx).' # oficina:bases-sap',
+    ])."\n");
+    mkdir("{$this->fx['app']}/storage/app", 0777, true);
+    file_put_contents("{$this->fx['app']}/storage/app/scheduler-heartbeat", (time() - 10)."\n");
+
+    $process = dispatcherRun($this->fx, 'estado-cron', ['FAKE_CRONTAB_LIST_ERROR' => "permission denied\e[0m".str_repeat('y', 300)]);
+    $reason = substr('crontab: permission denied[0m'.str_repeat('y', 300), 0, 200);
+
+    expect($process->getExitCode())->toBe(66)
+        ->and($process->getOutput())->toMatch('/^cron: falta\nlatido: 1[01]\ncron-error: '.preg_quote($reason, '/').'\n$/')
+        ->and($process->getOutput().$process->getErrorOutput())->not->toContain('SENTINEL_CRONTAB_7f3a')
+        ->and($process->getOutput().$process->getErrorOutput())->not->toContain('SECOND_LINE_5e2a');
+});
+
+it('finds crontab for estado-cron in the fixed paths when PATH has none', function () {
+    dispatcherRepos($this->fx);
+    file_put_contents("{$this->fx['root']}/crontab", dispatcherCronLine($this->fx)." # oficina:bases-sap\n");
+
+    $process = dispatcherRun($this->fx, 'estado-cron', [
+        'CRONTAB_BIN' => false,
+        'CRONTAB_NAME' => 'crontab-not-on-path-4b2e',
+        'CRONTAB_FALLBACKS' => "{$this->fx['root']}/missing/crontab {$this->fx['root']}/crontab-stub",
+    ]);
+
+    expect($process->getExitCode())->toBe(66)
+        ->and($process->getOutput())->toBe("cron: ok\nlatido: sin latido\n");
+});
+
+it('says in estado-cron that no crontab was found', function () {
+    dispatcherRepos($this->fx);
+    file_put_contents("{$this->fx['root']}/crontab", dispatcherCronLine($this->fx)." # oficina:bases-sap\n");
+
+    $process = dispatcherRun($this->fx, 'estado-cron', [
+        'CRONTAB_BIN' => false,
+        'CRONTAB_NAME' => 'crontab-not-on-path-4b2e',
+        'CRONTAB_FALLBACKS' => "{$this->fx['root']}/missing/crontab",
+    ]);
+
+    expect($process->getExitCode())->toBe(66)
+        ->and($process->getOutput())->toMatch('/^cron: falta\nlatido: sin latido\ncron-error: no se encontró crontab \(PATH=[^\n]*\)\n$/');
+});
 
 it('reads no heartbeat from a file that is not a timestamp', function () {
     dispatcherRepos($this->fx);

@@ -20,18 +20,32 @@
 # - One deploy at a time: flock -w 120 on ~/respaldos/crontab/.lock or, without flock, a
 #   mkdir lock on ~/respaldos/crontab/.lock.d with the same wait (one older than 10 minutes
 #   was left by a run that died). The lock is always released on exit.
-# - It never prints the crontab: only "cron: …" status lines.
+# - It never prints the crontab: only "cron: …" status lines. When `crontab -l` or a write
+#   fails, the message ends with "(<reason>)": the first line of crontab's stderr only,
+#   without control characters, at most 200 characters. stdout of `crontab -l` (the table)
+#   is never printed.
+# - The deploy key runs this without a pty and maybe with a minimal environment (CageFS):
+#   when PATH lacks /usr/bin, /usr/local/bin:/usr/bin:/bin is appended. crontab is
+#   CRONTAB_BIN when set, else `command -v crontab`, else the first executable of
+#   /usr/bin/crontab, /bin/crontab and /usr/local/bin/crontab; "cron: usando <path>" goes to
+#   stderr once. With none it fails with "cron: no se encontró crontab (PATH=<PATH>)".
 #
-# Exit codes: 0 done (or nothing to do), 1 failed (crontab unreadable, write or check
-# failed; the backup was restored when it had written), 64 bad arguments, 75 lock not taken.
+# Exit codes: 0 done (or nothing to do), 1 failed (no crontab found, crontab unreadable,
+# write or check failed; the backup was restored when it had written), 64 bad arguments,
+# 75 lock not taken.
 #
-# Overrides, for tests only: HOME, CRONTAB_BIN (default crontab), FLOCK_BIN (default flock)
-# and CRON_LOCK_WAIT (seconds, default 120).
+# Overrides, for tests only: HOME, CRONTAB_BIN (the crontab to use), CRONTAB_NAME (the
+# name looked up on PATH, default crontab), CRONTAB_FALLBACKS (space-separated fixed paths,
+# default above), FLOCK_BIN (default flock) and CRON_LOCK_WAIT (seconds, default 120).
 
 set -euo pipefail
 export LC_ALL=C
 
-CRONTAB_BIN="${CRONTAB_BIN:-crontab}"
+case ":${PATH:-}:" in
+    *:/usr/bin:*) ;;
+    *) export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin" ;;
+esac
+
 FLOCK_BIN="${FLOCK_BIN:-flock}"
 LOCK_WAIT="${CRON_LOCK_WAIT:-120}"
 KEEP=30
@@ -39,6 +53,39 @@ KEEP=30
 fail() { # <exit code> <message>
     printf '%s\n' "$2" >&2
     exit "$1"
+}
+
+# The first line of a file of crontab's stderr, without control characters, at most 200
+# characters. Only ever stderr: stdout of `crontab -l` is the table.
+reason_of() { # <file>
+    { head -n 1 -- "$1" 2>/dev/null || true; } | tr -d '\000-\037\177' | cut -c1-200
+}
+
+# With the reason in parentheses when there is one.
+with_reason() { # <message> <stderr file>
+    local reason
+    reason="$(reason_of "$2")"
+    printf '%s%s' "$1" "${reason:+ ($reason)}"
+}
+
+resolve_crontab() {
+    local candidate fallbacks
+    if [ -n "${CRONTAB_BIN:-}" ]; then
+        printf '%s\n' "$CRONTAB_BIN"
+        return 0
+    fi
+    if candidate="$(command -v "${CRONTAB_NAME:-crontab}" 2>/dev/null)" && [ -n "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    read -r -a fallbacks <<<"${CRONTAB_FALLBACKS:-/usr/bin/crontab /bin/crontab /usr/local/bin/crontab}"
+    for candidate in "${fallbacks[@]}"; do
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
 }
 
 [ "$#" -eq 3 ] || fail 64 'usage: asegurar-cron.sh <oficina> <carpeta_app> "<cron line without marker>"'
@@ -62,6 +109,10 @@ esac
 
 marker="# oficina:${owner}"
 want="${line} ${marker}"
+
+# Before any folder or lock is made: without crontab nothing can be done.
+CRONTAB_BIN="$(resolve_crontab)" || fail 1 "cron: no se encontró crontab (PATH=$PATH)"
+printf 'cron: usando %s\n' "$CRONTAB_BIN" >&2
 
 dir="$HOME/respaldos/crontab"
 umask 077
@@ -110,7 +161,7 @@ if ! "$CRONTAB_BIN" -l >"$work/before" 2>"$work/error"; then
     if grep -qi 'no crontab' "$work/error"; then
         : >"$work/before"
     else
-        fail 1 "cron: no se pudo leer el crontab, no se cambió nada"
+        fail 1 "$(with_reason "cron: no se pudo leer el crontab, no se cambió nada" "$work/error")"
     fi
 fi
 
@@ -171,9 +222,11 @@ restore() { # <reason>
     fail 1 "cron: $1 y no se pudo restaurar: corre a mano crontab ~/respaldos/crontab/$name"
 }
 
-"$CRONTAB_BIN" "$work/new" || restore "no se pudo escribir"
+"$CRONTAB_BIN" "$work/new" 2>"$work/error" \
+    || restore "$(with_reason "no se pudo escribir" "$work/error")"
 
-"$CRONTAB_BIN" -l >"$work/after" 2>/dev/null || restore "verificación falló (no se pudo leer)"
+"$CRONTAB_BIN" -l >"$work/after" 2>"$work/error" \
+    || restore "$(with_reason "verificación falló (no se pudo leer)" "$work/error")"
 
 : >"$work/after-others"
 count=0
