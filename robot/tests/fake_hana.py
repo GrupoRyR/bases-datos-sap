@@ -159,6 +159,15 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "diagnostico/produccion_fechas": [
             {"relacion": "igual", "documentos": 4}, {"relacion": "un_dia_antes", "documentos": 21},
         ],
+        # Por fuente y relación; las combinaciones sin documentos no salen.
+        "diagnostico/produccion_fecha_real": [
+            {"fuente": f, "relacion": r, "documentos": n} for f, r, n in (
+                ("arbzeit_docdate", "igual", 23), ("arbzeit_docdate", "sin_dato", 2),
+                ("arbzeit_fin", "despues", 5), ("arbzeit_fin", "igual", 18), ("arbzeit_fin", "sin_dato", 2),
+                ("arbzeit_inicio", "antes_mas", 3), ("arbzeit_inicio", "sin_dato", 2),
+                ("arbzeit_inicio", "un_dia_antes", 20), ("oign_taxdate", "igual", 25),
+            )
+        ],
     }
 
 
