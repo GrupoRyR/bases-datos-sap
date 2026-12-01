@@ -21,6 +21,14 @@
 #                          (YYYYMMDDHHMMSS, Bogota time): only timestamp, level and exception class
 #   revertir <sha>         back to the previous release <sha>, only when the running one added no
 #                          migrations, with deploy/deploy.sh in DEPLOY_MODE=revert
+#   estado-cron            proves the Laravel scheduler runs: prints only "cron: ok|falta" (this app's
+#                          marked line is in the shared crontab) and "latido: <seconds>|sin latido"
+#                          (age of storage/app/scheduler-heartbeat, written every minute by core:latido).
+#                          Never prints the crontab; exit 66 until both hold and the heartbeat is < 120 s
+#
+# After deploy.sh finishes, desplegar (also on an "already deployed" commit) runs
+# deploy/asegurar-cron.sh, which adds or adopts this app's line in the crontab the cPanel
+# account shares with other apps, marked "# oficina:bases-sap", with a backup and a check.
 #
 # The request is never evaluated: it must match a strict character set, then it is split
 # into words and matched word by word. This script never reads, prints or sources .env itself;
@@ -28,17 +36,27 @@
 # Secrets are never set through here: deploy/set-secret.sh is not an order, by design.
 #
 # Exit codes: 64 order not allowed, 65 commit refused (also a revertir or confirmar whose
-# conditions do not hold, or an invalid env-cambios, with the reason), 70 HEAD did not land on <sha>,
-# 75 try again later (lock held or sap:puede-desplegar refused).
+# conditions do not hold, or an invalid env-cambios, with the reason), 66 estado-cron: the
+# scheduler is not proven yet, 70 HEAD did not land on <sha>, 71 the deploy finished but its
+# cron line could not be ensured (revertir still works), 75 try again later (lock held or
+# sap:puede-desplegar refused).
 #
 # Overrides, for tests only: BASES_SAP_APP_DIR (default: the folder above this script),
-# PHP (default php) and DEPLOY_SCRIPT (default deploy/deploy.sh, relative to the app).
+# PHP (default php), DEPLOY_SCRIPT (default deploy/deploy.sh, relative to the app),
+# CRON_SCRIPT (default deploy/asegurar-cron.sh, relative to the app), CRON_PHP (the PHP of the
+# cron line, default /opt/alt/php83/usr/bin/php) and CRONTAB_BIN (default crontab).
 
 set -euo pipefail
 
 APP_DIR="${BASES_SAP_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PHP="${PHP:-php}"
 DEPLOY_SCRIPT="${DEPLOY_SCRIPT:-deploy/deploy.sh}"
+CRON_SCRIPT="${CRON_SCRIPT:-deploy/asegurar-cron.sh}"
+CRON_PHP="${CRON_PHP:-/opt/alt/php83/usr/bin/php}"
+CRONTAB_BIN="${CRONTAB_BIN:-crontab}"
+OFFICE=bases-sap
+HEARTBEAT=storage/app/scheduler-heartbeat
+HEARTBEAT_MAX_AGE=120
 LOCK_DIR="$APP_DIR/storage/despachar.lock"
 
 refuse() { # <exit code> <message>
@@ -116,6 +134,17 @@ take_lock() {
     trap release_lock EXIT
 }
 
+# This app's line in the shared crontab, without its marker.
+cron_line() {
+    printf '* * * * * cd %s && %s artisan schedule:run >> /dev/null 2>&1' "$APP_DIR" "$CRON_PHP"
+}
+
+# Runs the release's deploy/asegurar-cron.sh: it only touches the line marked as this office's.
+ensure_cron() {
+    bash "$CRON_SCRIPT" "$OFFICE" "$APP_DIR" "$(cron_line)" \
+        || refuse 71 "could not ensure the cron line of the scheduler (deploy/asegurar-cron.sh): the code is deployed but the scheduler may not run; revertir or fix and deploy again"
+}
+
 desplegar() {
     local sha="$1" previous recorded head
     require_sha "$sha"
@@ -135,6 +164,9 @@ desplegar() {
     # finishes. HEAD on <sha> alone may be a deploy that failed halfway: then it runs again.
     recorded="$(release_file deployed)"
     if [ "$previous" = "$sha" ] && [ "$recorded" = "$sha" ]; then
+        # The first deploy of the cron step runs the dispatcher of the release before, which
+        # has no such step: sending desplegar again lands here and writes the line.
+        ensure_cron
         printf 'already deployed: %s\n' "$sha"
         exit 0
     fi
@@ -152,6 +184,8 @@ desplegar() {
 
     head="$(git rev-parse HEAD)"
     [ "$head" = "$sha" ] || refuse 70 "HEAD is $head after the deploy, expected $sha"
+
+    ensure_cron
 
     printf 'deployed: %s\n' "$sha"
     printf 'next: check the app, then confirmar %s so the robot follows it\n' "$sha"
@@ -311,6 +345,34 @@ estado() {
     fi
 }
 
+# Read only: whether the marked line is in the crontab and how old the heartbeat is.
+estado_cron() {
+    local cron=falta latido='sin latido' listing beat now code=0
+
+    # Into a variable first: with pipefail, grep -q closing the pipe early could fail the check.
+    listing="$("$CRONTAB_BIN" -l 2>/dev/null)" || listing=""
+    if grep -qxF -- "$(cron_line) # oficina:$OFFICE" <<<"$listing"; then
+        cron=ok
+    fi
+
+    beat="$(head -c 32 "$HEARTBEAT" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$beat" =~ ^[0-9]{1,15}$ ]]; then
+        now="$(date +%s)"
+        latido=$((now - 10#$beat))
+        if [ "$latido" -lt 0 ]; then
+            latido=0
+        fi
+    fi
+
+    printf 'cron: %s\n' "$cron"
+    printf 'latido: %s\n' "$latido"
+
+    if [ "$cron" != ok ] || [[ ! "$latido" =~ ^[0-9]+$ ]] || [ "$latido" -ge "$HEARTBEAT_MAX_AGE" ]; then
+        code=66
+    fi
+    exit "$code"
+}
+
 order="${SSH_ORIGINAL_COMMAND:-}"
 
 # Lowercase letters, digits and hyphens, single spaces between words: no shell metacharacter,
@@ -329,6 +391,7 @@ case "${words[0]} ${#words[@]}" in
     'desplegar 2') desplegar "${words[1]}" ;;
     'estado 1') estado ;;
     'estado 2') estado "${words[1]}" ;;
+    'estado-cron 1') estado_cron ;;
     'revertir 2') revertir "${words[1]}" ;;
     'confirmar 2') confirmar "${words[1]}" ;;
     *) not_allowed ;;
