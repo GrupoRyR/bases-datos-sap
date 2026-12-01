@@ -276,8 +276,10 @@ jobs:
             code=0
             output="$(remote estado-cron 2>&1)" || code=$?
             printf '%s\n' "$output"
-            # Only "cron: …" and "latido: …" lines: the crontab itself is never printed.
-            state="$(printf '%s\n' "$output" | grep -E '^(cron|latido): ' | paste -sd ',' - | sed 's/,/, /g' || true)"
+            # Only "cron: …", "latido: …" and "cron-error: …" lines (the first line of crontab's
+            # error, sanitized on the server): the crontab itself is never printed. "|" would
+            # break the summary table.
+            state="$(printf '%s\n' "$output" | grep -E '^(cron|latido|cron-error): ' | paste -sd ',' - | sed 's/,/, /g' | tr '|' '/' || true)"
             case "$code" in
               0) finish 0 "ok ($state)" ;;
               66) ;;
@@ -288,9 +290,15 @@ jobs:
             esac
             if [ "$ensured" -eq 0 ] && printf '%s\n' "$output" | grep -qx 'cron: falta'; then
               ensured=1
-              if ! remote "desplegar $SHA"; then
-                echo "::error::desplegar could not ensure the cron line."
-                finish 1 "falló (no se pudo asegurar la línea)"
+              # stdout and stderr together, so asegurar-cron.sh's reason line ("cron: no se
+              # pudo …", "cron: usando …") lands in this log and in the summary.
+              resent=0
+              ensure_output="$(remote "desplegar $SHA" 2>&1)" || resent=$?
+              printf '%s\n' "$ensure_output"
+              if [ "$resent" -ne 0 ]; then
+                reason="$(printf '%s\n' "$ensure_output" | grep -E '^cron: no se ' | head -n 1 | tr '|' '/' || true)"
+                echo "::error::desplegar could not ensure the cron line (exit code $resent)."
+                finish 1 "falló (no se pudo asegurar la línea${reason:+: $reason})"
               fi
               continue
             fi

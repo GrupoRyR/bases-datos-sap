@@ -24,11 +24,19 @@
 #   estado-cron            proves the Laravel scheduler runs: prints only "cron: ok|falta" (this app's
 #                          marked line is in the shared crontab) and "latido: <seconds>|sin latido"
 #                          (age of storage/app/scheduler-heartbeat, written every minute by core:latido).
+#                          When `crontab -l` fails with something other than "no crontab", or no
+#                          crontab is found, a third line "cron-error: <reason>" (the first line of
+#                          crontab's stderr, without control characters, at most 200 characters).
 #                          Never prints the crontab; exit 66 until both hold and the heartbeat is < 120 s
 #
 # After deploy.sh finishes, desplegar (also on an "already deployed" commit) runs
 # deploy/asegurar-cron.sh, which adds or adopts this app's line in the crontab the cPanel
 # account shares with other apps, marked "# oficina:bases-sap", with a backup and a check.
+#
+# sshd may start this with a minimal environment (CageFS, no pty): when PATH lacks /usr/bin,
+# /usr/local/bin:/usr/bin:/bin is appended, also for deploy.sh and asegurar-cron.sh. estado-cron
+# finds crontab like asegurar-cron.sh: CRONTAB_BIN, else `command -v crontab`, else the first
+# executable of /usr/bin/crontab, /bin/crontab and /usr/local/bin/crontab.
 #
 # The request is never evaluated: it must match a strict character set, then it is split
 # into words and matched word by word. This script never reads, prints or sources .env itself;
@@ -44,16 +52,22 @@
 # Overrides, for tests only: BASES_SAP_APP_DIR (default: the folder above this script),
 # PHP (default php), DEPLOY_SCRIPT (default deploy/deploy.sh, relative to the app),
 # CRON_SCRIPT (default deploy/asegurar-cron.sh, relative to the app), CRON_PHP (the PHP of the
-# cron line, default /opt/alt/php83/usr/bin/php) and CRONTAB_BIN (default crontab).
+# cron line, default /opt/alt/php83/usr/bin/php), CRONTAB_BIN (the crontab to use), CRONTAB_NAME
+# (the name looked up on PATH, default crontab) and CRONTAB_FALLBACKS (space-separated fixed
+# paths, default above); the CRONTAB_* ones reach asegurar-cron.sh too.
 
 set -euo pipefail
+
+case ":${PATH:-}:" in
+    *:/usr/bin:*) ;;
+    *) export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin" ;;
+esac
 
 APP_DIR="${BASES_SAP_APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PHP="${PHP:-php}"
 DEPLOY_SCRIPT="${DEPLOY_SCRIPT:-deploy/deploy.sh}"
 CRON_SCRIPT="${CRON_SCRIPT:-deploy/asegurar-cron.sh}"
 CRON_PHP="${CRON_PHP:-/opt/alt/php83/usr/bin/php}"
-CRONTAB_BIN="${CRONTAB_BIN:-crontab}"
 OFFICE=bases-sap
 HEARTBEAT=storage/app/scheduler-heartbeat
 HEARTBEAT_MAX_AGE=120
@@ -345,12 +359,56 @@ estado() {
     fi
 }
 
+# The same lookup as deploy/asegurar-cron.sh: CRONTAB_BIN, PATH, then the fixed paths.
+resolve_crontab() {
+    local candidate fallbacks
+    if [ -n "${CRONTAB_BIN:-}" ]; then
+        printf '%s\n' "$CRONTAB_BIN"
+        return 0
+    fi
+    if candidate="$(command -v "${CRONTAB_NAME:-crontab}" 2>/dev/null)" && [ -n "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    read -r -a fallbacks <<<"${CRONTAB_FALLBACKS:-/usr/bin/crontab /bin/crontab /usr/local/bin/crontab}"
+    for candidate in "${fallbacks[@]}"; do
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# One line, without control characters, at most 200 characters.
+sanitize_line() {
+    { head -n 1 || true; } | LC_ALL=C tr -d '\000-\037\177' | cut -c1-200
+}
+
 # Read only: whether the marked line is in the crontab and how old the heartbeat is.
 estado_cron() {
-    local cron=falta latido='sin latido' listing beat now code=0
+    local cron=falta latido='sin latido' listing="" beat now code=0 bin errfile listed=0 cron_error=""
 
-    # Into a variable first: with pipefail, grep -q closing the pipe early could fail the check.
-    listing="$("$CRONTAB_BIN" -l 2>/dev/null)" || listing=""
+    if bin="$(resolve_crontab)"; then
+        # stdout (the table) stays in a variable and is only matched, never printed; stderr
+        # goes to a file so its first line can explain a failure.
+        errfile="$(mktemp 2>/dev/null)" || errfile=""
+        # Into a variable first: with pipefail, grep -q closing the pipe early could fail the check.
+        listing="$("$bin" -l 2>"${errfile:-/dev/null}")" || listed=$?
+        if [ "$listed" -ne 0 ]; then
+            listing=""
+            if [ -n "$errfile" ] && ! grep -qi 'no crontab' "$errfile"; then
+                cron_error="$(sanitize_line <"$errfile")"
+                cron_error="${cron_error:-crontab -l salió con $listed}"
+            fi
+        fi
+        if [ -n "$errfile" ]; then
+            rm -f "$errfile"
+        fi
+    else
+        cron_error="$(printf 'no se encontró crontab (PATH=%s)' "$PATH" | LC_ALL=C tr -d '\000-\037\177')"
+    fi
+
     if grep -qxF -- "$(cron_line) # oficina:$OFFICE" <<<"$listing"; then
         cron=ok
     fi
@@ -366,6 +424,9 @@ estado_cron() {
 
     printf 'cron: %s\n' "$cron"
     printf 'latido: %s\n' "$latido"
+    if [ -n "$cron_error" ]; then
+        printf 'cron-error: %s\n' "$cron_error"
+    fi
 
     if [ "$cron" != ok ] || [[ ! "$latido" =~ ^[0-9]+$ ]] || [ "$latido" -ge "$HEARTBEAT_MAX_AGE" ]; then
         code=66
