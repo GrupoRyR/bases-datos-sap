@@ -347,8 +347,26 @@ it('never writes when the crontab cannot be read for another reason, and says wh
 
     $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_ERROR' => 'permission denied']);
 
-    expect($process->getExitCode())->toBe(1)
+    // 69: unreadable, nothing changed. The dispatcher only warns about it.
+    expect($process->getExitCode())->toBe(69)
         ->and($process->getErrorOutput())->toContain("cron: no se pudo leer el crontab, no se cambió nada (crontab: permission denied)\n")
+        ->and(cronTable($this->fx))->toBe(CRON_TEST_SHARED)
+        ->and(cronWrites($this->fx))->toBe([])
+        ->and(cronBackups($this->fx))->toBe([]);
+});
+
+it('exits 69 without a write or a backup when the restricted key cannot read the crontab', function () {
+    // What /usr/bin/crontab -l answers through the forced-command key on the server
+    // (deploy run 46718307070): no pty, CageFS.
+    file_put_contents($this->fx['table'], CRON_TEST_SHARED);
+    $stderr = "{$this->fx['root']}/stderr";
+    file_put_contents($stderr, "Invalid argument\n");
+
+    $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_STDERR' => $stderr]);
+
+    expect($process->getExitCode())->toBe(69)
+        ->and($process->getOutput())->toBe('')
+        ->and($process->getErrorOutput())->toContain("cron: no se pudo leer el crontab, no se cambió nada (Invalid argument)\n")
         ->and(cronTable($this->fx))->toBe(CRON_TEST_SHARED)
         ->and(cronWrites($this->fx))->toBe([])
         ->and(cronBackups($this->fx))->toBe([]);
@@ -360,7 +378,7 @@ it('never prints what crontab -l wrote on stdout when it fails', function () {
     $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_ERROR' => 'permission denied', 'FAKE_CRONTAB_LIST_LEAK' => '1']);
     $output = $process->getOutput().$process->getErrorOutput();
 
-    expect($process->getExitCode())->toBe(1)
+    expect($process->getExitCode())->toBe(69)
         ->and($output)->toContain('(crontab: permission denied)')
         ->and($output)->not->toContain('MAILTO')
         ->and($output)->not->toContain('gestor-cartera')
@@ -376,7 +394,7 @@ it('gives only the first line of the error, without control characters and at mo
     $process = cronRun($this->fx, ['FAKE_CRONTAB_LIST_STDERR' => $stderr]);
     $reason = substr('crontab: [31mdenied'.str_repeat('x', 300), 0, 200);
 
-    expect($process->getExitCode())->toBe(1)
+    expect($process->getExitCode())->toBe(69)
         ->and($process->getErrorOutput())->toContain("cron: no se pudo leer el crontab, no se cambió nada ({$reason})\n")
         ->and($process->getErrorOutput())->not->toContain("\e")
         ->and($process->getErrorOutput())->not->toContain('SECOND_LINE_9c1d')
