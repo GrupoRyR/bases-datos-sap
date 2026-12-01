@@ -292,7 +292,7 @@ El robot pregunta cada minuto, sin VPN. Cuerpo: `{"max": 20}`. La API pasa a `to
 
 El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mismas reglas de §7.2 y sin llave. Las apps no usan HMAC: cada app tiene su llave, que se crea en el panel, se muestra una sola vez y se puede revocar. Va en `Authorization: Bearer <llave>`. Una llave revocada o desconocida recibe 401. Base: `https://<subdominio>/api/v1`.
 
-- `POST /api/v1/solicitudes` con `{"empresa": "SGX", "conjunto": "MAESTROS", "parte": "clientes", "solicitado_por": {"correo": "ana@segurex.com", "nombre": "Ana Ruiz"}}`. Responde 201 si creó una solicitud o 200 si se unió a una existente, con la solicitud: `id`, `estado`, `correr_desde`, `empresa`, `conjunto`, `parte`. La app es la que pidió (por su llave); `solicitado_por` es la persona y queda registrado.
+- `POST /api/v1/solicitudes` con `{"empresa": "SGX", "conjunto": "MAESTROS", "parte": "clientes", "solicitado_por": {"correo": "ana@example.com", "nombre": "Ana Ruiz"}}`. Responde 201 si creó una solicitud o 200 si se unió a una existente, con la solicitud: `id`, `estado`, `correr_desde`, `empresa`, `conjunto`, `parte`. La app es la que pidió (por su llave); `solicitado_por` es la persona y queda registrado.
 - `GET /api/v1/solicitudes/{id}`: la solicitud con `estado`, `correr_desde`, `tomada_en`, `terminada_en` y `error`. Una app solo ve las solicitudes a las que se unió.
 - `GET /api/v1/estado?empresa=SGX&conjunto=CARTERA`: por cada parte, la última hora en que se aplicó una corrida (`actualizado_en`), para mostrar «Datos actualizados a las 10:42».
 
