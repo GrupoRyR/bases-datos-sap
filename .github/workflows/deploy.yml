@@ -4,7 +4,8 @@
 #
 # QA before: composer audit, then the sap:puede-desplegar guard (blocked slots, the nightly
 # window and open robot runs), waiting up to 45 minutes for a free gap. QA after: /up, /, the
-# compiled assets and the errors logged since the deploy started. When a check after the
+# compiled assets, the scheduler (estado-cron: this app's marked line in the shared crontab
+# and a heartbeat younger than 120 s) and the errors logged since the deploy started. When a check after the
 # deploy fails and the release added no migrations, the dispatcher goes back to the previous
 # commit by itself; with migrations it stops and asks for a hand revert. A failed deploy is
 # never retried: rerun it by hand from Actions › Deploy › Run workflow.
@@ -199,6 +200,10 @@ jobs:
           # Kept even when the deploy fails: the summary's revert hint needs it.
           previous="$(sed -n 's/^previous: \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/desplegar.out" | tail -n 1)"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          # 71: deploy.sh finished but the cron line could not be ensured, so revertir still works.
+          if [ "$code" -eq 71 ]; then
+            echo "cron_failed=true" >> "$GITHUB_OUTPUT"
+          fi
           if [ "$code" -ne 0 ]; then
             echo "::error::desplegar failed with exit code $code."
             exit "$code"
@@ -249,6 +254,53 @@ jobs:
             exit 1
           fi
 
+      # Proves the Laravel scheduler runs: the marked line is in the shared crontab and
+      # core:latido wrote storage/app/scheduler-heartbeat less than 120 s ago. Asked every 15 s,
+      # up to 150 s. The first deploy of this step runs the previous release's dispatcher, which
+      # writes no cron line: on "cron: falta" desplegar is sent once more, and on a commit that
+      # is already deployed it only ensures the line.
+      - name: Scheduler running (estado-cron)
+        id: cron
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          finish() { # <exit code> <summary>
+            echo "result=$2" >> "$GITHUB_OUTPUT"
+            exit "$1"
+          }
+          ensured=0
+          started="$(date +%s)"
+          while true; do
+            code=0
+            output="$(remote estado-cron 2>&1)" || code=$?
+            printf '%s\n' "$output"
+            # Only "cron: …" and "latido: …" lines: the crontab itself is never printed.
+            state="$(printf '%s\n' "$output" | grep -E '^(cron|latido): ' | paste -sd ',' - | sed 's/,/, /g' || true)"
+            case "$code" in
+              0) finish 0 "ok ($state)" ;;
+              66) ;;
+              *)
+                echo "::error::estado-cron failed with exit code $code."
+                finish 1 "falló (código $code)"
+                ;;
+            esac
+            if [ "$ensured" -eq 0 ] && printf '%s\n' "$output" | grep -qx 'cron: falta'; then
+              ensured=1
+              if ! remote "desplegar $SHA"; then
+                echo "::error::desplegar could not ensure the cron line."
+                finish 1 "falló (no se pudo asegurar la línea)"
+              fi
+              continue
+            fi
+            if [ $(( $(date +%s) - started )) -ge 150 ]; then
+              echo "::error::the scheduler is not running: no fresh heartbeat after 150 s."
+              finish 1 "falló ($state)"
+            fi
+            sleep 15
+          done
+
       # Runs after a failed smoke check too: its count goes to the summary.
       - name: Errors since the deploy started
         id: estado
@@ -276,7 +328,8 @@ jobs:
         id: confirm
         if: >-
           always() && steps.deploy.outcome == 'success' &&
-          steps.smoke.outcome == 'success' && steps.estado.outcome == 'success'
+          steps.smoke.outcome == 'success' && steps.cron.outcome == 'success' &&
+          steps.estado.outcome == 'success'
         env:
           SHA: ${{ steps.sha.outputs.sha }}
         run: |
@@ -286,9 +339,11 @@ jobs:
 
       - name: Revert to the previous release
         id: revert
+        # Also when desplegar exited 71: deploy.sh finished, only its cron line failed.
         if: >-
-          always() && steps.deploy.outcome == 'success' &&
-          (steps.smoke.outcome == 'failure' || steps.estado.outcome == 'failure')
+          always() && (steps.deploy.outputs.cron_failed == 'true' || (steps.deploy.outcome == 'success' &&
+          (steps.smoke.outcome == 'failure' || steps.cron.outcome == 'failure' ||
+          steps.estado.outcome == 'failure')))
         env:
           MIGRATIONS: ${{ steps.preview.outputs.migrations }}
           PREVIOUS: ${{ steps.deploy.outputs.previous }}
@@ -332,6 +387,7 @@ jobs:
           ROOT: ${{ steps.smoke.outputs.root }}
           ASSETS: ${{ steps.smoke.outputs.assets }}
           ERRORS: ${{ steps.estado.outputs.errors }}
+          CRON: ${{ steps.deploy.outputs.cron_failed == 'true' && 'falló al asegurar la línea' || steps.cron.outputs.result }}
           REVERT_UP: ${{ steps.revert.outputs.up }}
           O_SHA: ${{ steps.sha.outcome }}
           O_AUDIT: ${{ steps.audit.outcome }}
@@ -340,6 +396,7 @@ jobs:
           O_PREVIEW: ${{ steps.preview.outcome }}
           O_DEPLOY: ${{ steps.deploy.outcome }}
           O_SMOKE: ${{ steps.smoke.outcome }}
+          O_CRON: ${{ steps.cron.outcome }}
           O_ESTADO: ${{ steps.estado.outcome }}
           O_CONFIRM: ${{ steps.confirm.outcome }}
           O_REVERT: ${{ steps.revert.outcome }}
@@ -348,7 +405,7 @@ jobs:
           failed=""
           for pair in "commit:$O_SHA" "composer audit:$O_AUDIT" "llave SSH:$O_SSH" \
             "puede-desplegar:$O_GUARD" "previsualizar:$O_PREVIEW" "desplegar:$O_DEPLOY" \
-            "smoke:$O_SMOKE" "estado:$O_ESTADO" "confirmar:$O_CONFIRM"; do
+            "smoke:$O_SMOKE" "cron:$O_CRON" "estado:$O_ESTADO" "confirmar:$O_CONFIRM"; do
             case "${pair##*:}" in
               failure|cancelled)
                 failed="${pair%:*}"
@@ -381,6 +438,7 @@ jobs:
             echo "| \`/up\` | ${UP:--} |"
             echo "| \`/\` (302) | ${ROOT:--} |"
             echo "| Assets | ${ASSETS:--} |"
+            echo "| Programador (cron y latido) | ${CRON:--} |"
             echo "| Errores desde el despliegue | ${ERRORS:--} |"
             if [ "$O_CONFIRM" = success ]; then
               echo "| Confirmado | sí |"
@@ -392,7 +450,10 @@ jobs:
             fi
             echo "| Resultado | $result |"
             echo
-            if [ "$O_DEPLOY" = failure ] || [ "$O_DEPLOY" = cancelled ]; then
+            if [ "$O_REVERT" = success ]; then
+              # Also after desplegar 71: deploy.sh finished, only its cron line failed.
+              echo "Volvió a la versión anterior. Revisa el log del paso que falló, arréglalo y despliega de nuevo."
+            elif [ "$O_DEPLOY" = failure ] || [ "$O_DEPLOY" = cancelled ]; then
               # revertir refuses a release whose deploy never finished, so it is not offered here.
               echo "El despliegue no se reintenta. Revisa el log del paso «Deploy»."
               echo "Para volver atrás: \`git revert\` en \`main\` y despliega ese commit nuevo"
