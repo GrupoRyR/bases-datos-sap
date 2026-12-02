@@ -14,6 +14,11 @@ los envoltorios de consultas.py:
 - `SELECT X."a", X."b" FROM (...) X` (consultas.sql_complemento) -> solo esas columnas,
   sacadas de las filas por su etiqueta (tipo "complemento"). Una etiqueta que la consulta de adentro no
   tiene falla como en HANA (invalid column name).
+- CUENTAS_POR_PAGAR (consultas.sql_cxp): `X."Cuenta visible" IN (...)` -> filas de esas
+  cuentas; `X."trans_id" NOT IN (...)` -> sin esos asientos; y el filtro de prefijos de
+  adentro (`(T1."CardCode" LIKE 'PN%' OR ...)`, consultas.sql_prefijos_cxp) -> filas cuyo
+  "Código SN" empieza por uno de esos prefijos. La parte se reconoce con ese filtro de
+  vuelta al texto del archivo.
 
 Los kilos de VENTAS salen de las filas (`Kilos`) salvo cuando la consulta trae su NULL
 (consultas.KILOS_NULO, en Segurex): ahí van en None, como en HANA.
@@ -57,6 +62,7 @@ from config import (
     CUENTAS_CARTERA_POR_DEFECTO,
     CUENTAS_CXP_POR_DEFECTO,
     CXP_EXCLUIR_ASIENTOS_POR_DEFECTO,
+    CXP_PREFIJOS_POR_DEFECTO,
     AlertaConfig,
     ApiConfig,
     Config,
@@ -89,6 +95,10 @@ _RE_LISTA_PRECIOS = re.compile(r'X\."lista_codigo" = (\d+)')
 # CUENTAS_POR_PAGAR (consultas.sql_cxp): las cuentas de la empresa y los asientos excluidos.
 _RE_CUENTAS_CXP = re.compile(r'X\."Cuenta visible" IN \(([^)]*)\)')
 _RE_EXCLUIR_CXP = re.compile(r'X\."trans_id" NOT IN \(([^)]*)\)')
+# El filtro de prefijos del código del socio, dentro de la consulta, y como lo trae el archivo.
+_RE_PREFIJOS_CXP = re.compile(r"""\(T1\."CardCode" LIKE '[^'%]*%'(?: OR T1\."CardCode" LIKE '[^'%]*%')*\)""")
+_RE_PREFIJO_CXP = re.compile(r"""LIKE '([^'%]*)%'""")
+_PREFIJOS_DEL_ARCHIVO = """(T1."CardCode" LIKE 'PN%' OR T1."CardCode" LIKE 'PI%')"""
 _RE_VENTANA_FIJA = re.compile(r"TO_DATE\('\d{4}-\d{2}-\d{2}', 'YYYY-MM-DD'\)")
 _RE_PROYECCION = re.compile(r'^SELECT ((?:X\."[^"]+"(?:, )?)+) FROM \(\n')
 _RE_RANGO = re.compile(
@@ -264,12 +274,13 @@ def datos_empresa(empresa: str, clientes: int = 3, proveedores: int = 2) -> dict
     # cuentas de la empresa (config.CUENTAS_CXP_POR_DEFECTO).
     cuentas = CUENTAS_CXP_POR_DEFECTO[empresa]
     datos["cuentas_por_pagar"] = [
-        fila("cuentas_por_pagar", i, cuenta=cuentas[i % 2], saldo=Decimal(f"-{100 * i}.25"),
-             por_pagar=Decimal(f"{100 * i}.25"), trans_id=500 + i)
+        fila("cuentas_por_pagar", i, codigo_sn=f"PN{empresa}{i:03d}", cuenta=cuentas[i % 2],
+             saldo=Decimal(f"-{100 * i}.25"), por_pagar=Decimal(f"{100 * i}.25"), trans_id=500 + i)
         for i in (1, 2)
     ]
     datos["saldos_favor"] = [
-        fila("saldos_favor", 3, cuenta=cuentas[0], saldo=Decimal("40.5"), por_pagar=Decimal("-40.5"), trans_id=503)
+        fila("saldos_favor", 3, codigo_sn=f"PI{empresa}003", cuenta=cuentas[0], saldo=Decimal("40.5"),
+             por_pagar=Decimal("-40.5"), trans_id=503)
     ]
     return datos
 
@@ -287,6 +298,7 @@ def config_de_prueba(csv_dir: Path) -> Config:
                     cuentas_cartera=CUENTAS_CARTERA_POR_DEFECTO[codigo],
                     cuentas_cxp=CUENTAS_CXP_POR_DEFECTO[codigo],
                     cxp_excluir_asientos=CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[codigo],
+                    cxp_prefijos=CXP_PREFIJOS_POR_DEFECTO[codigo],
                 )
                 for codigo, esquema_db in ESQUEMAS.items()
             },
@@ -350,6 +362,10 @@ class _Cursor:
         rango = _RE_RANGO.search(sql)
         original = _RE_RANGO.sub(f">= {consultas.EXPRESION_VENTANA}", sql)
         original = _RE_VENTANA_FIJA.sub(consultas.EXPRESION_VENTANA, original)
+        # CUENTAS_POR_PAGAR cambia por empresa el filtro de prefijos (consultas.sql_prefijos_cxp):
+        # se reconoce el archivo con el filtro de vuelta como lo trae.
+        prefijos_cxp = _RE_PREFIJOS_CXP.search(sql)
+        original = _RE_PREFIJOS_CXP.sub(lambda _: _PREFIJOS_DEL_ARCHIVO, original)
         parte = h.identificar(original, self.esquema, self.empresa)
         params = tuple(params or ())
         if parte not in esquema.PARTES:
@@ -388,6 +404,10 @@ class _Cursor:
             excluir = _RE_EXCLUIR_CXP.search(sql)
             excluidos = {int(x) for x in excluir.group(1).split(",")} if excluir else set()
             filas = [f for f in filas if f["Cuenta visible"] in permitidas and f["trans_id"] not in excluidos]
+            if not prefijos_cxp:
+                raise AssertionError("CUENTAS_POR_PAGAR sin el filtro de prefijos del código del socio.")
+            prefijos = tuple(_RE_PREFIJO_CXP.findall(prefijos_cxp.group(0)))
+            filas = [f for f in filas if str(f["Código SN"]).startswith(prefijos)]
         if rango:
             desde, hasta = (date.fromisoformat(d) for d in rango.groups())
             columna = esquema.PARTES[parte].columna_ventana

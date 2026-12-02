@@ -319,6 +319,7 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 | Robot | `BASES_SAP_CUENTAS_POR_PAGAR` | Decide si la nocturna y la comparación diaria incluyen CUENTAS_POR_PAGAR (§14). Encendido por defecto (sin la variable o vacía); `false` lo apaga |
 | Robot | `HANA_<EMP>_CUENTAS_CXP` | Cuentas de proveedores de CUENTAS_POR_PAGAR, separadas por comas (§14.1). Opcional: sin ella, las de §14.1 |
 | Robot | `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` | `TransId` que CUENTAS_POR_PAGAR no trae, separados por comas (§14.1). Opcional: sin ella, los de §14.1 |
+| Robot | `HANA_<EMP>_CXP_PREFIJOS` | Prefijos del código del socio que entran a CUENTAS_POR_PAGAR, separados por comas, solo mayúsculas y dígitos (§14.1). Opcional: sin ella, los de §14.1 |
 
 ## 10. VENTAS
 
@@ -773,15 +774,19 @@ Lo que se debe a los proveedores de cada empresa, para reemplazar a CxPWeb-ETL (
 
 ### 14.1 Filtro de SAP
 
-Origen: `etl/queries/cxp.sql` de CxPWeb, copiada con dos cambios: las cuentas y los asientos excluidos salen de la configuración de cada empresa, y se agrega `trans_id` al final. Una línea del diario (`JDT1`, unida a `OCRD`) entra si cumple todo:
+Origen: `etl/queries/cxp.sql` de CxPWeb, copiada con dos cambios: las cuentas y los asientos excluidos salen de la configuración de cada empresa, y se agrega `trans_id` al final. El filtro de prefijos queda en el archivo como en CxPWeb (`PN` y `PI`) y el robot lo cambia al correr por los de la empresa. Una línea del diario (`JDT1`, unida a `OCRD`) entra si cumple todo:
 
-- `OCRD."CardType" = 'S'` y `CardCode` empieza por `PN` o `PI`.
+- `OCRD."CardType" = 'S'` y `CardCode` empieza por uno de los prefijos de socio de la empresa. Por defecto:
+  - `SGX`: `PN` (nacionales) y `PI` (internacionales), los de CxPWeb;
+  - `SDC`: `PN`, `PI` y `PE` (sus proveedores del exterior; decisión del usuario, 2026-12-02).
+
+  Se cambian con `HANA_<EMP>_CXP_PREFIJOS` (§9). Los demás prefijos (`EM` y otros) no entran.
 - `JDT1."Account"` está en las cuentas de proveedores de la empresa. Por defecto:
   - `SGX`: `22050505` (proveedores nacionales) y `22100505` (proveedores del exterior);
-  - `SDC`: `22050550` (proveedor nacional) y `22100505` (proveedor extranjero).
+  - `SDC`: `22050550` (proveedor nacional), `22100505` (proveedor extranjero), `13300504` y `13301505` (anticipos a proveedores; decisión del usuario, 2026-12-02).
 
-  Se cambian con `HANA_<EMP>_CUENTAS_CXP` (§9). Las demás cuentas 22 (recibo de materiales sin factura) no entran.
-- `cuentas_por_pagar`: saldo abierto **negativo**, `(BalDueDeb - BalDueCred) < 0` (lo que se debe). `saldos_favor`: saldo **positivo**, `> 0` (anticipos, pagos y notas crédito sin cruzar).
+  Se cambian con `HANA_<EMP>_CUENTAS_CXP` (§9). Las demás cuentas 22 (recibo de materiales sin factura) no entran. Las `2370xxxx` (aportes y retenciones de nómina) no entran a propósito, aunque tengan saldo abierto con un proveedor.
+- `cuentas_por_pagar`: saldo abierto **negativo**, `(BalDueDeb - BalDueCred) < 0` (lo que se debe). `saldos_favor`: saldo **positivo**, `> 0` (anticipos, pagos y notas crédito sin cruzar). Los anticipos de `13300504` y `13301505` tienen saldo positivo, así que van a `saldos_favor`.
 - `JDT1."TransId"` no está entre los asientos excluidos de la empresa. Por defecto `SGX` excluye `143851` (decisión de tesorería: un asiento de PN900689026 en `22100505`) y `SDC` ninguno. Se cambian con `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` (§9).
 
 Prohibido unir `OCRB` o traer cuentas bancarias, `IBAN`, `DflAccount`, `TrsfrAcct` o `TrsfrRef`.
@@ -825,4 +830,4 @@ El robot compara con la regla de §13.2 en `--comparar --conjunto CUENTAS_POR_PA
 
 - **`--comparar`** debe cuadrar en las dos empresas: prueba que lo que hay en MySQL es lo que trae la consulta de SAP.
 - **`SGX` contra CxPWeb.** Misma consulta y mismo SAP: a la misma hora, filas y `por_pagar` por cuenta deben ser iguales.
-- **`SDC` contra el informe de SAP.** Nunca pasó por CxPWeb: el usuario saca «Antigüedad de saldos de proveedores» a la hora de una corrida y se comparan, por cuenta, el total por pagar y los proveedores con saldo. Las diferencias se explican antes de darlo por bueno (prefijos distintos de `PN` y `PI`, asientos manuales, otras cuentas 22).
+- **`SDC` contra el informe de SAP.** Nunca pasó por CxPWeb: el usuario saca «Antigüedad de saldos de proveedores» a la hora de una corrida y se comparan, por cuenta, el total por pagar y los proveedores con saldo. Las diferencias se explican antes de darlo por bueno (prefijos distintos de los de §14.1, asientos manuales, otras cuentas). Si el informe trae las `2370xxxx` de nómina, esas líneas no entran aquí (§14.1).

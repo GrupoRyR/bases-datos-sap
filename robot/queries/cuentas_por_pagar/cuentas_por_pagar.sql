@@ -12,10 +12,17 @@
 --      (T0."TransId" <> 143851): cambian por empresa y el robot los pone afuera, por
 --      las etiquetas "Cuenta visible" y "trans_id" (consultas.sql_cxp), con
 --      HANA_<EMP>_CUENTAS_CXP y HANA_<EMP>_CXP_EXCLUIR_ASIENTOS. Por defecto Segurex
---      22050505 y 22100505, sin el asiento 143851; Derivados 22050550 y 22100505.
+--      22050505 y 22100505, sin el asiento 143851; Derivados 22050550, 22100505 y sus
+--      anticipos a proveedores 13300504 y 13301505 (saldo a favor: salen en
+--      saldos_favor, no aquí). Las 2370xxxx (nómina) no entran a propósito.
 --      Para verla a mano como la ve el robot, agrega esas dos condiciones al WHERE de
 --      la consulta interna.
 --   2. trans_id (JDT1.TransId) al final: con No. plazo (Line_ID) es la llave.
+-- El filtro de prefijos del código del socio (PN y PI) queda como en CxPWeb, pero el
+-- robot lo cambia al correr por los de HANA_<EMP>_CXP_PREFIJOS (consultas.sql_prefijos_cxp):
+-- por defecto Segurex PN y PI, igual que aquí; Derivados además PE, sus proveedores del
+-- exterior. Para verla a mano como Derivados, agrega OR T1."CardCode" LIKE 'PE%' dentro
+-- de ese paréntesis.
 -- Sin datos bancarios ni de transferencias (contrato §14.1).
 -- VALIDAR CON DATOS REALES: --comparar en las dos empresas, Segurex contra CxPWeb y
 -- Derivados contra el informe de antigüedad de saldos de proveedores (contrato §14.6).
