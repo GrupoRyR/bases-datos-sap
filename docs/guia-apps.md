@@ -177,7 +177,7 @@ Lo que cada empresa debe a sus proveedores: una fila por línea del diario de la
 - **Signo.** Como en SAP: `saldo` y las edades `d_*` son negativos; `por_pagar` es el mismo saldo en positivo, lo que muestra la app. **Total por pagar** = `SUM(por_pagar)`.
 - **`fecha_corte`** es, como en `v_cartera`, el día contra el que se cuentan sus `dias`: la fecha de extracción de la última corrida, hoy después de la nocturna. `dias` es positivo si la línea ya venció; `sin_vencer`, las edades y `rango` salen de él. `fecha_vencimiento` y `dias` pueden venir `null`.
 - **`v_cuentas_por_pagar_fotos`** guarda la foto de cada día (una por empresa y `fecha_corte`, el día anterior a la nocturna), con `fecha_corte` justo después de `empresa` y `dias` contados a esa fecha, como `v_cartera_fotos`. Úsala para el histórico.
-- `cuenta` es la cuenta de proveedores: `22050505` y `22100505` en `SGX`, `22050550` y `22100505` en `SDC` (contrato §14.1). Filtra siempre por empresa.
+- `cuenta` es la cuenta de proveedores: `22050505` y `22100505` en `SGX`; `22050550` y `22100505` en `SDC`, más los anticipos `13300504` y `13301505`, que por su signo llegan a `v_saldos_favor` (contrato §14.1). En `SDC` también entran los proveedores del exterior, con código `PE`. Filtra siempre por empresa.
 
 #### `v_saldos_favor` (`cartera_sap`)
 

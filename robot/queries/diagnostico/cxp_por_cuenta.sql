@@ -3,8 +3,9 @@
 -- El informe «Antigüedad de saldos de proveedores» de Derivados trae 51 líneas abiertas
 -- que CUENTAS_POR_PAGAR no trae (facturas en USD de proveedores del exterior, pagos a
 -- cuenta y asientos). CUENTAS_POR_PAGAR solo lee las cuentas de HANA_<EMP>_CUENTAS_CXP
--- (por defecto Segurex 22050505 y 22100505, Derivados 22050550 y 22100505); esta cuenta
--- dice en qué cuentas están todas, para decidir cuáles agregar.
+-- (por defecto Segurex 22050505 y 22100505; Derivados 22050550, 22100505 y, desde el
+-- 2026-12-02, los anticipos 13300504 y 13301505); esta cuenta dice en qué cuentas están
+-- todas, para decidir cuáles agregar.
 --
 -- Líneas abiertas como en cuentas_por_pagar/cuentas_por_pagar.sql y saldos_favor.sql: una
 -- línea del diario (JDT1) de un socio proveedor (OCRD."CardType" = 'S') con saldo
