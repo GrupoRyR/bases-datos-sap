@@ -791,6 +791,7 @@ def _sqlite_con_cxp() -> sqlite3.Connection:
         INSERT INTO "OCRD" VALUES ('PI2', 'Proveedor dos', '901', 'S', 1, NULL, 'Miami', 0, 1);
         INSERT INTO "OCRD" VALUES ('EM3', 'Empleado', '902', 'S', 1, NULL, 'Cali', 0, 1);
         INSERT INTO "OCRD" VALUES ('C4', 'Cliente', '903', 'C', 1, NULL, 'Cali', 0, 1);
+        INSERT INTO "OCRD" VALUES ('PE5', 'Proveedor extranjero', '904', 'S', 1, NULL, 'Houston', 0, 1);
         INSERT INTO "OPCH" VALUES (200, 'F-200', 10, 1);
         INSERT INTO "OJDT" VALUES (203, 11);
     """)
@@ -806,6 +807,12 @@ def _sqlite_con_cxp() -> sqlite3.Connection:
         (207, "22050505", "C4", 0, 50, 0, 50),      # cliente: no sale
         (208, "22059999", "PN1", 0, 10, 0, 10),     # otra cuenta 22: no sale
         (209, "22050505", "PN1", 0, 60, 0, 0),      # pagada: no sale
+        (210, "22050550", "PE5", 0, 500, 0, 500),   # factura en USD de un extranjero de Derivados
+        (211, "22100505", "PE5", 0, 300, 0, 300),   # otra, en la cuenta del exterior
+        (212, "22100505", "PE5", 120, 0, 120, 0),   # pago a cuenta del extranjero: saldo a favor
+        (213, "13300504", "PN1", 200, 0, 200, 0),   # anticipo a proveedor (pago efectuado)
+        (214, "13301505", "PI2", 90, 0, 90, 0),     # anticipo por asiento
+        (215, "23700505", "PN1", 0, 45, 0, 45),     # aporte de nómina: nunca sale
     ]
     for linea, (trans, cuenta, socio, debe, haber, saldo_debe, saldo_haber) in enumerate(asientos):
         con.execute(
@@ -840,3 +847,21 @@ def test_cxp_cada_empresa_ve_sus_cuentas_y_sus_asientos():
     assert trans_ids("cuentas_por_pagar", "SDC") == [201, 202, 143851]
     assert trans_ids("saldos_favor", "SGX") == [203, 204]
     assert trans_ids("saldos_favor", "SDC") == [204]
+
+
+def test_cxp_con_la_configuracion_por_defecto_derivados_trae_sus_pe_y_sus_anticipos():
+    # Decision of 2026-12-02: SDC adds the PE prefix and the advance accounts 13300504 and
+    # 13301505; the sign split sends the advances to saldos_favor. 2370xxxx never enters.
+    con = _sqlite_con_cxp()
+
+    def trans_ids(parte: str, empresa: str) -> list[int]:
+        sql = consultas.sql_cxp(
+            _cuerpo_cxp(parte).rstrip(), config.CUENTAS_CXP_POR_DEFECTO[empresa],
+            config.CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[empresa], config.CXP_PREFIJOS_POR_DEFECTO[empresa],
+        )
+        return sorted(fila[-1] for fila in con.execute(sql).fetchall())
+
+    assert trans_ids("cuentas_por_pagar", "SGX") == [200, 201]  # as before: PE5 is not SGX's
+    assert trans_ids("saldos_favor", "SGX") == [203, 204]
+    assert trans_ids("cuentas_por_pagar", "SDC") == [201, 202, 210, 211, 143851]
+    assert trans_ids("saldos_favor", "SDC") == [204, 212, 213, 214]

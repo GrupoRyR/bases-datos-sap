@@ -81,8 +81,42 @@ def test_cuentas_y_asientos_excluidos_por_defecto(entorno_completo):
     cfg = config.cargar_config()
     sgx, sdc = cfg.hana.empresas["SGX"], cfg.hana.empresas["SDC"]
     assert (sgx.cuentas_cxp, sgx.cxp_excluir_asientos) == (("22050505", "22100505"), ("143851",))
-    assert (sdc.cuentas_cxp, sdc.cxp_excluir_asientos) == (("22050550", "22100505"), ())
+    assert (sdc.cuentas_cxp, sdc.cxp_excluir_asientos) == (
+        ("22050550", "22100505", "13300504", "13301505"), ())
     cfg.validar()
+
+
+def test_prefijos_de_socio_por_defecto(entorno_completo):
+    # SDC's foreign vendors are PE (decision of 2026-12-02); SGX stays as CxPWeb.
+    cfg = config.cargar_config()
+    assert cfg.hana.empresas["SGX"].cxp_prefijos == ("PN", "PI")
+    assert cfg.hana.empresas["SDC"].cxp_prefijos == ("PN", "PI", "PE")
+    assert cfg.hana.empresas["SDC"].variable_cxp_prefijos == "HANA_SDC_CXP_PREFIJOS"
+    cfg.validar()
+
+
+def test_las_cuentas_de_nomina_2370_no_estan_por_defecto():
+    for cuentas in config.CUENTAS_CXP_POR_DEFECTO.values():
+        assert not [c for c in cuentas if c.startswith("2370")]
+
+
+def test_la_variable_cambia_los_prefijos(entorno_completo, monkeypatch):
+    monkeypatch.setenv("HANA_SGX_CXP_PREFIJOS", " PN , PI, PX9 ")
+    cfg = config.cargar_config()
+    assert cfg.hana.empresas["SGX"].cxp_prefijos == ("PN", "PI", "PX9")
+    assert cfg.hana.empresas["SDC"].cxp_prefijos == ("PN", "PI", "PE")
+    cfg.validar()
+
+
+@pytest.mark.parametrize("valor", ["pe", "PN,pi", "P-E", "PN;PI", "PN%", "PN'", "ninguno", " , "])
+def test_un_prefijo_invalido_no_se_usa_y_validar_lo_reporta(entorno_completo, monkeypatch, valor):
+    monkeypatch.setenv("HANA_SDC_CXP_PREFIJOS", valor)
+    cfg = config.cargar_config()
+    assert cfg.hana.empresas["SDC"].cxp_prefijos == ("PN", "PI", "PE")
+    with pytest.raises(config.ConfigError) as exc:
+        cfg.validar()
+    assert f"HANA_SDC_CXP_PREFIJOS={valor.strip()}" in str(exc.value)
+    assert "prefijos" in str(exc.value)
 
 
 def test_las_variables_cambian_las_cuentas_y_los_asientos(entorno_completo, monkeypatch):
@@ -112,9 +146,15 @@ def test_un_valor_que_no_son_digitos_no_se_usa_y_validar_lo_reporta(entorno_comp
     assert f"{variable}={valor}" in str(exc.value)
 
 
-def _empresa(codigo: str, cuentas: tuple[str, ...], excluir: tuple[str, ...]) -> EmpresaHana:
+def _empresa(codigo: str, cuentas: tuple[str, ...], excluir: tuple[str, ...],
+             prefijos: tuple[str, ...] = ("PN", "PI")) -> EmpresaHana:
     return EmpresaHana(codigo, "u", "p", config.ESQUEMAS_POR_DEFECTO[codigo],
-                       cuentas_cxp=cuentas, cxp_excluir_asientos=excluir)
+                       cuentas_cxp=cuentas, cxp_excluir_asientos=excluir, cxp_prefijos=prefijos)
+
+
+# The file's partner filter, as CxPWeb has it: SGX's defaults leave it untouched.
+FILTRO_PN_PI = """(T1."CardCode" LIKE 'PN%' OR T1."CardCode" LIKE 'PI%')"""
+FILTRO_PN_PI_PE = """(T1."CardCode" LIKE 'PN%' OR T1."CardCode" LIKE 'PI%' OR T1."CardCode" LIKE 'PE%')"""
 
 
 @pytest.mark.parametrize("nombre", PARTES)
@@ -132,11 +172,73 @@ def test_cada_empresa_filtra_sus_cuentas_y_sus_asientos_afuera_del_archivo(monke
     assert sdc.endswith("""\n) X WHERE X."Cuenta visible" IN ('22050550', '22100505')""")
 
 
+@pytest.mark.parametrize("nombre", PARTES)
+def test_segurex_corre_byte_por_byte_la_misma_consulta_de_antes(monkeypatch, nombre):
+    monkeypatch.setattr(config, "QUERIES_DIR", QUERIES)
+    parte = esquema.PARTES[nombre]
+    archivo = consultas.leer(parte.consulta, "SEGUREX")
+    assert archivo.count(FILTRO_PN_PI) == 1
+
+    sgx = consultas.leer_parte(parte, _empresa(
+        "SGX", config.CUENTAS_CXP_POR_DEFECTO["SGX"], config.CXP_EXCLUIR_ASIENTOS_POR_DEFECTO["SGX"],
+        config.CXP_PREFIJOS_POR_DEFECTO["SGX"]))
+
+    # What the robot sent before the partner prefixes were configurable.
+    assert sgx == (f"SELECT X.* FROM (\n{archivo}\n) X WHERE "
+                   """X."Cuenta visible" IN ('22050505', '22100505') AND X."trans_id" NOT IN (143851)""")
+
+
+@pytest.mark.parametrize("nombre", PARTES)
+def test_derivados_agrega_sus_prefijos_dentro_de_la_consulta(monkeypatch, nombre):
+    monkeypatch.setattr(config, "QUERIES_DIR", QUERIES)
+    parte = esquema.PARTES[nombre]
+    archivo = consultas.leer(parte.consulta, "HBT_SDERIVADOS")
+
+    sdc = consultas.leer_parte(parte, _empresa(
+        "SDC", config.CUENTAS_CXP_POR_DEFECTO["SDC"], (), config.CXP_PREFIJOS_POR_DEFECTO["SDC"]))
+
+    adentro = archivo.replace(FILTRO_PN_PI, FILTRO_PN_PI_PE)
+    assert adentro != archivo
+    assert sdc == (f"SELECT X.* FROM (\n{adentro}\n) X WHERE "
+                   """X."Cuenta visible" IN ('22050550', '22100505', '13300504', '13301505')""")
+
+
+def test_los_prefijos_cambian_solo_el_filtro_del_codigo_del_socio():
+    sql = ("SELECT 1 FROM T1\n-- (T1.\"CardCode\" LIKE 'PN%') en un comentario no cuenta\n"
+           f"WHERE T1.\"CardType\" = 'S'\n  AND {FILTRO_PN_PI}  -- socios\n")
+    assert consultas.sql_prefijos_cxp(sql, ("PN", "PI")) == sql
+    assert consultas.sql_prefijos_cxp(sql, ("PE",)) == sql.replace(
+        FILTRO_PN_PI, """(T1."CardCode" LIKE 'PE%')""")
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 1 FROM T1 WHERE 1 = 1",
+    f"SELECT 1 FROM T1 WHERE {FILTRO_PN_PI} AND {FILTRO_PN_PI}",
+    f"SELECT 1 FROM T1\n-- {FILTRO_PN_PI}\nWHERE 1 = 1",
+])
+def test_sin_un_solo_filtro_de_prefijos_no_corre(sql):
+    with pytest.raises(config.ConfigError, match="prefijos"):
+        consultas.sql_prefijos_cxp(sql, ("PN", "PI", "PE"))
+
+
+@pytest.mark.parametrize("prefijos", [(), ("pe",), ("P'E",), ("PE%",), ("",)])
+def test_un_prefijo_invalido_nunca_llega_al_sql(prefijos):
+    with pytest.raises(config.ConfigError, match="prefijos"):
+        consultas.sql_prefijos_cxp(f"SELECT 1 FROM T1 WHERE {FILTRO_PN_PI}", prefijos)
+
+
 def test_sin_cuentas_no_corre(monkeypatch):
     monkeypatch.setattr(config, "QUERIES_DIR", QUERIES)
     with pytest.raises(config.ConfigError) as exc:
         consultas.leer_parte(esquema.PARTES["cuentas_por_pagar"], _empresa("SDC", (), ()))
     assert "HANA_SDC_CUENTAS_CXP" in str(exc.value)
+
+
+def test_sin_prefijos_no_corre(monkeypatch):
+    monkeypatch.setattr(config, "QUERIES_DIR", QUERIES)
+    with pytest.raises(config.ConfigError) as exc:
+        consultas.leer_parte(esquema.PARTES["saldos_favor"], _empresa("SDC", ("22050550",), (), ()))
+    assert "HANA_SDC_CXP_PREFIJOS" in str(exc.value)
 
 
 # --- The switch (gate) and the runs (§14.3) --------------------------------------------------------
@@ -221,7 +323,8 @@ def test_sus_csv_se_borran_a_los_90_dias(tmp_path):
 
 
 def _cxp(parte: str, i: int, cuenta: str, saldo: Decimal, **valores) -> dict:
-    datos = {"cuenta": cuenta, "saldo": saldo, "por_pagar": -saldo, "trans_id": 1000 + i, "no_plazo": 1}
+    datos = {"codigo_sn": f"PN{i}", "cuenta": cuenta, "saldo": saldo, "por_pagar": -saldo,
+             "trans_id": 1000 + i, "no_plazo": 1}
     return fila(parte, i, **{**datos, **valores})
 
 
@@ -270,18 +373,30 @@ def test_el_filtro_de_cada_empresa_llega_a_sap(entorno, correos, monkeypatch):
         _cxp("cuentas_por_pagar", 1, "22050505", Decimal("-10")),
         _cxp("cuentas_por_pagar", 2, "22100505", Decimal("-20"), trans_id=143851),  # excluded in SGX
         _cxp("cuentas_por_pagar", 3, "22050550", Decimal("-30")),  # SDC's account
+        _cxp("cuentas_por_pagar", 7, "22100505", Decimal("-70"), codigo_sn="PE7"),  # PE is not SGX's
+        _cxp("cuentas_por_pagar", 8, "22100505", Decimal("-80"), codigo_sn="PI8"),
     ]
     e.hana.datos["SDC"]["cuentas_por_pagar"] = [
         _cxp("cuentas_por_pagar", 4, "22050550", Decimal("-40")),
         _cxp("cuentas_por_pagar", 5, "22100505", Decimal("-50"), trans_id=143851),  # SDC excludes nothing
         _cxp("cuentas_por_pagar", 6, "22050505", Decimal("-60")),  # SGX's account
+        _cxp("cuentas_por_pagar", 9, "22100505", Decimal("-90"), codigo_sn="PE9"),  # SDC's foreign vendor
+        _cxp("cuentas_por_pagar", 10, "22100505", Decimal("-100"), codigo_sn="EM10"),  # no prefix of SDC
+    ]
+    e.hana.datos["SDC"]["saldos_favor"] = [
+        _cxp("saldos_favor", 11, "13300504", Decimal("110"), codigo_sn="PE11"),  # advance to a vendor
+        _cxp("saldos_favor", 12, "13301505", Decimal("120")),
+        _cxp("saldos_favor", 13, "23700505", Decimal("130")),  # payroll: never
     ]
     assert _main(e, "--completa") == 0
     [sgx] = [c for c in e.servidor.corridas.values() if (c.conjunto, c.empresa) == (CONJUNTO, "SGX")]
     [sdc] = [c for c in e.servidor.corridas.values() if (c.conjunto, c.empresa) == (CONJUNTO, "SDC")]
-    assert [(f["cuenta"], f["trans_id"]) for f in sgx.filas("cuentas_por_pagar")] == [("22050505", 1001)]
-    assert [(f["cuenta"], f["trans_id"]) for f in sdc.filas("cuentas_por_pagar")] == [
-        ("22050550", 1004), ("22100505", 143851)]
+    assert [(f["cuenta"], f["trans_id"]) for f in sgx.filas("cuentas_por_pagar")] == [
+        ("22050505", 1001), ("22100505", 1008)]
+    assert [(f["codigo_sn"], f["cuenta"], f["trans_id"]) for f in sdc.filas("cuentas_por_pagar")] == [
+        ("PN4", "22050550", 1004), ("PN5", "22100505", 143851), ("PE9", "22100505", 1009)]
+    assert [(f["codigo_sn"], f["cuenta"]) for f in sdc.filas("saldos_favor")] == [
+        ("PE11", "13300504"), ("PN12", "13301505")]
 
 
 def test_ninguno_deja_a_una_empresa_sin_asientos_excluidos(entorno_completo, monkeypatch):

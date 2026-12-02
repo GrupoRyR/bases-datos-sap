@@ -294,11 +294,63 @@ def sql_cuentas(sql: str, cuentas: tuple[str, ...]) -> str:
     return _envolver(sql, f'X."Cuenta visible" IN ({lista})')
 
 
-def sql_cxp(sql: str, cuentas: tuple[str, ...], excluir: tuple[str, ...] = ()) -> str:
+# Filtro de prefijos del código del socio de CUENTAS_POR_PAGAR (contrato §14.1). El archivo lo
+# trae como CxPWeb, `(T1."CardCode" LIKE 'PN%' OR T1."CardCode" LIKE 'PI%')`, y corre así en el
+# Query Manager; el robot lo cambia por los prefijos de la empresa (sql_prefijos_cxp).
+_RE_FILTRO_PREFIJOS_CXP = re.compile(
+    r"""\(T1\."CardCode" LIKE '[^'%\n]*%'(?: OR T1\."CardCode" LIKE '[^'%\n]*%')*\)"""
+)
+_RE_PREFIJO_CXP = re.compile(r"[A-Z0-9]+")
+
+
+def filtro_prefijos_cxp(prefijos: tuple[str, ...]) -> str:
+    """`(T1."CardCode" LIKE 'PN%' OR ...)` con esos prefijos, en su orden. Cada prefijo se
+    revisa otra vez aquí (solo mayúsculas y dígitos, como config._prefijos), porque se
+    escribe dentro del SQL."""
+    if not prefijos or not all(isinstance(p, str) and _RE_PREFIJO_CXP.fullmatch(p) for p in prefijos):
+        raise config.ConfigError(
+            f"Los prefijos del código del socio deben ser mayúsculas y dígitos: {prefijos!r}; no se corre."
+        )
+    return "(" + " OR ".join(f"""T1."CardCode" LIKE '{p}%'""" for p in prefijos) + ")"
+
+
+def sql_prefijos_cxp(sql: str, prefijos: tuple[str, ...]) -> str:
+    """La consulta de CUENTAS_POR_PAGAR con su filtro de prefijos del código del socio cambiado
+    por `prefijos` (contrato §14.1). Con PN y PI, los del archivo, queda byte por byte igual.
+
+    El filtro va dentro de la consulta (el de afuera no alcanza: el de adentro ya descartó a
+    los demás socios). Los comentarios no cuentan y no se tocan. Falla con ConfigError si el
+    código no tiene exactamente un filtro de prefijos o si un prefijo no es válido: así nunca
+    corre con otros socios.
+    """
+    filtro = filtro_prefijos_cxp(prefijos)
+    lineas = sql.split("\n")
+    encontrados = 0
+    for i, linea in enumerate(lineas):
+        codigo, comentario = _partir_comentario(linea)
+        nuevo, cambiados = _RE_FILTRO_PREFIJOS_CXP.subn(lambda _: filtro, codigo)
+        if cambiados:
+            lineas[i] = nuevo + comentario
+            encontrados += cambiados
+    if encontrados != 1:
+        raise config.ConfigError(
+            "La consulta de cuentas por pagar debe tener exactamente un filtro de prefijos del código "
+            f"""del socio, (T1."CardCode" LIKE '..%' OR ...) (encontrados: {encontrados}); no se corre."""
+        )
+    return "\n".join(lineas)
+
+
+def sql_cxp(
+    sql: str, cuentas: tuple[str, ...], excluir: tuple[str, ...] = (), prefijos: tuple[str, ...] | None = None
+) -> str:
     """Solo las filas de esas cuentas de proveedores y sin esos asientos (CUENTAS_POR_PAGAR,
     contrato §14.1): `X."Cuenta visible" IN (...)` y, si hay asientos, `X."trans_id" NOT IN
     (...)`. Cuentas y asientos son solo dígitos (config._cuentas); los asientos van como número
-    y se revisan otra vez aquí, porque se escriben dentro del SQL."""
+    y se revisan otra vez aquí, porque se escriben dentro del SQL. Con `prefijos`, el filtro de
+    prefijos del código del socio de adentro cambia por esos (sql_prefijos_cxp); sin ellos, va
+    el del archivo."""
+    if prefijos is not None:
+        sql = sql_prefijos_cxp(sql, prefijos)
     lista = ", ".join(f"'{cuenta}'" for cuenta in cuentas)
     condicion = f'X."Cuenta visible" IN ({lista})'
     if excluir:
@@ -371,8 +423,9 @@ def leer_parte(parte: Parte, empresa: EmpresaHana) -> str:
     corre tal cual en el Query Manager: `precios` trae todas las listas y el robot se
     queda con la pública, por número (HANA_<EMPRESA>_LISTA_PRECIOS); `cartera` trae
     todas las cuentas y se queda con las de la empresa (HANA_<EMPRESA>_CUENTAS_CARTERA), y
-    las dos de CUENTAS_POR_PAGAR, con sus cuentas de proveedores y sin sus asientos excluidos
-    (HANA_<EMPRESA>_CUENTAS_CXP y HANA_<EMPRESA>_CXP_EXCLUIR_ASIENTOS, contrato §14.1).
+    las dos de CUENTAS_POR_PAGAR, con sus cuentas de proveedores, sin sus asientos excluidos y
+    con los prefijos de socio de la empresa en el filtro de adentro (HANA_<EMPRESA>_CUENTAS_CXP,
+    HANA_<EMPRESA>_CXP_EXCLUIR_ASIENTOS y HANA_<EMPRESA>_CXP_PREFIJOS, contrato §14.1).
     `ventas` es la consulta del gestor: en Derivados cambia la expresión marcada del id
     del pedido de la app por un NULL y en Segurex la de los kilos (sql_ventas); `pedidos`
     cambia en Derivados el id del pedido de la app y la familia (sql_pedidos).
@@ -395,7 +448,12 @@ def leer_parte(parte: Parte, empresa: EmpresaHana) -> str:
                 f"{empresa.codigo} no tiene cuentas de proveedores: pon sus números separados por coma "
                 f"en {empresa.variable_cuentas_cxp} (robot/.env)."
             )
-        return sql_cxp(sql, empresa.cuentas_cxp, empresa.cxp_excluir_asientos)
+        if not empresa.cxp_prefijos:
+            raise config.ConfigError(
+                f"{empresa.codigo} no tiene prefijos de socio para cuentas por pagar: pon sus prefijos "
+                f"separados por coma en {empresa.variable_cxp_prefijos} (robot/.env)."
+            )
+        return sql_cxp(sql, empresa.cuentas_cxp, empresa.cxp_excluir_asientos, empresa.cxp_prefijos)
     return sql
 
 
