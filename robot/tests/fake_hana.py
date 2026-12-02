@@ -101,11 +101,21 @@ _RE_KILOS_NULO = re.compile(
 
 def columnas_select(sql: str) -> list[str]:
     """Columnas del SELECT de un archivo simple: el último identificador entre comillas
-    de cada elemento entre SELECT y FROM."""
+    de cada elemento entre SELECT y FROM. Los elementos se separan por las comas de afuera
+    de los paréntesis (ROUND(SUM(...), 2) es uno solo)."""
     codigo = re.sub(r"--[^\n]*", "", sql)
     m = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.IGNORECASE | re.DOTALL)
     assert m, f"Sin SELECT ... FROM: {sql[:80]!r}"
-    return [re.findall(r'"([^"]+)"', item)[-1] for item in m.group(1).split(",")]
+    elementos, actual, nivel = [], "", 0
+    for caracter in m.group(1):
+        nivel += {"(": 1, ")": -1}.get(caracter, 0)
+        if caracter == "," and nivel == 0:
+            elementos.append(actual)
+            actual = ""
+        else:
+            actual += caracter
+    elementos.append(actual)
+    return [re.findall(r'"([^"]+)"', item)[-1] for item in elementos]
 
 
 def datos_archivo(empresa: str) -> dict[str, list[dict]]:
@@ -154,6 +164,16 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         ],
         "diagnostico/listas_precios": [
             {"ListNum": 1, "ListName": "PÚBLICA", "BASE_NUM": 1, "Factor": Decimal("1"), "ValidFor": "Y"},
+        ],
+        # Saldos abiertos de proveedores por cuenta, tipo de transacción, moneda y prefijo.
+        "diagnostico/cxp_por_cuenta": [
+            {"cuenta": c, "tipo_transaccion": t, "moneda": m, "prefijo": p, "lineas": n,
+             "proveedores": s, "saldo": Decimal(v)} for c, t, m, p, n, s, v in (
+                ("22050550", "18", "LOCAL", "PN", 40, 12, "-1500000.00"),
+                ("22050550", "46", "LOCAL", "PN", 31, 9, "2500000.00"),
+                ("22050595", "30", "LOCAL", "PN", 17, 5, "-300.00"),
+                ("22100505", "18", "USD", "PI", 3, 2, "-900.50"),
+            )
         ],
         # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
         "diagnostico/produccion_fechas": [
