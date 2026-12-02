@@ -1,7 +1,10 @@
 """Diagnóstico (--diagnostico): lo corre el usuario para ver cifras antes de cargar.
 
 Por empresa extrae cada parte de MAESTROS (completa), CARTERA, VENTAS y PEDIDOS con su
-COUNT(*), y la lista de listas de precios (OPLN). En Segurex (la empresa de PRODUCCION)
+COUNT(*), la lista de listas de precios (OPLN) y en qué cuentas están las líneas abiertas
+de los proveedores, sin filtro de cuentas (cxp_por_cuenta: líneas, proveedores y saldo por
+cuenta, tipo de transacción, moneda y prefijo; en el log, solo cuentas y líneas). En Segurex
+(la empresa de PRODUCCION)
 cuenta además cómo se fechan las entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
@@ -16,6 +19,8 @@ se repite la consulta, basta con volver a correr el diagnóstico.
 
     _DIAGNOSTICO\\<EMPRESA>\\<parte>\\aaaa-mm-dd_hhmm.csv
     _DIAGNOSTICO\\<EMPRESA>\\listas_precios\\aaaa-mm-dd_hhmm.csv
+    _DIAGNOSTICO\\<EMPRESA>\\cxp_por_cuenta\\aaaa-mm-dd_hhmm.csv
+        cuenta;tipo_transaccion;moneda;prefijo;lineas;proveedores;saldo
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -43,6 +48,8 @@ log = obtener("diagnostico")
 
 LISTAS_PRECIOS = "listas_precios"
 CONSULTA_LISTAS = "diagnostico/listas_precios.sql"
+CXP_POR_CUENTA = "cxp_por_cuenta"
+CONSULTA_CXP_POR_CUENTA = "diagnostico/cxp_por_cuenta.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -94,6 +101,8 @@ class Diagnostico:
     fechas_produccion: dict[str, dict[str, int]] = field(default_factory=dict)
     # Empresa -> fuente -> documentos por relación de produccion_fecha_real (si salió bien).
     fecha_real_produccion: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> cuenta -> líneas abiertas de proveedores de cxp_por_cuenta (si salió bien).
+    cxp_por_cuenta: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -129,9 +138,29 @@ class Diagnostico:
             p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
         except Exception as exc:
             self._fallo(p, exc)
+        self._leer_cxp_por_cuenta(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
+
+    def _leer_cxp_por_cuenta(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """En qué cuentas están las líneas abiertas de los proveedores, sin el filtro de
+        cuentas ni de asientos de CUENTAS_POR_PAGAR, para decidir qué cuentas agregar."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", CXP_POR_CUENTA)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(CONSULTA_CXP_POR_CUENTA, esquema_db), f"{empresa} {CXP_POR_CUENTA}",
+                esquema_db,
+            )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            cuenta, lineas = columnas.index("cuenta"), columnas.index("lineas")
+            por_cuenta: dict[str, int] = {}
+            for f in datos:
+                por_cuenta[str(f[cuenta])] = por_cuenta.get(str(f[cuenta]), 0) + int(f[lineas])
+            self.cxp_por_cuenta[empresa] = dict(sorted(por_cuenta.items()))
+        except Exception as exc:
+            self._fallo(p, exc)
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
@@ -222,6 +251,14 @@ class Diagnostico:
                 log.error("No se pudo guardar el resumen del diagnóstico: %s", exc)
                 self.fallos.append(("CARPETA", f"No se pudo guardar el resumen del diagnóstico: {exc}"))
             self._mostrar(filas)
+        for empresa, por_cuenta in self.cxp_por_cuenta.items():
+            # Solo cuentas y líneas: los saldos quedan en el CSV, nunca en el log.
+            log.info(
+                "Cuentas por pagar por cuenta %s (líneas abiertas de proveedores, sin filtro de cuentas ni "
+                "de asientos): %d cuentas, %d líneas (%s).",
+                empresa, len(por_cuenta), sum(por_cuenta.values()),
+                ", ".join(f"{c}={n}" for c, n in por_cuenta.items()),
+            )
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",

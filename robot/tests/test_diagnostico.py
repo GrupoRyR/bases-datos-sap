@@ -37,7 +37,7 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert fallos == []
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
-    partes = [*esquema.PARTES, "listas_precios", "produccion_fechas", "produccion_fecha_real"]
+    partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
@@ -394,4 +394,112 @@ def test_fecha_real_en_sqlite_compara_cada_fuente_con_el_docdate():
         ("arbzeit_inicio", "antes_mas", 1), ("arbzeit_inicio", "sin_dato", 2),
         ("arbzeit_inicio", "un_dia_antes", 1),
         ("oign_taxdate", "despues", 1), ("oign_taxdate", "igual", 2), ("oign_taxdate", "un_dia_antes", 1),
+    ]
+
+
+# --- cxp_por_cuenta: en qué cuentas están los saldos abiertos de proveedores (las dos empresas)
+
+CXP_POR_CUENTA = "diagnostico/cxp_por_cuenta"
+SQL_CXP_POR_CUENTA = CONSULTAS / "cxp_por_cuenta.sql"
+CONTEXTO_CXP = "líneas abiertas de proveedores, sin filtro de cuentas ni de asientos"
+
+
+def _lineas_cxp(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas por pagar por cuenta")]
+
+
+def test_cxp_por_cuenta_en_las_dos_empresas_con_su_csv_resumen_y_lineas_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CXP_POR_CUENTA)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "cxp_por_cuenta" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            "cuenta;tipo_transaccion;moneda;prefijo;lineas;proveedores;saldo",
+            "22050550;18;LOCAL;PN;40;12;-1500000.00",
+            "22050550;46;LOCAL;PN;31;9;2500000.00",
+            "22050595;30;LOCAL;PN;17;5;-300.00",
+            "22100505;18;USD;PI;3;2;-900.50",
+        ]
+        fila_resumen = _fila(_resumen(e), empresa, "cxp_por_cuenta")
+        assert (fila_resumen["conjunto"], fila_resumen["filas"], fila_resumen["conteo_sap"],
+                fila_resumen["error"]) == ("DIAGNOSTICO", "4", "", "")
+    # Una línea por empresa con cuentas y líneas, en el orden de las cuentas; nunca montos.
+    assert _lineas_cxp(caplog) == [
+        f"Cuentas por pagar por cuenta {empresa} ({CONTEXTO_CXP}): 3 cuentas, 91 líneas "
+        "(22050550=71, 22050595=17, 22100505=3)."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_cxp_por_cuenta_que_falla_queda_en_el_resumen_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SDC", CXP_POR_CUENTA))
+    e.hana.texto_de_falla = "invalid column name 'FCCurrency'"
+    _, fallos = _correr(e)
+    assert fallos == [("DIAGNOSTICO", "SDC cxp_por_cuenta: Error ejecutando la consulta "
+                                      "'SDC cxp_por_cuenta'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    cxp = _fila(resumen, "SDC", "cxp_por_cuenta")
+    assert cxp["filas"] == "" and cxp["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "cxp_por_cuenta").exists()
+    assert _fila(resumen, "SGX", "cxp_por_cuenta")["error"] == ""
+    assert _fila(resumen, "SDC", "listas_precios")["error"] == ""
+    assert _fila(resumen, "SDC", "cuentas_por_pagar")["error"] == ""
+    assert [t.split(" (")[0] for t in _lineas_cxp(caplog)] == ["Cuentas por pagar por cuenta SGX"]
+
+
+def test_cxp_por_cuenta_agrupa_sin_datos_que_identifiquen_y_sin_filtro_de_cuentas():
+    texto = SQL_CXP_POR_CUENTA.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and "FCCurrency" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == [
+        "cuenta", "tipo_transaccion", "moneda", "prefijo", "lineas", "proveedores", "saldo",
+    ]
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in ("CardName", "LicTradNum", "BaseRef", "Ref1", "Ref2", "NumAtCard", "LineMemo"):
+        assert prohibida not in codigo, prohibida
+    # Sin filtro de cuentas ni de asientos: se ven todas las cuentas donde hay saldo abierto.
+    assert not re.search(r'"Account"\s+(NOT\s+)?IN\b', codigo)
+    assert not re.search(r'"TransId"\s*(<>|NOT\s+IN|IN\b)', codigo)
+    lineas = _lineas_sql(codigo)
+    assert "WHERE T1.\"CardType\" = 'S'" in lineas
+    assert 'AND (T0."BalDueDeb" - T0."BalDueCred") <> 0' in lineas
+
+
+def test_cxp_por_cuenta_en_sqlite_agrupa_las_lineas_abiertas_de_proveedores():
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "CardType" TEXT);
+        CREATE TABLE "JDT1" ("TransId" INT, "Line_ID" INT, "ShortName" TEXT, "Account" TEXT,
+            "TransType" TEXT, "FCCurrency" TEXT, "BalDueDeb" REAL, "BalDueCred" REAL);
+        INSERT INTO "OCRD" VALUES ('PN1', 'Uno', 'S'), ('PN2', 'Dos', 'S'), ('PI1', 'Exterior', 'S'),
+            ('EM1', 'Empleado', 'S'), ('C1', 'Cliente', 'C');
+    """)
+    con.executemany('INSERT INTO "JDT1" VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 0, "PN1", "22050550", "18", None, 0, 100.004),
+        (2, 0, "PN2", "22050550", "18", "", 0, 50),          # FCCurrency vacío: moneda local
+        (3, 0, "PN1", "22050550", "18", None, 0, 25),
+        (4, 0, "PN1", "22050550", "46", None, 30, 0),        # pago a cuenta: saldo a favor
+        (5, 0, "PI1", "22100505", "18", "USD", 0, 4000),
+        (6, 0, "PI1", "22050595", "18", "USD", 0, 4000),     # otra cuenta, fuera de las por defecto
+        (7, 0, "EM1", "22050595", "30", None, 0, 10),        # prefijo que la consulta CXP no trae
+        (8, 0, "PN1", "22050550", "18", None, 70, 70),       # cruzada: saldo 0, no cuenta
+        (9, 0, "C1", "13050505", "13", None, 500, 0),        # cliente: no cuenta
+        (10, 0, "PN9", "22050550", "18", None, 0, 5),        # sin socio en OCRD: no cuenta
+    ])
+    filas = con.execute(SQL_CXP_POR_CUENTA.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        ("22050550", "18", "LOCAL", "PN", 3, 2, -175.0),
+        ("22050550", "46", "LOCAL", "PN", 1, 1, 30.0),
+        ("22050595", "18", "USD", "PI", 1, 1, -4000.0),
+        ("22050595", "30", "LOCAL", "EM", 1, 1, -10.0),
+        ("22100505", "18", "USD", "PI", 1, 1, -4000.0),
     ]
