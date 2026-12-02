@@ -398,7 +398,7 @@ final class PartColumns
         ];
 
         return [
-            Column::text('codigo_sn', 50, required: true),             // OCRD.CardCode, PN or PI
+            Column::text('codigo_sn', 50, required: true),             // OCRD.CardCode: PN or PI (SDC also PE)
             Column::text('nombre_sn'),                                 // CardName
             Column::text('nit', 50),                                   // LicTradNum
             Column::text('grupo'),
