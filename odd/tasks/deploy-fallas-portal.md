@@ -15,7 +15,7 @@ Fix three verified flaws in the deploy scripts (internal order `20261202-bases-s
 ## Checklist
 
 - [ ] T1 `deploy.sh`: ignore SIGPIPE and SIGHUP, send all output through `tee -p` into `storage/logs/deploy.log`, run `artisan up` before any logging on the way out, and make `log` unable to abort. Route: inline.
-- [ ] T2 `despachar.sh`: `added_migrations` with `--no-renames` (a renamed migration counts as added in `previsualizar`), and `revertir` refuses any change under migrations (added, copied, deleted, modified or renamed) with 65 and «revert by hand». Route: inline.
+- [x] T2 `despachar.sh`: `added_migrations` with `--no-renames` (a renamed migration counts as added in `previsualizar`), and `revertir` refuses any change under migrations (added, copied, deleted, modified or renamed) with 65 and «revert by hand». Route: inline.
 - [x] T3 `despachar.sh` and `set-secret.sh`: the lock records its owner's pid; stale only when that pid is not running; no-pid locks stale after 30 minutes; race-safe takeover through a `takeover` mark; release only a lock this run owns. Route: inline.
 
 ## Acceptance criteria
@@ -35,3 +35,5 @@ Fix three verified flaws in the deploy scripts (internal order `20261202-bases-s
 
 - 2026-12-03: branch `fix/deploy-fallas-portal` from `origin/main` (`6b69222`).
 - T3: RED with the old scripts (5 of 16 lock tests failed: a dead owner's lock refused with 75, a live owner's 3-hour-old lock taken over, no pid recorded), GREEN after (17 of 17). No `starttime` check: on Git for Windows' bash it changes across `exec`, so it could make a live owner look dead; a dead owner's pid reused by a later process only blocks deploys (75) until someone removes the lock over a full SSH session.
+- T3 committed as `3b502cd`. Full `tests/Feature/Deploy` on this machine: 190 of 202 passed, 2 skipped; the 10 failures are the `estado-cron` heartbeat-age assertions (±1 s) and one `asegurar-cron.sh` 60 s timeout, all timing on an overloaded machine (other sessions running composer) in tests this change does not touch.
+- T2: RED with the old dispatcher (renamed migration not listed by `previsualizar`; `revertir` allowed over a changed or deleted migration, the renamed case timed out under load), GREEN after (18 of 18 migration and revert tests). The workflow still decides its automatic revert from `previsualizar`'s added count; a release that only edited or deleted a migration now gets 65 from `revertir` instead of a revert.

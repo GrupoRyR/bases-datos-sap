@@ -17,8 +17,8 @@
 #   DEPLOY_MODE=revert                     With DEPLOY_REF: `git reset --hard` back to it instead
 #                                          of fetching and fast-forwarding. Only the dispatcher's
 #                                          `revertir` sets it, after checking that DEPLOY_REF is
-#                                          the previous release and the current one added no
-#                                          migrations.
+#                                          the previous release and the current one changed
+#                                          nothing under migrations.
 #   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
 #                                          dispatcher's `desplegar` sets it: the workflow runs
 #                                          `confirmar` only after its checks pass.

@@ -11,7 +11,8 @@
 #   ping                   prints "ok"
 #   pendientes             migrations not run yet (artisan migrate:status --pending)
 #   puede-desplegar        artisan sap:puede-desplegar, exit code passed through
-#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD; never migrates.
+#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD (a renamed one
+#                          counts as added); never migrates.
 #                          Also checks <sha>'s deploy/env-cambios with HEAD's deploy/aplicar-env.sh
 #                          and lists on stderr which keys would change, names only; exit 65 if invalid
 #   desplegar <sha>        fast-forwards to <sha>, which must already be on origin/main, with deploy/deploy.sh;
@@ -19,8 +20,9 @@
 #   confirmar <sha>        after the checks pass: lets the robot follow the finished deploy <sha>
 #   estado [desde]       HEAD, maintenance mode and the log's errors of today, or since <desde>
 #                          (YYYYMMDDHHMMSS, Bogota time): only timestamp, level and exception class
-#   revertir <sha>         back to the previous release <sha>, only when the running one added no
-#                          migrations, with deploy/deploy.sh in DEPLOY_MODE=revert
+#   revertir <sha>         back to the previous release <sha>, only when the running one changed nothing
+#                          under migrations (added, deleted, edited or renamed), with deploy/deploy.sh
+#                          in DEPLOY_MODE=revert
 #   estado-cron            proves the Laravel scheduler runs: prints only "cron: ok|falta" (this app's
 #                          marked line is in the shared crontab) and "latido: <seconds>|sin latido"
 #                          (age of storage/app/scheduler-heartbeat, written every minute by core:latido).
@@ -104,8 +106,17 @@ write_release_file() { # <name> <sha>
     mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
 }
 
+MIGRATIONS=('*/migrations/*' 'database/migrations/*')
+
+# --no-renames: a migration renamed to a new timestamp is a new file name, which Laravel runs as
+# a new migration, so it counts as added instead of hiding behind git's rename detection.
 added_migrations() { # <from> <to>
-    git diff --name-only --diff-filter=A "$1" "$2" -- '*/migrations/*' 'database/migrations/*'
+    git diff --name-only --no-renames --diff-filter=A "$1" "$2" -- "${MIGRATIONS[@]}"
+}
+
+# Any change under migrations (added, copied, deleted, modified or renamed).
+changed_migrations() { # <from> <to>
+    git diff --name-only --no-renames "$1" "$2" -- "${MIGRATIONS[@]}"
 }
 
 previsualizar() {
@@ -325,8 +336,8 @@ revertir() {
     git cat-file -e "$sha^{commit}" 2>/dev/null || refuse 65 "unknown commit: $sha"
 
     # A migration that already ran stays in the database: going back would leave the code
-    # older than the schema.
-    [ -z "$(added_migrations "$sha" HEAD)" ] || refuse 65 "migrations in the release: revert by hand"
+    # older than the schema. Any change under migrations counts, renamed or edited ones too.
+    [ -z "$(changed_migrations "$sha" HEAD)" ] || refuse 65 "migrations in the release: revert by hand"
 
     printf 'reverting: %s -> %s\n' "$head" "$sha"
 

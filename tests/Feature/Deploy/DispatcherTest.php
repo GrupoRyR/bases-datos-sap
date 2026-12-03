@@ -66,15 +66,21 @@ function dispatcherGit(string $root, string $cwd, string ...$args): string
 
 /**
  * Commits the given files in the work clone, pushes them to origin/main and
- * returns the new sha.
+ * returns the new sha. A null content deletes the file.
  *
- * @param  array<string, string>  $files
+ * @param  array<string, string|null>  $files
  */
 function dispatcherPush(string $root, array $files, string $branch = 'main'): string
 {
     $work = "{$root}/work";
 
     foreach ($files as $path => $contents) {
+        if ($contents === null) {
+            unlink("{$work}/{$path}");
+
+            continue;
+        }
+
         if (! is_dir(dirname("{$work}/{$path}"))) {
             mkdir(dirname("{$work}/{$path}"), 0777, true);
         }
@@ -305,7 +311,7 @@ function dispatcherMarker(array $fx, string $name): ?string
  * the robot follows) on the commit before. Returns [previous, release].
  *
  * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
- * @param  array<string, string>  $files
+ * @param  array<string, string|null>  $files
  * @return array{0: string, 1: string}
  */
 function dispatcherRelease(array $fx, array $files): array
@@ -547,6 +553,22 @@ it('counts the migrations a commit would add without migrating', function () {
         ->and($process->getErrorOutput())->toContain('env-cambios: no deploy/aplicar-env.sh on HEAD, not checked')
         ->and(dispatcherHead($this->fx))->toBe($before)
         ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('counts a migration renamed to a new timestamp as a new one', function () {
+    // Laravel tracks migrations by file name: the renamed file runs again as a new migration.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], [
+        'database/migrations/0001_01_01_000000_create_users_table.php' => null,
+        'database/migrations/2026_12_01_000001_create_users_table.php' => "<?php\n",
+    ]);
+
+    $process = dispatcherRun($this->fx, "previsualizar {$sha}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain("database/migrations/2026_12_01_000001_create_users_table.php\n")
+        ->and($process->getOutput())->toContain("migrations: 1\n")
+        ->and($process->getOutput())->not->toContain('0001_01_01_000000');
 });
 
 it('previews which allowed keys the env-cambios of a commit would change, by name only', function () {
@@ -1307,6 +1329,27 @@ it('refuses to revert a release that added migrations', function () {
         ->and(dispatcherHead($this->fx))->toBe($release)
         ->and(dispatcherLog($this->fx))->toBe('');
 });
+
+it('refuses to revert a release that touched a migration in any other way', function (array $files) {
+    // Git's rename detection would hide a re-timestamped migration from an "added" filter, and
+    // the schema may already hold what a changed or deleted one did.
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, $files);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('migrations in the release: revert by hand')
+        ->and(dispatcherHead($this->fx))->toBe($release)
+        ->and(dispatcherLog($this->fx))->toBe('');
+})->with([
+    'renamed to a new timestamp' => [[
+        'database/migrations/0001_01_01_000000_create_users_table.php' => null,
+        'database/migrations/2026_12_01_000001_create_users_table.php' => "<?php\n",
+    ]],
+    'changed' => [['database/migrations/0001_01_01_000000_create_users_table.php' => "<?php // changed\n"]],
+    'deleted' => [['database/migrations/0001_01_01_000000_create_users_table.php' => null]],
+]);
 
 it('refuses to revert while a deploy holds the lock', function () {
     dispatcherRepos($this->fx);
