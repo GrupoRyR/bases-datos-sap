@@ -1616,3 +1616,71 @@ it('restores the previous .env in a revert before composer install', function ()
         ->and(dispatcherLog($this->fx))->toContain('install')
         ->and(dispatcherLog($this->fx))->not->toContain('migrate');
 });
+
+it('finishes the deploy and brings the site back up when the client goes away', function (string $redirect) {
+    // sshd hands deploy.sh the client's pipe: a dropped connection must not stop it halfway or
+    // leave the site in maintenance mode.
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    dispatcherDeployScripts($this->fx);
+    // With vendor/ the deploy enters maintenance mode.
+    mkdir("{$app}/vendor");
+    file_put_contents("{$app}/vendor/autoload.php", "<?php\n");
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $script = [
+        // The reader stops right after `artisan down`, like a client that went away.
+        'reader gone after artisan down' => 'bash deploy/deploy.sh | sed -n "/artisan down/q"; echo "deploy exit: ${PIPESTATUS[0]}" >&2',
+        'stdout closed' => 'bash deploy/deploy.sh >&-; echo "deploy exit: $?" >&2',
+    ][$redirect];
+
+    $process = new Process([$this->fx['bash'], '-c', $script], $app, [
+        ...dispatcherGitEnv($this->fx['root']),
+        'PHP' => $this->fx['php'],
+        'COMPOSER_BIN' => $this->fx['php'],
+        'STUB_LOG' => $this->fx['log'],
+    ]);
+    $process->setTimeout(60);
+    $process->run();
+    $calls = explode("\n", trim(dispatcherLog($this->fx)));
+    $copy = (string) @file_get_contents("{$app}/storage/logs/deploy.log");
+
+    expect($process->getErrorOutput())->toContain('deploy exit: 0')
+        ->and($calls[0])->toBe('artisan down --retry=60')
+        ->and($calls)->toContain('artisan migrate --force')
+        ->and($calls)->toContain('artisan optimize')
+        // The last thing it did: the site is up again.
+        ->and(end($calls))->toBe('artisan up')
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        // A copy of the whole run, for when nobody saw it.
+        ->and($copy)->toContain('=== deploy ')
+        ->and($copy)->toContain('php stub: artisan down --retry=60')
+        ->and($copy)->toContain('Running database migrations')
+        ->and($copy)->toContain('php stub: artisan up')
+        ->and($copy)->toContain('Deploy finished');
+})->with([
+    'reader gone after artisan down',
+    'stdout closed',
+]);
+
+it('appends each run to the copy of its output', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx);
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    // The retry of a deploy that died halfway.
+    unlink("{$this->fx['app']}/storage/app/deploy/deployed");
+    $retry = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    $copy = (string) file_get_contents("{$this->fx['app']}/storage/logs/deploy.log");
+
+    expect($deploy->getExitCode())->toBe(0, $deploy->getErrorOutput())
+        ->and($retry->getExitCode())->toBe(0, $retry->getErrorOutput())
+        ->and(substr_count($copy, '=== deploy '))->toBe(2)
+        ->and(substr_count($copy, 'Deploy finished'))->toBe(2)
+        // The dispatcher's own lines stay on its stdout, for the workflow.
+        ->and($deploy->getOutput())->toContain("deployed: {$sha}\n")
+        ->and($copy)->not->toContain('deployed: ');
+});

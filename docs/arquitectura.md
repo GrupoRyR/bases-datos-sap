@@ -260,7 +260,7 @@ La Content-Security-Policy sale de la app: `App\Modules\Core\Http\Middleware\Con
 
 ## 12. Despliegue
 
-La app vive en cPanel de GoDaddy y se publica con `deploy/deploy.sh`, que corre **en el servidor**: `cd ~/<carpeta-app> && bash deploy/deploy.sh`. Pone el sitio en mantenimiento, hace `git pull --ff-only`, `composer install --no-dev --optimize-autoloader`, `migrate --force` y `optimize`, y un `trap` lo vuelve a subir aunque un paso falle. En el servidor no se edita código: todo entra por Git.
+La app vive en cPanel de GoDaddy y se publica con `deploy/deploy.sh`, que corre **en el servidor**: `cd ~/<carpeta-app> && bash deploy/deploy.sh`. Pone el sitio en mantenimiento, hace `git pull --ff-only`, `composer install --no-dev --optimize-autoloader`, `migrate --force` y `optimize`, y un `trap` lo vuelve a subir aunque un paso falle: primero `artisan up`, después la línea del log. Si se cae la conexión SSH del cliente, el despliegue sigue hasta el final: ignora SIGPIPE y SIGHUP, y toda su salida pasa por `tee -p`, que deja de escribir al cliente pero sigue copiándola en `storage/logs/deploy.log` (cada corrida empieza con `=== deploy <fecha>, pid <pid>`; solo trae nombres de claves, nunca valores). Ahí se lee una corrida que nadie vio terminar. En el servidor no se edita código: todo entra por Git.
 
 - **Document Root:** en cPanel › Domains apunta a `<carpeta-app>/public`, relativo al home y nunca a la raíz del proyecto.
 - **`.env`:** solo existe en el servidor, con `chmod 600`. Nunca se sube ni se copia al chat.
