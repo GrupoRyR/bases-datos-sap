@@ -1330,11 +1330,13 @@ it('refuses to revert a release that added migrations', function () {
         ->and(dispatcherLog($this->fx))->toBe('');
 });
 
-it('refuses to revert a release that touched a migration in any other way', function (array $files) {
-    // Git's rename detection would hide a re-timestamped migration from an "added" filter, and
-    // the schema may already hold what a changed or deleted one did.
+it('refuses to revert a release that renamed a migration to a new timestamp', function () {
+    // Git's rename detection would hide it from an "added" filter, but Laravel runs it as new.
     dispatcherRepos($this->fx);
-    [$previous, $release] = dispatcherRelease($this->fx, $files);
+    [$previous, $release] = dispatcherRelease($this->fx, [
+        'database/migrations/0001_01_01_000000_create_users_table.php' => null,
+        'database/migrations/2026_12_01_000001_create_users_table.php' => "<?php\n",
+    ]);
 
     $process = dispatcherRun($this->fx, "revertir {$previous}");
 
@@ -1342,12 +1344,22 @@ it('refuses to revert a release that touched a migration in any other way', func
         ->and($process->getErrorOutput())->toContain('migrations in the release: revert by hand')
         ->and(dispatcherHead($this->fx))->toBe($release)
         ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('reverts a release that only edited or deleted a migration', function (array $files) {
+    // A migration that already ran is not run again, so the schema is what it was: the
+    // workflow's automatic revert (previsualizar counted 0 added) must go through.
+    dispatcherRepos($this->fx);
+    [$previous] = dispatcherRelease($this->fx, $files);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain("reverted: {$previous}\n")
+        ->and(dispatcherHead($this->fx))->toBe($previous)
+        ->and(dispatcherLog($this->fx))->toBe("revert {$previous}\n");
 })->with([
-    'renamed to a new timestamp' => [[
-        'database/migrations/0001_01_01_000000_create_users_table.php' => null,
-        'database/migrations/2026_12_01_000001_create_users_table.php' => "<?php\n",
-    ]],
-    'changed' => [['database/migrations/0001_01_01_000000_create_users_table.php' => "<?php // changed\n"]],
+    'edited' => [['database/migrations/0001_01_01_000000_create_users_table.php' => "<?php // changed\n"]],
     'deleted' => [['database/migrations/0001_01_01_000000_create_users_table.php' => null]],
 ]);
 
