@@ -116,7 +116,7 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
         'codigo', 'nombre', 'nombre_extranjero', 'nit', 'grupo_codigo', 'vendedor_codigo',
         'condicion_pago_codigo', 'lista_precios_codigo', 'telefono', 'telefono_2', 'celular', 'correo',
         'ciudad', 'limite_credito', 'socio_vinculado', 'activo', 'actualizado_en_sap', 'creado_en_sap',
-        'contacto_principal',
+        'contacto_principal', 'tipo_documento',
     ]],
     'direcciones' => [Part::Addresses, [
         'codigo_socio', 'tipo', 'nombre', 'calle', 'barrio', 'ciudad', 'municipio_codigo',

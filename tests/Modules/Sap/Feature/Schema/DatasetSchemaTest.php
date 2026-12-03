@@ -284,23 +284,30 @@ it('stores PRODUCCION quantities with 6 decimals and amounts with 2, and reads t
         ->and((float) $cost['costo'])->toBe(-1525367102.33);
 });
 
-it('adds contacto_principal and telefono_2 at the end of their views, after every older column', function (string $view, string $column) {
+it('adds the new columns at the end of their views, after every older column', function (string $view, array $last) {
     $columns = Schema::connection('maestros')->getColumnListing($view);
 
-    expect(end($columns))->toBe($column)
-        ->and(array_slice($columns, -2, 1))->toBe(['sincronizado_en']);
+    expect(array_slice($columns, -count($last)))->toBe($last);
 })->with([
-    'v_clientes' => ['v_clientes', 'contacto_principal'],
-    'v_proveedores' => ['v_proveedores', 'contacto_principal'],
-    'v_contactos' => ['v_contactos', 'telefono_2'],
+    'v_clientes' => ['v_clientes', ['sincronizado_en', 'contacto_principal', 'tipo_documento']],
+    'v_proveedores' => ['v_proveedores', ['sincronizado_en', 'contacto_principal', 'tipo_documento']],
+    'v_contactos' => ['v_contactos', ['sincronizado_en', 'telefono_2']],
 ]);
 
 it('rolls contacto_principal and telefono_2 back, leaving the tables and views as they were', function () {
+    $later = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000021_add_tipo_documento_to_maestros.php');
     $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000014_add_contacto_principal_and_telefono_2_to_maestros.php');
     $listing = fn (string $name): array => Schema::connection('maestros')->getColumnListing($name);
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $full = $listing('v_clientes');
+
+    // Roll back in order: tipo_documento goes first, as migrate:rollback would.
+    // The migrator runs a migration with its connection as the default one.
+    DB::usingConnection('maestros', fn () => $later->down());
     $before = ['v_clientes' => $listing('v_clientes'), 'v_contactos' => $listing('v_contactos')];
 
-    // The migrator runs a migration with its connection as the default one.
     DB::usingConnection('maestros', fn () => $migration->down());
 
     expect($listing('clientes'))->not->toContain('contacto_principal')
@@ -313,6 +320,29 @@ it('rolls contacto_principal and telefono_2 back, leaving the tables and views a
 
     expect($listing('v_clientes'))->toBe($before['v_clientes'])
         ->and($listing('v_contactos'))->toBe($before['v_contactos']);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('maestros', fn () => $later->up());
+
+    expect($listing('v_clientes'))->toBe($full);
+});
+
+it('rolls tipo_documento back, leaving clientes, proveedores and their views as they were', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000021_add_tipo_documento_to_maestros.php');
+    $listing = fn (string $name): array => Schema::connection('maestros')->getColumnListing($name);
+    $before = ['v_clientes' => $listing('v_clientes'), 'v_proveedores' => $listing('v_proveedores')];
+
+    DB::usingConnection('maestros', fn () => $migration->down());
+
+    expect($listing('clientes'))->not->toContain('tipo_documento')
+        ->and($listing('proveedores'))->not->toContain('tipo_documento')
+        ->and($listing('v_clientes'))->toBe(array_slice($before['v_clientes'], 0, -1))
+        ->and($listing('v_proveedores'))->toBe(array_slice($before['v_proveedores'], 0, -1));
+
+    DB::usingConnection('maestros', fn () => $migration->up());
+
+    expect($listing('v_clientes'))->toBe($before['v_clientes'])
+        ->and($listing('v_proveedores'))->toBe($before['v_proveedores']);
 });
 
 it('adds fecha_corte at the end of v_cartera, after every older column', function () {

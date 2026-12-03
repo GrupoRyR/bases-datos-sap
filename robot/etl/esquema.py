@@ -97,6 +97,7 @@ _SOCIO = (
     _m("actualizado_en_sap", HORA, requerida=True),
     _m("creado_en_sap", FECHA),
     _m("contacto_principal"),  # al final (§5.2)
+    _m("tipo_documento"),  # U_HBT_TipDoc, al final (§5.2)
 )
 
 _DIRECCIONES = (
