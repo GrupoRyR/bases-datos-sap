@@ -17,8 +17,8 @@
 #   DEPLOY_MODE=revert                     With DEPLOY_REF: `git reset --hard` back to it instead
 #                                          of fetching and fast-forwarding. Only the dispatcher's
 #                                          `revertir` sets it, after checking that DEPLOY_REF is
-#                                          the previous release and the current one changed
-#                                          nothing under migrations.
+#                                          the previous release and the current one added no
+#                                          migrations (a renamed one counts as added).
 #   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
 #                                          dispatcher's `desplegar` sets it: the workflow runs
 #                                          `confirmar` only after its checks pass.
@@ -52,7 +52,8 @@
 #     when the client's side dies, tee stops writing there but keeps reading and writing the
 #     file, so no command ever sees a broken pipe, and a run whose client went away can still be
 #     read there, each run under a "=== deploy <date>, pid <pid>" line. It holds no secrets: the
-#     output only names keys. Without `tee -p` there is no copy and the output goes out as before;
+#     output only names keys. Without `tee -p` there is no copy and the output goes out as before.
+#     Over 5 MB, the file is cut to its last 2 MB before a run appends (best effort);
 #   - `log` never fails, and on the way out `artisan up` runs before any logging.
 # stdout and stderr stay apart, and the dispatcher prints its own `previous:` and `deployed:`
 # lines, so what the workflow parses does not change; deploy.sh's last lines may reach the client
@@ -126,6 +127,20 @@ on_exit() {
     remove_check_applier
 }
 
+# Keeps storage/logs/deploy.log from growing forever: over 5 MB, only its last 2 MB stay (temp file
+# and mv). Best effort: any failure leaves the file as it is.
+trim_output_copy() {
+    local size
+    [ -f "$DEPLOY_LOG" ] || return 0
+    size="$(wc -c <"$DEPLOY_LOG" | tr -d '[:space:]')" || return 0
+    [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt $((5 * 1024 * 1024)) ] || return 0
+    if tail -c $((2 * 1024 * 1024)) "$DEPLOY_LOG" >"$DEPLOY_LOG.tmp"; then
+        mv -f "$DEPLOY_LOG.tmp" "$DEPLOY_LOG"
+    else
+        rm -f "$DEPLOY_LOG.tmp"
+    fi
+} 2>/dev/null
+
 # Copies everything this script and its commands print into storage/logs/deploy.log, through
 # `tee -p`: when the client's pipe dies, tee stops writing to it but keeps reading and writing the
 # file, so no command here ever sees a broken pipe. A closed stdout or stderr is first pointed at
@@ -141,6 +156,7 @@ keep_output_copy() {
     fi
 
     mkdir -p "$(dirname "$DEPLOY_LOG")" 2>/dev/null || true
+    trim_output_copy || true
     if ! printf '\n=== deploy %s, pid %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$$" >>"$DEPLOY_LOG" 2>/dev/null; then
         log "Cannot write $DEPLOY_LOG: no copy of this output"
         return 0

@@ -1059,13 +1059,15 @@ it('takes over a lock whose owner is no longer running, however young', function
         ->and(is_dir($lock))->toBeFalse();
 });
 
-it('never takes over a lock whose owner is still running, however old', function () {
-    // A long deploy must never lose its lock to a second run.
+it('never takes over a lock whose owner is still running and whose pid file is under 2 hours old', function (int $pidAge) {
+    // A long deploy must never lose its lock to a second run. The folder's own age does not count.
     dispatcherRepos($this->fx);
     $before = dispatcherHead($this->fx);
     $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
     [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
-    $lock = dispatcherLock($this->fx, $pid, 3 * 60 * 60);
+    $lock = dispatcherLock($this->fx, $pid);
+    touch("{$lock}/pid", time() - $pidAge);
+    touch($lock, time() - 3 * 60 * 60);
 
     $process = dispatcherRun($this->fx, "desplegar {$sha}");
 
@@ -1075,6 +1077,25 @@ it('never takes over a lock whose owner is still running, however old', function
         ->and(dispatcherHead($this->fx))->toBe($before)
         ->and(dispatcherLog($this->fx))->toBe('')
         ->and(file_get_contents("{$lock}/pid"))->toBe("{$pid}\n");
+})->with([
+    'fresh pid file' => [0],
+    'pid file one hour old' => [60 * 60],
+]);
+
+it('takes over a lock whose pid file is over 2 hours old even if that pid answers', function () {
+    // lsphp workers and cron jobs of the account can reuse a dead owner's pid for hours.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
+    $lock = dispatcherLock($this->fx, $pid);
+    touch("{$lock}/pid", time() - 3 * 60 * 60);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getErrorOutput())->toContain('stale lock (its pid file is older than 120 minutes)')
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(is_dir($lock))->toBeFalse();
 });
 
 it('takes over a lock with no owner recorded only after 30 minutes', function (int $age, int $exit) {
@@ -1113,6 +1134,29 @@ it('refuses while another run is taking over a stale lock', function () {
         ->and(dispatcherHead($this->fx))->toBe($before)
         ->and(file_get_contents("{$lock}/pid"))->toBe("{$dead}\n")
         ->and(is_dir("{$lock}/takeover"))->toBeTrue();
+});
+
+it('removes a takeover mark left by a killed run, so the next run takes the lock', function () {
+    // Nobody can remove it through the restricted key: without this, every run would get 75.
+    dispatcherRepos($this->fx);
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $lock = dispatcherLock($this->fx, dispatcherDeadPid($this->fx['bash']));
+    mkdir("{$lock}/takeover");
+    touch("{$lock}/takeover", time() - 6 * 60);
+
+    $first = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($first->getExitCode())->toBe(75)
+        ->and($first->getErrorOutput())->toContain('removing a stale takeover mark')
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(is_dir("{$lock}/takeover"))->toBeFalse();
+
+    $second = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($second->getExitCode())->toBe(0, $second->getErrorOutput())
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(is_dir($lock))->toBeFalse();
 });
 
 it('holds the lock under its own pid while it deploys', function () {
@@ -1695,4 +1739,24 @@ it('appends each run to the copy of its output', function () {
         // The dispatcher's own lines stay on its stdout, for the workflow.
         ->and($deploy->getOutput())->toContain("deployed: {$sha}\n")
         ->and($copy)->not->toContain('deployed: ');
+});
+
+it('cuts the copy of its output to its last 2 MB once it passes 5 MB', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx);
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
+    $log = "{$this->fx['app']}/storage/logs/deploy.log";
+    file_put_contents($log, "OLD_HEAD_7f3\n".str_repeat("old line\n", intdiv(6 * 1024 * 1024, 9))."OLD_TAIL_7f3\n");
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    clearstatcache();
+    $copy = (string) file_get_contents($log);
+
+    expect($deploy->getExitCode())->toBe(0, $deploy->getErrorOutput())
+        ->and(filesize($log))->toBeLessThan(3 * 1024 * 1024)
+        ->and($copy)->not->toContain('OLD_HEAD_7f3')
+        ->and($copy)->toContain('OLD_TAIL_7f3')
+        ->and($copy)->toContain('Deploy finished')
+        ->and(is_file("{$log}.tmp"))->toBeFalse();
 });
