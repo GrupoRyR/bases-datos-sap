@@ -1760,3 +1760,52 @@ it('cuts the copy of its output to its last 2 MB once it passes 5 MB', function 
         ->and($copy)->toContain('Deploy finished')
         ->and(is_file("{$log}.tmp"))->toBeFalse();
 });
+
+it('deploys without a copy of its output when this shell cannot redirect it', function () {
+    // Deploy run 47192054169: the server's bash failed the redirection to tee with
+    // "/dev/fd/62: No such file or directory", and set -e ended the deploy before it began.
+    // DEPLOY_TEST_BREAK_PROBE makes the probe's redirection fail the same way.
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    dispatcherDeployScripts($this->fx);
+    mkdir("{$app}/vendor");
+    file_put_contents("{$app}/vendor/autoload.php", "<?php\n");
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $process = new Process([$this->fx['bash'], 'deploy/deploy.sh'], $app, [
+        ...dispatcherGitEnv($this->fx['root']),
+        'PHP' => $this->fx['php'],
+        'COMPOSER_BIN' => $this->fx['php'],
+        'STUB_LOG' => $this->fx['log'],
+        'DEPLOY_TEST_BREAK_PROBE' => '1',
+    ]);
+    $process->setTimeout(60);
+    $process->run();
+    $calls = explode("\n", trim(dispatcherLog($this->fx)));
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and($process->getOutput())->toContain('Cannot copy the output to storage/logs/deploy.log on this shell: no copy')
+        ->and($process->getOutput())->toContain('Deploy finished')
+        ->and($calls[0])->toBe('artisan down --retry=60')
+        ->and(end($calls))->toBe('artisan up')
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        ->and(is_file("{$app}/storage/logs/deploy.log"))->toBeFalse();
+});
+
+it('opens at most one process substitution per exec in the deploy scripts', function () {
+    // Older bash closes the first substitution's descriptor while it opens the second one in
+    // the same `exec` (deploy run 47192054169), and a failed `exec` redirection is fatal.
+    $offending = [];
+
+    foreach (glob(base_path('deploy/*.sh')) ?: [] as $script) {
+        foreach (file($script) ?: [] as $number => $line) {
+            if (preg_match('/(^|[;&|(]|\bthen|\bdo)\s*exec\s/', $line) === 1
+                && preg_match_all('/[<>]\(/', $line) > 1) {
+                $offending[] = basename($script).':'.($number + 1).': '.trim($line);
+            }
+        }
+    }
+
+    expect($offending)->toBe([]);
+});
