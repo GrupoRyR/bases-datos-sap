@@ -163,8 +163,8 @@ it('only lets the transition columns be left out', function () {
     }
 
     expect(array_filter($omittable))->toBe([
-        'clientes' => ['contacto_principal'],
-        'proveedores' => ['contacto_principal'],
+        'clientes' => ['contacto_principal', 'tipo_documento'],
+        'proveedores' => ['contacto_principal', 'tipo_documento'],
         'contactos' => ['telefono_2'],
         'ventas' => ['ganancia_bruta', 'kilos', 'codigo_envio'],
     ]);
@@ -175,7 +175,7 @@ it('keeps amounts of VENTAS to 2 decimals', function () {
         ->toBe(['rows.0.total' => 'Debe ser un monto como texto, con punto y hasta 2 decimales.']);
 });
 
-it('lets a partner header leave out contacto_principal and a contact header leave out telefono_2', function (Part $part, string $column) {
+it('lets a partner header leave out contacto_principal or tipo_documento and a contact header leave out telefono_2', function (Part $part, string $column) {
     $body = RobotClient::batch(1, $part, [RobotClient::row($part, [$column => 'Kept'])]);
     $position = array_search($column, $body['columns'], true);
     $columns = array_values(array_diff($body['columns'], [$column]));
@@ -193,6 +193,19 @@ it('lets a partner header leave out contacto_principal and a contact header leav
     'clientes' => [Part::Customers, 'contacto_principal'],
     'proveedores' => [Part::Suppliers, 'contacto_principal'],
     'contactos' => [Part::Contacts, 'telefono_2'],
+    'clientes tipo_documento' => [Part::Customers, 'tipo_documento'],
+    'proveedores tipo_documento' => [Part::Suppliers, 'tipo_documento'],
+]);
+
+it('cuts the document type of a partner to 50 characters, as OCRD.U_HBT_TipDoc', function (Part $part) {
+    $body = RobotClient::batch(1, $part, [RobotClient::row($part, ['tipo_documento' => str_repeat('C', 51)])]);
+    $checked = BatchRows::check($part, $body['columns'], $body['rows']);
+
+    expect($checked['errors'])->toBe([])
+        ->and(array_combine(array_keys($part->columns()), $checked['rows'][0])['tipo_documento'])->toBe(str_repeat('C', 50));
+})->with([
+    'clientes' => [Part::Customers],
+    'proveedores' => [Part::Suppliers],
 ]);
 
 it('lets a VENTAS header leave out kilos, keeps a negative weight and checks it as a quantity', function () {

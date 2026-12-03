@@ -248,6 +248,9 @@ final class PartColumns
             // CntctPrsn: the name of the main contact, not its id (it matches
             // contactos.nombre). Omittable until the robot sends it (section 4.2).
             Column::text('contacto_principal', omittable: true),
+            // U_HBT_TipDoc: the type of the document whose number is nit
+            // (Colombian localization UDF). Omittable until the robot sends it (section 4.2).
+            Column::text('tipo_documento', 50, omittable: true),
         ];
     }
 
