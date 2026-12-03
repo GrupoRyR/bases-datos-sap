@@ -338,6 +338,66 @@ function dispatcherDeployScripts(array $fx, array $scripts = ['deploy.sh', 'apli
     }
 }
 
+/**
+ * A process that keeps running until the test stops it, and its pid as bash sees it: Git for
+ * Windows' bash has pids of its own, so PHP's getmypid() would never look alive there.
+ *
+ * @return array{0: Process, 1: string}
+ */
+function dispatcherSleeper(string $bash): array
+{
+    $process = new Process([$bash, '-c', 'echo $$; exec sleep 600']);
+    $process->setTimeout(null);
+    $process->start();
+    $process->waitUntil(fn (string $type, string $output): bool => str_contains($output, "\n"));
+
+    return [$process, trim($process->getOutput())];
+}
+
+/** The pid of a bash process that already exited. */
+function dispatcherDeadPid(string $bash): string
+{
+    $process = new Process([$bash, '-c', 'echo $$']);
+    $process->mustRun();
+
+    return trim($process->getOutput());
+}
+
+/**
+ * Leaves storage/despachar.lock the way another run would: with its owner's pid (none for a
+ * lock left by the code before the pid file), <age> seconds old.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ */
+function dispatcherLock(array $fx, ?string $pid, int $age = 0): string
+{
+    $lock = "{$fx['app']}/storage/despachar.lock";
+    mkdir($lock);
+
+    if ($pid !== null) {
+        file_put_contents("{$lock}/pid", "{$pid}\n");
+    }
+
+    if ($age > 0) {
+        touch($lock, time() - $age);
+    }
+
+    return $lock;
+}
+
+/**
+ * A deploy script that runs <prefix> under the dispatcher, then does what the deploy stub does.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ */
+function dispatcherDeployWith(array $fx, string $prefix): string
+{
+    $path = "{$fx['root']}/deploy-with-".bin2hex(random_bytes(3));
+    file_put_contents($path, $prefix."\n".file_get_contents($fx['deploy']));
+
+    return $path;
+}
+
 /** Git marks its objects read-only, which blocks unlink() on Windows. */
 function dispatcherRemove(string $path): void
 {
@@ -372,6 +432,10 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    if (isset($this->sleeper)) {
+        $this->sleeper->stop(0);
+    }
+
     if (isset($this->fx)) {
         dispatcherRemove($this->fx['root']);
     }
@@ -959,19 +1023,102 @@ it('refuses to deploy while another deploy holds the lock', function () {
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
 });
 
-it('takes over a lock left by a deploy that died more than 30 minutes ago', function () {
+it('takes over a lock whose owner is no longer running, however young', function () {
     // With a forced-command key nobody can open a shell to remove a stale lock by hand.
     dispatcherRepos($this->fx);
     $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
-    mkdir("{$this->fx['app']}/storage/despachar.lock");
-    touch("{$this->fx['app']}/storage/despachar.lock", time() - 31 * 60);
+    $lock = dispatcherLock($this->fx, dispatcherDeadPid($this->fx['bash']));
 
     $process = dispatcherRun($this->fx, "desplegar {$sha}");
 
-    expect($process->getExitCode())->toBe(0)
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
         ->and($process->getErrorOutput())->toContain('stale lock')
         ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(is_dir($lock))->toBeFalse();
+});
+
+it('never takes over a lock whose owner is still running, however old', function () {
+    // A long deploy must never lose its lock to a second run.
+    dispatcherRepos($this->fx);
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
+    $lock = dispatcherLock($this->fx, $pid, 3 * 60 * 60);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe(75)
+        ->and($process->getErrorOutput())->toContain('already running')
+        ->and($process->getErrorOutput())->not->toContain('stale lock')
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(dispatcherLog($this->fx))->toBe('')
+        ->and(file_get_contents("{$lock}/pid"))->toBe("{$pid}\n");
+});
+
+it('takes over a lock with no owner recorded only after 30 minutes', function (int $age, int $exit) {
+    // The code before the pid file left empty lock folders, and so does a run killed between
+    // its mkdir and writing its pid.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $lock = dispatcherLock($this->fx, null, $age);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe($exit, $process->getErrorOutput())
+        ->and(is_dir($lock))->toBe($exit === 75);
+
+    if ($exit === 0) {
+        expect($process->getErrorOutput())->toContain('stale lock')
+            ->and(dispatcherHead($this->fx))->toBe($sha);
+    }
+})->with([
+    'younger than 30 minutes' => [29 * 60, 75],
+    'older than 30 minutes' => [31 * 60, 0],
+]);
+
+it('refuses while another run is taking over a stale lock', function () {
+    // Two runs that both find a dead owner: only the one that creates the takeover mark goes on.
+    dispatcherRepos($this->fx);
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $dead = dispatcherDeadPid($this->fx['bash']);
+    $lock = dispatcherLock($this->fx, $dead);
+    mkdir("{$lock}/takeover");
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe(75)
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(file_get_contents("{$lock}/pid"))->toBe("{$dead}\n")
+        ->and(is_dir("{$lock}/takeover"))->toBeTrue();
+});
+
+it('holds the lock under its own pid while it deploys', function () {
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    // The deploy script is a child of the dispatcher: $PPID is the dispatcher's pid.
+    $deploy = dispatcherDeployWith($this->fx, 'printf "%s %s\n" "$(cat storage/despachar.lock/pid)" "$PPID" > "$STUB_LOG.lock"');
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", ['DEPLOY_SCRIPT' => $deploy]);
+    [$recorded, $dispatcher] = explode(' ', trim((string) @file_get_contents("{$this->fx['log']}.lock"))) + ['', ''];
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($recorded)->toMatch('/^[1-9][0-9]*$/')
+        ->and($recorded)->toBe($dispatcher)
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+});
+
+it('leaves the lock alone at the end when it no longer owns it', function () {
+    // Its pid file says another run holds it now: removing it would free that run's lock.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
+    $deploy = dispatcherDeployWith($this->fx, "printf '%s\\n' {$pid} > storage/despachar.lock/pid");
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", ['DEPLOY_SCRIPT' => $deploy]);
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and(file_get_contents("{$this->fx['app']}/storage/despachar.lock/pid"))->toBe("{$pid}\n");
 });
 
 it('refuses to deploy when puede-desplegar says no', function () {
