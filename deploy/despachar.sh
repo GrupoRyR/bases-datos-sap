@@ -11,7 +11,8 @@
 #   ping                   prints "ok"
 #   pendientes             migrations not run yet (artisan migrate:status --pending)
 #   puede-desplegar        artisan sap:puede-desplegar, exit code passed through
-#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD; never migrates.
+#   previsualizar <sha>    lists and counts the migrations <sha> adds compared with HEAD (a renamed one
+#                          counts as added); never migrates.
 #                          Also checks <sha>'s deploy/env-cambios with HEAD's deploy/aplicar-env.sh
 #                          and lists on stderr which keys would change, names only; exit 65 if invalid
 #   desplegar <sha>        fast-forwards to <sha>, which must already be on origin/main, with deploy/deploy.sh;
@@ -20,7 +21,8 @@
 #   estado [desde]       HEAD, maintenance mode and the log's errors of today, or since <desde>
 #                          (YYYYMMDDHHMMSS, Bogota time): only timestamp, level and exception class
 #   revertir <sha>         back to the previous release <sha>, only when the running one added no
-#                          migrations, with deploy/deploy.sh in DEPLOY_MODE=revert
+#                          migrations (a renamed one counts as added; an edited or deleted one does
+#                          not), with deploy/deploy.sh in DEPLOY_MODE=revert
 #   estado-cron            proves the Laravel scheduler runs: prints only "cron: ok|falta" (this app's
 #                          marked line is in the shared crontab) and "latido: <seconds>|sin latido"
 #                          (age of storage/app/scheduler-heartbeat, written every minute by core:latido).
@@ -104,8 +106,10 @@ write_release_file() { # <name> <sha>
     mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
 }
 
+# --no-renames: a migration renamed to a new timestamp is a new file name, which Laravel runs as
+# a new migration, so it counts as added instead of hiding behind git's rename detection.
 added_migrations() { # <from> <to>
-    git diff --name-only --diff-filter=A "$1" "$2" -- '*/migrations/*' 'database/migrations/*'
+    git diff --name-only --no-renames --diff-filter=A "$1" "$2" -- '*/migrations/*' 'database/migrations/*'
 }
 
 previsualizar() {
@@ -137,20 +141,89 @@ previsualizar() {
     fi
 }
 
+# The lock (deploy/set-secret.sh takes it the same way): the folder storage/despachar.lock, made
+# with mkdir, which is atomic, so only one run gets it. Its owner writes its pid to
+# storage/despachar.lock/pid right after. Nobody can remove a lock by hand through this key (it
+# opens no shell), so a run takes over a stale one:
+#   - with a pid, when that process is no longer running (kill -0), or when the pid file is older
+#     than 2 hours even if the pid answers: no deploy or set-secret takes that long, and lsphp
+#     workers and cron jobs of this account can reuse a dead owner's pid for hours. The age is
+#     the pid file's, never the folder's, which moves with the takeover mark;
+#   - without a readable pid (left by the code before the pid file, or by a run killed between
+#     its mkdir and its pid), only once the folder is older than 30 minutes.
+# Of two runs that find the same stale lock, only the one that creates
+# storage/despachar.lock/takeover (mkdir again) goes on: it checks that the owner did not change
+# meanwhile, writes its own pid and drops the mark. The other one exits 75. A mark older than 5
+# minutes was left by a run killed in between: the run that finds it removes it and exits 75, so
+# the next run can go on.
+LOCK_MAX_MINUTES=120
+NO_OWNER_MAX_MINUTES=30
+TAKEOVER_MAX_MINUTES=5
+
+# The pid the lock records, or nothing when it has none or it is not a pid.
+lock_owner() {
+    local pid=''
+    { read -r pid <"$LOCK_DIR/pid"; } 2>/dev/null || true
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s' "$pid"
+    fi
+}
+
+# Prints why the lock is stale, or fails when it must be respected.
+lock_stale_reason() { # <owner pid, or empty>
+    if [ -n "$1" ]; then
+        if [ -n "$(find "$LOCK_DIR/pid" -maxdepth 0 -type f -mmin +"$LOCK_MAX_MINUTES" 2>/dev/null)" ]; then
+            printf 'its pid file is older than %s minutes' "$LOCK_MAX_MINUTES"
+        elif kill -0 "$1" 2>/dev/null; then
+            return 1
+        else
+            printf 'its owner, process %s, is not running' "$1"
+        fi
+    elif [ -n "$(find "$LOCK_DIR" -maxdepth 0 -type d -mmin +"$NO_OWNER_MAX_MINUTES" 2>/dev/null)" ]; then
+        printf 'no owner recorded and older than %s minutes' "$NO_OWNER_MAX_MINUTES"
+    else
+        return 1
+    fi
+}
+
+# Run when the takeover mark exists: removes it if a killed run left it, then refuses either way.
+refuse_takeover_busy() { # <exit code> <message>
+    if [ -n "$(find "$LOCK_DIR/takeover" -maxdepth 0 -type d -mmin +"$TAKEOVER_MAX_MINUTES" 2>/dev/null)" ]; then
+        printf 'removing a stale takeover mark (older than %s minutes): the next run can take the lock\n' "$TAKEOVER_MAX_MINUTES" >&2
+        rmdir "$LOCK_DIR/takeover" 2>/dev/null || true
+    fi
+    refuse "$1" "$2"
+}
+
+# Only a lock this run still owns: its pid file, then the folder.
 release_lock() {
-    rmdir "$LOCK_DIR" 2>/dev/null || true
+    if [ "$(lock_owner)" = "$$" ]; then
+        rm -f "$LOCK_DIR/pid"
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+    fi
 }
 
 take_lock() {
-    # A deploy takes a few minutes, so a lock older than 30 minutes was left by one that died.
-    # Nobody can remove it by hand: this key opens no shell.
-    if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -type d -mmin +30 2>/dev/null)" ]; then
-        printf 'removing a stale lock (older than 30 minutes)\n' >&2
-        rmdir "$LOCK_DIR"
+    local busy='deploy already running (lock: storage/despachar.lock)' owner reason
+
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" >"$LOCK_DIR/pid" || {
+            rmdir "$LOCK_DIR"
+            refuse 75 "$busy"
+        }
+    else
+        owner="$(lock_owner)"
+        reason="$(lock_stale_reason "$owner")" || refuse 75 "$busy"
+        mkdir "$LOCK_DIR/takeover" 2>/dev/null || refuse_takeover_busy 75 "$busy"
+        if [ "$(lock_owner)" != "$owner" ] || ! printf '%s\n' "$$" >"$LOCK_DIR/pid"; then
+            rmdir "$LOCK_DIR/takeover"
+            refuse 75 "$busy"
+        fi
+        rmdir "$LOCK_DIR/takeover"
+        printf 'took over a stale lock (%s)\n' "$reason" >&2
     fi
 
-    # mkdir is atomic: only one deploy gets the lock. The trap is set only once this run owns it.
-    mkdir "$LOCK_DIR" 2>/dev/null || refuse 75 "deploy already running (lock: storage/despachar.lock)"
+    # Only once this run owns it: a refused run must not release someone else's lock.
     trap release_lock EXIT
 }
 
@@ -275,7 +348,9 @@ revertir() {
     git cat-file -e "$sha^{commit}" 2>/dev/null || refuse 65 "unknown commit: $sha"
 
     # A migration that already ran stays in the database: going back would leave the code
-    # older than the schema.
+    # older than the schema. A renamed one counts (it runs again as new). An edited or deleted
+    # one does not: one that already ran is not run again, so the schema stays as it was, and
+    # deploy.yml reverts on its own exactly when previsualizar counted 0 added.
     [ -z "$(added_migrations "$sha" HEAD)" ] || refuse 65 "migrations in the release: revert by hand"
 
     printf 'reverting: %s -> %s\n' "$head" "$sha"

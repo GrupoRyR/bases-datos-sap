@@ -18,7 +18,7 @@
 #                                          of fetching and fast-forwarding. Only the dispatcher's
 #                                          `revertir` sets it, after checking that DEPLOY_REF is
 #                                          the previous release and the current one added no
-#                                          migrations.
+#                                          migrations (a renamed one counts as added).
 #   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
 #                                          dispatcher's `desplegar` sets it: the workflow runs
 #                                          `confirmar` only after its checks pass.
@@ -43,6 +43,22 @@
 # --hard`, before composer install, so a composer failure never leaves the old code with the new
 # .env. Secrets never pass through here: the user sets them with deploy/set-secret.sh.
 #
+# Output: the dispatcher runs this through an SSH connection the client may drop at any moment.
+# A write to that dead pipe would kill bash (SIGPIPE) or, with SIGPIPE ignored, fail under set -e,
+# and git or composer could die the same way: the deploy would stop halfway, maybe in
+# maintenance mode. So, before `artisan down`:
+#   - SIGPIPE and SIGHUP are ignored for the whole script and its commands;
+#   - stdout and stderr go through `tee -p -a storage/logs/deploy.log` (GNU coreutils >= 8.24):
+#     when the client's side dies, tee stops writing there but keeps reading and writing the
+#     file, so no command ever sees a broken pipe, and a run whose client went away can still be
+#     read there, each run under a "=== deploy <date>, pid <pid>" line. It holds no secrets: the
+#     output only names keys. Without `tee -p` there is no copy and the output goes out as before.
+#     Over 5 MB, the file is cut to its last 2 MB before a run appends (best effort);
+#   - `log` never fails, and on the way out `artisan up` runs before any logging.
+# stdout and stderr stay apart, and the dispatcher prints its own `previous:` and `deployed:`
+# lines, so what the workflow parses does not change; deploy.sh's last lines may reach the client
+# a moment after the dispatcher's next ones, since tee runs alongside.
+#
 # COMPOSER_BIN is used instead of COMPOSER because Composer reads the COMPOSER variable
 # as the name of the composer.json file.
 #
@@ -52,16 +68,22 @@
 
 set -euo pipefail
 
+# A dropped SSH client must not kill the deploy halfway: ignore SIGPIPE and SIGHUP (the children
+# inherit it). See "Output" above.
+trap '' PIPE HUP
+
 # Always work from the project root, wherever the script is called from.
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 PHP="${PHP:-php}"
 COMPOSER_BIN="${COMPOSER_BIN:-composer}"
+DEPLOY_LOG=storage/logs/deploy.log
 
 MODE="${DEPLOY_MODE:-}"
 
+# Never fails: a write error must not stop the deploy.
 log() {
-    printf '\n==> %s\n' "$1"
+    printf '\n==> %s\n' "$1" || true
 }
 
 if [ -n "$MODE" ] && [ "$MODE" != revert ]; then
@@ -84,9 +106,10 @@ write_release_file() { # <name> <sha>
     mv -f "storage/app/deploy/$1.tmp" "storage/app/deploy/$1"
 }
 
+# artisan up first, then the log line: nothing before it can keep the site in maintenance.
 bring_up() {
-    log "Bringing the application back up"
     "$PHP" artisan up || true
+    log "Application back up"
 }
 
 # The target's copy of deploy/aplicar-env.sh, while the check below runs it.
@@ -100,8 +123,46 @@ remove_check_applier() {
 }
 
 on_exit() {
-    remove_check_applier
     bring_up
+    remove_check_applier
+}
+
+# Keeps storage/logs/deploy.log from growing forever: over 5 MB, only its last 2 MB stay (temp file
+# and mv). Best effort: any failure leaves the file as it is.
+trim_output_copy() {
+    local size
+    [ -f "$DEPLOY_LOG" ] || return 0
+    size="$(wc -c <"$DEPLOY_LOG" | tr -d '[:space:]')" || return 0
+    [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt $((5 * 1024 * 1024)) ] || return 0
+    if tail -c $((2 * 1024 * 1024)) "$DEPLOY_LOG" >"$DEPLOY_LOG.tmp"; then
+        mv -f "$DEPLOY_LOG.tmp" "$DEPLOY_LOG"
+    else
+        rm -f "$DEPLOY_LOG.tmp"
+    fi
+} 2>/dev/null
+
+# Copies everything this script and its commands print into storage/logs/deploy.log, through
+# `tee -p`: when the client's pipe dies, tee stops writing to it but keeps reading and writing the
+# file, so no command here ever sees a broken pipe. A closed stdout or stderr is first pointed at
+# /dev/null, so tee always starts.
+keep_output_copy() {
+    { true 3>&1; } 2>/dev/null || exec >/dev/null
+    true 3>&2 || exec 2>/dev/null
+
+    # A tee without -p (coreutils before 8.24) would exit at once and break every write here.
+    if ! tee -p </dev/null >/dev/null 2>&1; then
+        log "tee -p is not available: no copy of this output in $DEPLOY_LOG"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$DEPLOY_LOG")" 2>/dev/null || true
+    trim_output_copy || true
+    if ! printf '\n=== deploy %s, pid %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$$" >>"$DEPLOY_LOG" 2>/dev/null; then
+        log "Cannot write $DEPLOY_LOG: no copy of this output"
+        return 0
+    fi
+
+    exec 2> >(tee -p -a "$DEPLOY_LOG" >&2) > >(tee -p -a "$DEPLOY_LOG")
 }
 
 # Checks <target>'s deploy/env-cambios and deploy/env-permitidas before HEAD moves, so a refused
@@ -134,6 +195,8 @@ check_env_changes() { # <target>
         exit "$status"
     fi
 }
+
+keep_output_copy
 
 # On the first install there is no vendor/ yet, so maintenance mode is not available.
 if [ -f vendor/autoload.php ]; then

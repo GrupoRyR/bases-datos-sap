@@ -66,15 +66,21 @@ function dispatcherGit(string $root, string $cwd, string ...$args): string
 
 /**
  * Commits the given files in the work clone, pushes them to origin/main and
- * returns the new sha.
+ * returns the new sha. A null content deletes the file.
  *
- * @param  array<string, string>  $files
+ * @param  array<string, string|null>  $files
  */
 function dispatcherPush(string $root, array $files, string $branch = 'main'): string
 {
     $work = "{$root}/work";
 
     foreach ($files as $path => $contents) {
+        if ($contents === null) {
+            unlink("{$work}/{$path}");
+
+            continue;
+        }
+
         if (! is_dir(dirname("{$work}/{$path}"))) {
             mkdir(dirname("{$work}/{$path}"), 0777, true);
         }
@@ -305,7 +311,7 @@ function dispatcherMarker(array $fx, string $name): ?string
  * the robot follows) on the commit before. Returns [previous, release].
  *
  * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
- * @param  array<string, string>  $files
+ * @param  array<string, string|null>  $files
  * @return array{0: string, 1: string}
  */
 function dispatcherRelease(array $fx, array $files): array
@@ -336,6 +342,66 @@ function dispatcherDeployScripts(array $fx, array $scripts = ['deploy.sh', 'apli
     foreach ($scripts as $script) {
         copy(base_path("deploy/{$script}"), "{$fx['app']}/deploy/{$script}");
     }
+}
+
+/**
+ * A process that keeps running until the test stops it, and its pid as bash sees it: Git for
+ * Windows' bash has pids of its own, so PHP's getmypid() would never look alive there.
+ *
+ * @return array{0: Process, 1: string}
+ */
+function dispatcherSleeper(string $bash): array
+{
+    $process = new Process([$bash, '-c', 'echo $$; exec sleep 600']);
+    $process->setTimeout(null);
+    $process->start();
+    $process->waitUntil(fn (string $type, string $output): bool => str_contains($output, "\n"));
+
+    return [$process, trim($process->getOutput())];
+}
+
+/** The pid of a bash process that already exited. */
+function dispatcherDeadPid(string $bash): string
+{
+    $process = new Process([$bash, '-c', 'echo $$']);
+    $process->mustRun();
+
+    return trim($process->getOutput());
+}
+
+/**
+ * Leaves storage/despachar.lock the way another run would: with its owner's pid (none for a
+ * lock left by the code before the pid file), <age> seconds old.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ */
+function dispatcherLock(array $fx, ?string $pid, int $age = 0): string
+{
+    $lock = "{$fx['app']}/storage/despachar.lock";
+    mkdir($lock);
+
+    if ($pid !== null) {
+        file_put_contents("{$lock}/pid", "{$pid}\n");
+    }
+
+    if ($age > 0) {
+        touch($lock, time() - $age);
+    }
+
+    return $lock;
+}
+
+/**
+ * A deploy script that runs <prefix> under the dispatcher, then does what the deploy stub does.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ */
+function dispatcherDeployWith(array $fx, string $prefix): string
+{
+    $path = "{$fx['root']}/deploy-with-".bin2hex(random_bytes(3));
+    file_put_contents($path, $prefix."\n".file_get_contents($fx['deploy']));
+
+    return $path;
 }
 
 /** Git marks its objects read-only, which blocks unlink() on Windows. */
@@ -372,6 +438,10 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    if (isset($this->sleeper)) {
+        $this->sleeper->stop(0);
+    }
+
     if (isset($this->fx)) {
         dispatcherRemove($this->fx['root']);
     }
@@ -483,6 +553,22 @@ it('counts the migrations a commit would add without migrating', function () {
         ->and($process->getErrorOutput())->toContain('env-cambios: no deploy/aplicar-env.sh on HEAD, not checked')
         ->and(dispatcherHead($this->fx))->toBe($before)
         ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('counts a migration renamed to a new timestamp as a new one', function () {
+    // Laravel tracks migrations by file name: the renamed file runs again as a new migration.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], [
+        'database/migrations/0001_01_01_000000_create_users_table.php' => null,
+        'database/migrations/2026_12_01_000001_create_users_table.php' => "<?php\n",
+    ]);
+
+    $process = dispatcherRun($this->fx, "previsualizar {$sha}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain("database/migrations/2026_12_01_000001_create_users_table.php\n")
+        ->and($process->getOutput())->toContain("migrations: 1\n")
+        ->and($process->getOutput())->not->toContain('0001_01_01_000000');
 });
 
 it('previews which allowed keys the env-cambios of a commit would change, by name only', function () {
@@ -959,19 +1045,146 @@ it('refuses to deploy while another deploy holds the lock', function () {
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
 });
 
-it('takes over a lock left by a deploy that died more than 30 minutes ago', function () {
+it('takes over a lock whose owner is no longer running, however young', function () {
     // With a forced-command key nobody can open a shell to remove a stale lock by hand.
     dispatcherRepos($this->fx);
     $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
-    mkdir("{$this->fx['app']}/storage/despachar.lock");
-    touch("{$this->fx['app']}/storage/despachar.lock", time() - 31 * 60);
+    $lock = dispatcherLock($this->fx, dispatcherDeadPid($this->fx['bash']));
 
     $process = dispatcherRun($this->fx, "desplegar {$sha}");
 
-    expect($process->getExitCode())->toBe(0)
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
         ->and($process->getErrorOutput())->toContain('stale lock')
         ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(is_dir($lock))->toBeFalse();
+});
+
+it('never takes over a lock whose owner is still running and whose pid file is under 2 hours old', function (int $pidAge) {
+    // A long deploy must never lose its lock to a second run. The folder's own age does not count.
+    dispatcherRepos($this->fx);
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
+    $lock = dispatcherLock($this->fx, $pid);
+    touch("{$lock}/pid", time() - $pidAge);
+    touch($lock, time() - 3 * 60 * 60);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe(75)
+        ->and($process->getErrorOutput())->toContain('already running')
+        ->and($process->getErrorOutput())->not->toContain('stale lock')
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(dispatcherLog($this->fx))->toBe('')
+        ->and(file_get_contents("{$lock}/pid"))->toBe("{$pid}\n");
+})->with([
+    'fresh pid file' => [0],
+    'pid file one hour old' => [60 * 60],
+]);
+
+it('takes over a lock whose pid file is over 2 hours old even if that pid answers', function () {
+    // lsphp workers and cron jobs of the account can reuse a dead owner's pid for hours.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
+    $lock = dispatcherLock($this->fx, $pid);
+    touch("{$lock}/pid", time() - 3 * 60 * 60);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getErrorOutput())->toContain('stale lock (its pid file is older than 120 minutes)')
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(is_dir($lock))->toBeFalse();
+});
+
+it('takes over a lock with no owner recorded only after 30 minutes', function (int $age, int $exit) {
+    // The code before the pid file left empty lock folders, and so does a run killed between
+    // its mkdir and writing its pid.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $lock = dispatcherLock($this->fx, null, $age);
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe($exit, $process->getErrorOutput())
+        ->and(is_dir($lock))->toBe($exit === 75);
+
+    if ($exit === 0) {
+        expect($process->getErrorOutput())->toContain('stale lock')
+            ->and(dispatcherHead($this->fx))->toBe($sha);
+    }
+})->with([
+    'younger than 30 minutes' => [29 * 60, 75],
+    'older than 30 minutes' => [31 * 60, 0],
+]);
+
+it('refuses while another run is taking over a stale lock', function () {
+    // Two runs that both find a dead owner: only the one that creates the takeover mark goes on.
+    dispatcherRepos($this->fx);
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $dead = dispatcherDeadPid($this->fx['bash']);
+    $lock = dispatcherLock($this->fx, $dead);
+    mkdir("{$lock}/takeover");
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($process->getExitCode())->toBe(75)
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(file_get_contents("{$lock}/pid"))->toBe("{$dead}\n")
+        ->and(is_dir("{$lock}/takeover"))->toBeTrue();
+});
+
+it('removes a takeover mark left by a killed run, so the next run takes the lock', function () {
+    // Nobody can remove it through the restricted key: without this, every run would get 75.
+    dispatcherRepos($this->fx);
+    $before = dispatcherHead($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $lock = dispatcherLock($this->fx, dispatcherDeadPid($this->fx['bash']));
+    mkdir("{$lock}/takeover");
+    touch("{$lock}/takeover", time() - 6 * 60);
+
+    $first = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($first->getExitCode())->toBe(75)
+        ->and($first->getErrorOutput())->toContain('removing a stale takeover mark')
+        ->and(dispatcherHead($this->fx))->toBe($before)
+        ->and(is_dir("{$lock}/takeover"))->toBeFalse();
+
+    $second = dispatcherRun($this->fx, "desplegar {$sha}");
+
+    expect($second->getExitCode())->toBe(0, $second->getErrorOutput())
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(is_dir($lock))->toBeFalse();
+});
+
+it('holds the lock under its own pid while it deploys', function () {
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    // The deploy script is a child of the dispatcher: $PPID is the dispatcher's pid.
+    $deploy = dispatcherDeployWith($this->fx, 'printf "%s %s\n" "$(cat storage/despachar.lock/pid)" "$PPID" > "$STUB_LOG.lock"');
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", ['DEPLOY_SCRIPT' => $deploy]);
+    [$recorded, $dispatcher] = explode(' ', trim((string) @file_get_contents("{$this->fx['log']}.lock"))) + ['', ''];
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($recorded)->toMatch('/^[1-9][0-9]*$/')
+        ->and($recorded)->toBe($dispatcher)
         ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+});
+
+it('leaves the lock alone at the end when it no longer owns it', function () {
+    // Its pid file says another run holds it now: removing it would free that run's lock.
+    dispatcherRepos($this->fx);
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    [$this->sleeper, $pid] = dispatcherSleeper($this->fx['bash']);
+    $deploy = dispatcherDeployWith($this->fx, "printf '%s\\n' {$pid} > storage/despachar.lock/pid");
+
+    $process = dispatcherRun($this->fx, "desplegar {$sha}", ['DEPLOY_SCRIPT' => $deploy]);
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and(file_get_contents("{$this->fx['app']}/storage/despachar.lock/pid"))->toBe("{$pid}\n");
 });
 
 it('refuses to deploy when puede-desplegar says no', function () {
@@ -1160,6 +1373,39 @@ it('refuses to revert a release that added migrations', function () {
         ->and(dispatcherHead($this->fx))->toBe($release)
         ->and(dispatcherLog($this->fx))->toBe('');
 });
+
+it('refuses to revert a release that renamed a migration to a new timestamp', function () {
+    // Git's rename detection would hide it from an "added" filter, but Laravel runs it as new.
+    dispatcherRepos($this->fx);
+    [$previous, $release] = dispatcherRelease($this->fx, [
+        'database/migrations/0001_01_01_000000_create_users_table.php' => null,
+        'database/migrations/2026_12_01_000001_create_users_table.php' => "<?php\n",
+    ]);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(65)
+        ->and($process->getErrorOutput())->toContain('migrations in the release: revert by hand')
+        ->and(dispatcherHead($this->fx))->toBe($release)
+        ->and(dispatcherLog($this->fx))->toBe('');
+});
+
+it('reverts a release that only edited or deleted a migration', function (array $files) {
+    // A migration that already ran is not run again, so the schema is what it was: the
+    // workflow's automatic revert (previsualizar counted 0 added) must go through.
+    dispatcherRepos($this->fx);
+    [$previous] = dispatcherRelease($this->fx, $files);
+
+    $process = dispatcherRun($this->fx, "revertir {$previous}");
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain("reverted: {$previous}\n")
+        ->and(dispatcherHead($this->fx))->toBe($previous)
+        ->and(dispatcherLog($this->fx))->toBe("revert {$previous}\n");
+})->with([
+    'edited' => [['database/migrations/0001_01_01_000000_create_users_table.php' => "<?php // changed\n"]],
+    'deleted' => [['database/migrations/0001_01_01_000000_create_users_table.php' => null]],
+]);
 
 it('refuses to revert while a deploy holds the lock', function () {
     dispatcherRepos($this->fx);
@@ -1425,4 +1671,92 @@ it('restores the previous .env in a revert before composer install', function ()
         ->and(is_file("{$app}/storage/app/deploy/env.previous"))->toBeFalse()
         ->and(dispatcherLog($this->fx))->toContain('install')
         ->and(dispatcherLog($this->fx))->not->toContain('migrate');
+});
+
+it('finishes the deploy and brings the site back up when the client goes away', function (string $redirect) {
+    // sshd hands deploy.sh the client's pipe: a dropped connection must not stop it halfway or
+    // leave the site in maintenance mode.
+    dispatcherRepos($this->fx);
+    $app = $this->fx['app'];
+    dispatcherDeployScripts($this->fx);
+    // With vendor/ the deploy enters maintenance mode.
+    mkdir("{$app}/vendor");
+    file_put_contents("{$app}/vendor/autoload.php", "<?php\n");
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $script = [
+        // The reader stops right after `artisan down`, like a client that went away.
+        'reader gone after artisan down' => 'bash deploy/deploy.sh | sed -n "/artisan down/q"; echo "deploy exit: ${PIPESTATUS[0]}" >&2',
+        'stdout closed' => 'bash deploy/deploy.sh >&-; echo "deploy exit: $?" >&2',
+    ][$redirect];
+
+    $process = new Process([$this->fx['bash'], '-c', $script], $app, [
+        ...dispatcherGitEnv($this->fx['root']),
+        'PHP' => $this->fx['php'],
+        'COMPOSER_BIN' => $this->fx['php'],
+        'STUB_LOG' => $this->fx['log'],
+    ]);
+    $process->setTimeout(60);
+    $process->run();
+    $calls = explode("\n", trim(dispatcherLog($this->fx)));
+    $copy = (string) @file_get_contents("{$app}/storage/logs/deploy.log");
+
+    expect($process->getErrorOutput())->toContain('deploy exit: 0')
+        ->and($calls[0])->toBe('artisan down --retry=60')
+        ->and($calls)->toContain('artisan migrate --force')
+        ->and($calls)->toContain('artisan optimize')
+        // The last thing it did: the site is up again.
+        ->and(end($calls))->toBe('artisan up')
+        ->and(dispatcherHead($this->fx))->toBe($sha)
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        // A copy of the whole run, for when nobody saw it.
+        ->and($copy)->toContain('=== deploy ')
+        ->and($copy)->toContain('php stub: artisan down --retry=60')
+        ->and($copy)->toContain('Running database migrations')
+        ->and($copy)->toContain('php stub: artisan up')
+        ->and($copy)->toContain('Deploy finished');
+})->with([
+    'reader gone after artisan down',
+    'stdout closed',
+]);
+
+it('appends each run to the copy of its output', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx);
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    // The retry of a deploy that died halfway.
+    unlink("{$this->fx['app']}/storage/app/deploy/deployed");
+    $retry = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    $copy = (string) file_get_contents("{$this->fx['app']}/storage/logs/deploy.log");
+
+    expect($deploy->getExitCode())->toBe(0, $deploy->getErrorOutput())
+        ->and($retry->getExitCode())->toBe(0, $retry->getErrorOutput())
+        ->and(substr_count($copy, '=== deploy '))->toBe(2)
+        ->and(substr_count($copy, 'Deploy finished'))->toBe(2)
+        // The dispatcher's own lines stay on its stdout, for the workflow.
+        ->and($deploy->getOutput())->toContain("deployed: {$sha}\n")
+        ->and($copy)->not->toContain('deployed: ');
+});
+
+it('cuts the copy of its output to its last 2 MB once it passes 5 MB', function () {
+    dispatcherRepos($this->fx);
+    dispatcherDeployScripts($this->fx);
+    $env = ['DEPLOY_SCRIPT' => 'deploy/deploy.sh', 'COMPOSER_BIN' => $this->fx['php']];
+    $log = "{$this->fx['app']}/storage/logs/deploy.log";
+    file_put_contents($log, "OLD_HEAD_7f3\n".str_repeat("old line\n", intdiv(6 * 1024 * 1024, 9))."OLD_TAIL_7f3\n");
+    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+
+    $deploy = dispatcherRun($this->fx, "desplegar {$sha}", $env);
+    clearstatcache();
+    $copy = (string) file_get_contents($log);
+
+    expect($deploy->getExitCode())->toBe(0, $deploy->getErrorOutput())
+        ->and(filesize($log))->toBeLessThan(3 * 1024 * 1024)
+        ->and($copy)->not->toContain('OLD_HEAD_7f3')
+        ->and($copy)->toContain('OLD_TAIL_7f3')
+        ->and($copy)->toContain('Deploy finished')
+        ->and(is_file("{$log}.tmp"))->toBeFalse();
 });

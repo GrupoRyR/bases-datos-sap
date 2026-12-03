@@ -54,12 +54,14 @@ function envFixture(string $bash): array
 
     file_put_contents("{$root}/app/deploy/env-permitidas", ENV_TEST_ALLOWLIST);
 
-    // Also notes whether the deploy lock is held while artisan runs (set-secret.sh must hold it).
+    // Also notes whether the deploy lock is held while artisan runs (set-secret.sh must hold it),
+    // and the pid it holds it under next to set-secret.sh's own ($PPID: artisan is its child).
     file_put_contents("{$root}/php-stub", <<<'BASH'
         #!/usr/bin/env bash
         printf '%s\n' "$*" >> "$STUB_LOG"
         if [ -d storage/despachar.lock ]; then
             printf 'lock held\n' >> "$STUB_LOG.lock"
+            printf '%s %s\n' "$(cat storage/despachar.lock/pid 2>/dev/null)" "$PPID" >> "$STUB_LOG.owner"
         fi
 
         BASH);
@@ -154,6 +156,55 @@ function envRemove(string $path): void
     rmdir($path);
 }
 
+/**
+ * A bash process that keeps running until the test stops it, and its pid as bash sees it (Git
+ * for Windows' bash has pids of its own). With $alive false, the pid of one that already exited.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, log: string}  $fx
+ * @return array{0: ?Process, 1: string}
+ */
+function envOwner(array $fx, bool $alive): array
+{
+    if (! $alive) {
+        $process = new Process([$fx['bash'], '-c', 'echo $$']);
+
+        return [null, trim($process->mustRun()->getOutput())];
+    }
+
+    $process = new Process([$fx['bash'], '-c', 'echo $$; exec sleep 600']);
+    $process->setTimeout(null);
+    $process->start();
+    $process->waitUntil(fn (string $type, string $output): bool => str_contains($output, "\n"));
+
+    return [$process, trim($process->getOutput())];
+}
+
+/**
+ * Leaves the deploy lock the way another run would: with its owner's pid (none for a lock left
+ * by the code before the pid file), <age> seconds old, its pid file <pidAge> seconds old.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, log: string}  $fx
+ */
+function envLock(array $fx, ?string $pid, int $age = 0, int $pidAge = 0): string
+{
+    $lock = "{$fx['app']}/storage/despachar.lock";
+    mkdir($lock, 0777, true);
+
+    if ($pid !== null) {
+        file_put_contents("{$lock}/pid", "{$pid}\n");
+
+        if ($pidAge > 0) {
+            touch("{$lock}/pid", time() - $pidAge);
+        }
+    }
+
+    if ($age > 0) {
+        touch($lock, time() - $age);
+    }
+
+    return $lock;
+}
+
 beforeEach(function () {
     $bash = envBash();
 
@@ -165,6 +216,10 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    if (isset($this->sleeper)) {
+        $this->sleeper->stop(0);
+    }
+
     if (isset($this->fx)) {
         envRemove($this->fx['root']);
     }
@@ -452,6 +507,12 @@ describe('set-secret.sh', function () {
             // The deploy lock was held for the writes and config:cache, and released at the end.
             ->and((string) @file_get_contents("{$this->fx['log']}.lock"))->toBe("lock held\n")
             ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+
+        // Under its own pid, the same way the dispatcher holds it.
+        [$recorded, $self] = explode(' ', trim((string) @file_get_contents("{$this->fx['log']}.owner"))) + ['', ''];
+
+        expect($recorded)->toMatch('/^[1-9][0-9]*$/')
+            ->and($recorded)->toBe($self);
     });
 
     it('refuses while a deploy holds the lock, before asking for the value', function () {
@@ -470,17 +531,72 @@ describe('set-secret.sh', function () {
             ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
     });
 
-    it('takes over a deploy lock older than 30 minutes, like the dispatcher', function () {
+    it('takes over a deploy lock like the dispatcher: dead owner, pid file over 2 hours old, or no owner after 30 minutes', function (string $owner, int $age, int $pidAge) {
         envPut($this->fx, '.env', ENV_TEST_DOTENV);
-        mkdir("{$this->fx['app']}/storage/despachar.lock", 0777, true);
-        touch("{$this->fx['app']}/storage/despachar.lock", time() - 31 * 60);
+        $pid = null;
+
+        if ($owner === 'dead') {
+            $pid = envOwner($this->fx, false)[1];
+        } elseif ($owner === 'live') {
+            [$this->sleeper, $pid] = envOwner($this->fx, true);
+        }
+
+        $lock = envLock($this->fx, $pid, $age, $pidAge);
 
         $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
 
         expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
             ->and($process->getErrorOutput())->toContain('stale lock')
             ->and($process->getOutput())->toContain("FAKE_SECRET: cambia\n")
-            ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeFalse();
+            ->and(is_dir($lock))->toBeFalse();
+    })->with([
+        'owner no longer running' => ['dead', 0, 0],
+        'live pid, pid file three hours old' => ['live', 0, 3 * 60 * 60],
+        'no owner, older than 30 minutes' => ['none', 31 * 60, 0],
+    ]);
+
+    it('respects a deploy lock like the dispatcher: live owner with a pid file under 2 hours old, or no owner for 30 minutes', function (string $owner, int $age, int $pidAge) {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        $pid = null;
+
+        if ($owner === 'live') {
+            [$this->sleeper, $pid] = envOwner($this->fx, true);
+        }
+
+        $lock = envLock($this->fx, $pid, $age, $pidAge);
+
+        $process = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
+
+        expect($process->getExitCode())->toBe(75)
+            ->and($process->getErrorOutput())->toContain('a deploy is running')
+            ->and($process->getErrorOutput())->not->toContain('stale lock')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_file($this->fx['log']))->toBeFalse()
+            ->and(is_dir($lock))->toBeTrue()
+            ->and(envGet($this->fx, 'storage/despachar.lock/pid'))->toBe($pid === null ? null : "{$pid}\n");
+    })->with([
+        'live owner, folder three hours old, pid file one hour old' => ['live', 3 * 60 * 60, 60 * 60],
+        'no owner, younger than 30 minutes' => ['none', 29 * 60, 0],
+    ]);
+
+    it('removes a takeover mark left by a killed run, like the dispatcher', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        $lock = envLock($this->fx, envOwner($this->fx, false)[1]);
+        mkdir("{$lock}/takeover");
+        touch("{$lock}/takeover", time() - 6 * 60);
+
+        $first = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
+
+        expect($first->getExitCode())->toBe(75)
+            ->and($first->getErrorOutput())->toContain('removing a stale takeover mark')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_dir("{$lock}/takeover"))->toBeFalse();
+
+        $second = envRun($this->fx, ['deploy/set-secret.sh', 'FAKE_SECRET'], "zz-new\nzz-new\n");
+
+        expect($second->getExitCode())->toBe(0, $second->getErrorOutput())
+            ->and($second->getOutput())->toContain("FAKE_SECRET: cambia\n")
+            ->and(is_dir($lock))->toBeFalse();
     });
 
     it('appends a secret that is not in .env yet and keeps the mode of .env', function () {
