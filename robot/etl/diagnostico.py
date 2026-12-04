@@ -9,7 +9,12 @@ por grupo del socio (proveedores activos por prefijo EM, PN, PE u OTRO; INACTIVO
 cuántos socios y cuentas hay, cuántas con número, cuántos con varias o con cuenta por defecto
 (cuentas_bancarias) y cuántas con la columna cifrada llena (cuentas_bancarias_cifradas, aparte
 porque el nombre de esa columna no está confirmado). Solo conteos: ningún número, banco ni
-código de socio. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+código de socio. También cuenta cómo están las cuentas de los empleados en OHEM
+(cuentas_empleados, orden 20261204-bases-sap-031): empleados, activos y retirados, cuántos
+con cuenta en claro o cifrada y con banco, cuántos ligados a un socio por BPLink o
+U_HBT_CardCode (a un proveedor EM, a otro socio o a un código sin socio) y cuántos
+proveedores EM activos no tienen empleado. Solo conteos: ni cuenta, ni cédula, ni nombre,
+ni código. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
 entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
@@ -30,6 +35,8 @@ se repite la consulta, basta con volver a correr el diagnóstico.
         grupo;socios;socios_con_cuenta;socios_varias_cuentas;cuentas;cuentas_con_numero;
         socios_con_defecto;socios_con_defecto_cifrada
     _DIAGNOSTICO\\<EMPRESA>\\cuentas_bancarias_cifradas\\aaaa-mm-dd_hhmm.csv  grupo;cuentas;cuentas_cifradas
+    _DIAGNOSTICO\\<EMPRESA>\\cuentas_empleados\\aaaa-mm-dd_hhmm.csv
+        una fila con los conteos de queries/diagnostico/cuentas_empleados.sql
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -63,6 +70,8 @@ CUENTAS_BANCARIAS = "cuentas_bancarias"
 CONSULTA_CUENTAS_BANCARIAS = "diagnostico/cuentas_bancarias.sql"
 CUENTAS_CIFRADAS = "cuentas_bancarias_cifradas"
 CONSULTA_CUENTAS_CIFRADAS = "diagnostico/cuentas_bancarias_cifradas.sql"
+CUENTAS_EMPLEADOS = "cuentas_empleados"
+CONSULTA_CUENTAS_EMPLEADOS = "diagnostico/cuentas_empleados.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -120,6 +129,8 @@ class Diagnostico:
     cuentas_bancarias: dict[str, dict[str, int]] = field(default_factory=dict)
     # Empresa -> (cuentas con la columna cifrada llena, cuentas) de cuentas_bancarias_cifradas.
     cuentas_cifradas: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Empresa -> columna -> conteo de cuentas_empleados (si salió bien).
+    cuentas_empleados: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -157,6 +168,7 @@ class Diagnostico:
             self._fallo(p, exc)
         self._leer_cxp_por_cuenta(conn, empresa, esquema_db)
         self._leer_cuentas_bancarias(conn, empresa, esquema_db)
+        self._leer_cuentas_empleados(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
@@ -215,6 +227,16 @@ class Diagnostico:
 
         self._leer_conteos(conn, empresa, esquema_db, CUENTAS_BANCARIAS, CONSULTA_CUENTAS_BANCARIAS, por_grupo)
         self._leer_conteos(conn, empresa, esquema_db, CUENTAS_CIFRADAS, CONSULTA_CUENTAS_CIFRADAS, cifradas)
+
+    def _leer_cuentas_empleados(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cómo están las cuentas de los empleados en OHEM y cómo se ligan a su proveedor EM
+        (orden 20261204-bases-sap-031). Una fila de conteos; ningún valor de OHEM."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            [fila] = datos
+            self.cuentas_empleados[empresa] = {c: int(v) for c, v in zip(columnas, fila)}
+
+        self._leer_conteos(conn, empresa, esquema_db, CUENTAS_EMPLEADOS, CONSULTA_CUENTAS_EMPLEADOS, conteos)
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
@@ -327,6 +349,11 @@ class Diagnostico:
                 log.info(
                     "Cuentas bancarias cifradas %s (filas de OCRB con la columna cifrada no vacía): "
                     "%d de %d cuentas.", empresa, cifradas, total,
+                )
+            if empresa in self.cuentas_empleados:
+                log.info(
+                    "Cuentas de empleados %s (OHEM, solo conteos): %s.",
+                    empresa, ", ".join(f"{c}={n}" for c, n in self.cuentas_empleados[empresa].items()),
                 )
         for empresa, conteos in self.fechas_produccion.items():
             log.info(

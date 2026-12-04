@@ -651,9 +651,24 @@ def columnas_sensibles(sql: str) -> list[str]:
     return encontradas
 
 
+# Única excepción: el diagnóstico de cuentas de empleados (orden 20261204-bases-sap-031) mide
+# dentro de HANA si el banco y la cuenta de OHEM están llenos; solo conteos salen. Cédula,
+# salario y lo demás siguen prohibidos ahí también (y test_diagnostico.py revisa que no
+# nombre govID ni EnGovID).
+PERMITIDAS_POR_CONSULTA: dict[str, frozenset[str]] = {
+    "diagnostico/cuentas_empleados.sql": frozenset({"bankCode", "bankAcount"}),
+}
+
+
 @pytest.mark.parametrize("ruta", ARCHIVOS, ids=_id)
 def test_ninguna_consulta_trae_columnas_sensibles_de_empleados_o_usuarios(ruta: Path):
-    assert columnas_sensibles(_texto(ruta)) == []
+    permitidas = PERMITIDAS_POR_CONSULTA.get(_id(ruta), frozenset())
+    assert [c for c in columnas_sensibles(_texto(ruta)) if c not in permitidas] == []
+
+
+def test_la_excepcion_de_empleados_solo_permite_banco_y_cuenta():
+    assert set().union(*PERMITIDAS_POR_CONSULTA.values()) <= {"bankCode", "bankAcount"}
+    assert columnas_sensibles(_texto(QUERIES / "diagnostico" / "cuentas_empleados.sql")) != []
 
 
 @pytest.mark.parametrize("sql, esperadas", [
