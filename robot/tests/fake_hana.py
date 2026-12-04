@@ -207,6 +207,18 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                       "codigo_hbt_sin_socio", "proveedores_em_activos", "proveedores_em_sin_empleado"),
                      (120, 95, 25, 90, 0, 88, 30, 28, 1, 1, 40, 35, 3, 2, 60, 20))),
         ],
+        # Configuración de pagos (pedido de Tesorería 20261204-tesoreria-008), inventada.
+        "diagnostico/series_pago_efectuado": [
+            {"serie": 101, "nombre_serie": "Primaria", "indicador": "2026", "bloqueada": "N"},
+            {"serie": 102, "nombre_serie": "Manual", "indicador": "Default", "bloqueada": "Y"},
+        ],
+        "diagnostico/series_pago_efectuado_defecto": [{"serie_por_defecto": 101}],
+        "diagnostico/bancos_propios": [
+            {"banco": "BCO1", "nombre_banco": "Banco Uno", "cuenta_mayor": "11100501",
+             "nombre_cuenta_mayor": "Banco Uno corriente", "cuentas": 1},
+            {"banco": "BCO2", "nombre_banco": "Banco Dos", "cuenta_mayor": "11100502",
+             "nombre_cuenta_mayor": "Banco Dos ahorros", "cuentas": 2},
+        ],
         # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
         "diagnostico/produccion_fechas": [
             {"relacion": "igual", "documentos": 4}, {"relacion": "un_dia_antes", "documentos": 21},

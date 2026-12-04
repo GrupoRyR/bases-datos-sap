@@ -39,7 +39,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
-              "cuentas_bancarias_cifradas", "cuentas_empleados", "produccion_fechas", "produccion_fecha_real"]
+              "cuentas_bancarias_cifradas", "cuentas_empleados", "series_pago_efectuado",
+              "series_pago_efectuado_defecto", "bancos_propios", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
@@ -803,3 +804,167 @@ def test_cuentas_empleados_en_sqlite_cuentan_sin_sacar_valores():
     ])
     filas = con.execute(SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")).fetchall()
     assert filas == [(5, 3, 1, 3, 1, 3, 3, 1, 1, 1, 3, 2, 1, 0, 3, 1)]
+
+
+# --- Configuración de pagos para el DTW de Tesorería (pedido 20261204-tesoreria-008, orden
+# 20261204-bases-sap-037): series del pago efectuado (NNM1 y su serie por defecto en ONNM) y
+# bancos propios con su cuenta de mayor (DSC1), sin el número de cuenta. Las dos empresas.
+
+SERIES_PAGO = "diagnostico/series_pago_efectuado"
+SERIES_DEFECTO = "diagnostico/series_pago_efectuado_defecto"
+BANCOS_PROPIOS = "diagnostico/bancos_propios"
+SQL_SERIES_PAGO = CONSULTAS / "series_pago_efectuado.sql"
+SQL_SERIES_DEFECTO = CONSULTAS / "series_pago_efectuado_defecto.sql"
+SQL_BANCOS_PROPIOS = CONSULTAS / "bancos_propios.sql"
+COLUMNAS_SERIES_PAGO = ["serie", "nombre_serie", "indicador", "bloqueada"]
+COLUMNAS_SERIES_DEFECTO = ["serie_por_defecto"]
+COLUMNAS_BANCOS_PROPIOS = ["banco", "nombre_banco", "cuenta_mayor", "nombre_cuenta_mayor", "cuentas"]
+# Números de cuenta (en claro, cifrados o IBAN) que no se nombran en ninguna parte del archivo.
+PROHIBIDAS_BANCOS = ("Account", "EnAccount", "IBAN", "DfltAcct", "EnDfltAcct", "EncryptIV", "SwiftNum",
+                     "Branch", "UsrNumber1")
+
+
+def _lineas_pagos(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog)
+            if t.startswith(("Series de pago efectuado", "Serie por defecto", "Bancos propios"))]
+
+
+def test_configuracion_de_pagos_en_las_dos_empresas_con_sus_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        for parte in (SERIES_PAGO, SERIES_DEFECTO, BANCOS_PROPIOS):
+            assert [x.tipo for x in e.hana.de(empresa, parte=parte)] == ["todo"]
+        base = e.csv_dir / "_DIAGNOSTICO" / empresa
+        assert (base / "series_pago_efectuado" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_SERIES_PAGO), "101;Primaria;2026;N", "102;Manual;Default;Y",
+        ]
+        assert (base / "series_pago_efectuado_defecto" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == ["serie_por_defecto", "101"]
+        assert (base / "bancos_propios" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_BANCOS_PROPIOS),
+            "BCO1;Banco Uno;11100501;Banco Uno corriente;1",
+            "BCO2;Banco Dos;11100502;Banco Dos ahorros;2",
+        ]
+        resumen = _resumen(e)
+        for parte, filas in (("series_pago_efectuado", "2"), ("series_pago_efectuado_defecto", "1"),
+                             ("bancos_propios", "2")):
+            f = _fila(resumen, empresa, parte)
+            assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", filas, "", "")
+    assert _lineas_pagos(caplog) == [
+        texto for empresa in ("SGX", "SDC") for texto in (
+            f"Series de pago efectuado {empresa} (NNM1, objeto 46): 101 Primaria (indicador 2026, "
+            "bloqueada N), 102 Manual (indicador Default, bloqueada Y).",
+            f"Serie por defecto de pago efectuado {empresa} (ONNM, objeto 46): 101.",
+            f"Bancos propios {empresa} (DSC1, sin número de cuenta): 3 cuentas; banco y cuenta de mayor: "
+            "BCO1=11100501, BCO2=11100502.",
+        )
+    ]
+    revisar_fases(e.linea)
+
+
+def test_serie_por_defecto_que_falla_no_tumba_las_series_ni_los_bancos(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", SERIES_DEFECTO))
+    e.hana.texto_de_falla = "invalid column name 'DfltSeries'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX series_pago_efectuado_defecto: Error ejecutando la consulta "
+                                      "'SGX series_pago_efectuado_defecto'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "series_pago_efectuado_defecto")["error"].startswith("Error ejecutando")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "series_pago_efectuado_defecto").exists()
+    for parte in ("series_pago_efectuado", "bancos_propios", "produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert [t.split(" (")[0] for t in _lineas_pagos(caplog)] == [
+        "Series de pago efectuado SGX", "Bancos propios SGX",
+    ]
+
+
+def test_bancos_propios_inesperados_quedan_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][BANCOS_PROPIOS][0]["cuentas"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX bancos_propios")]
+    assert _fila(_resumen(e), "SGX", "produccion_fecha_real")["error"] == ""
+    assert not [t for t in _lineas_pagos(caplog) if t.startswith("Bancos propios")]
+
+
+def _revisar_columnas(ruta: Path, columnas: list[str]) -> tuple[str, str]:
+    texto = ruta.read_text(encoding="utf-8")
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == columnas
+    assert not re.search(r"SELECT\s+\*", codigo)
+    return texto, codigo
+
+
+def test_series_de_pago_solo_traen_serie_nombre_indicador_y_bloqueo_del_objeto_46():
+    _, codigo = _revisar_columnas(SQL_SERIES_PAGO, COLUMNAS_SERIES_PAGO)
+    assert re.search(r'"ObjectCode"\s*=\s*\'46\'', codigo)
+    assert re.findall(r'\bFROM\s+"(\w+)"', codigo) == ["NNM1"]
+    texto, codigo = _revisar_columnas(SQL_SERIES_DEFECTO, COLUMNAS_SERIES_DEFECTO)
+    assert re.search(r'"ObjectCode"\s*=\s*\'46\'', codigo)
+    assert re.findall(r'\bFROM\s+"(\w+)"', codigo) == ["ONNM"]
+    # ONNM no está en el catálogo de columnas (el robot no la leía): su columna se valida.
+    assert "VALIDAR CON DATOS REALES" in texto.split("SELECT")[0]
+
+
+def test_bancos_propios_no_nombran_el_numero_de_cuenta():
+    texto, codigo = _revisar_columnas(SQL_BANCOS_PROPIOS, COLUMNAS_BANCOS_PROPIOS)
+    for prohibida in PROHIBIDAS_BANCOS:
+        assert not re.search(rf"\b{prohibida}\b", codigo), prohibida
+    # Ni en los comentarios se nombra la columna del número, salvo para decir que no se lee.
+    assert not re.search(r'"Account"', texto)
+
+
+def test_series_de_pago_en_sqlite():
+    """Series inventadas: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "NNM1" ("ObjectCode" TEXT, "Series" INT, "SeriesName" TEXT, "Indicator" TEXT,
+            "Locked" TEXT, "NextNumber" INT);
+        CREATE TABLE "ONNM" ("ObjectCode" TEXT, "DfltSeries" INT, "AutoKey" INT);
+    """)
+    con.executemany('INSERT INTO "NNM1" VALUES (?, ?, ?, ?, ?, ?)', [
+        ("46", 202, "Manual", "Default", "Y", 1), ("13", 7, "Factura", "2026", "N", 900),
+        ("46", 201, "Primaria", "2026", "N", 55), ("24", 9, "PagoRec", "2026", "N", 10),
+    ])
+    con.executemany('INSERT INTO "ONNM" VALUES (?, ?, ?)', [("46", 201, 56), ("13", 7, 901)])
+    assert con.execute(SQL_SERIES_PAGO.read_text(encoding="utf-8")).fetchall() == [
+        (201, "Primaria", "2026", "N"), (202, "Manual", "Default", "Y"),
+    ]
+    assert con.execute(SQL_SERIES_DEFECTO.read_text(encoding="utf-8")).fetchall() == [(201,)]
+
+
+def test_bancos_propios_en_sqlite_agrupan_sin_sacar_el_numero():
+    """Bancos y cuentas inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "DSC1" ("BankCode" TEXT, "Account" TEXT, "GLAccount" TEXT, "Country" TEXT);
+        CREATE TABLE "ODSC" ("BankCode" TEXT, "BankName" TEXT, "CountryCod" TEXT);
+        CREATE TABLE "OACT" ("AcctCode" TEXT, "AcctName" TEXT);
+    """)
+    con.executemany('INSERT INTO "DSC1" VALUES (?, ?, ?, ?)', [
+        ("B1", "num-1", "1110", "CO"), ("B1", "num-2", "1110", "CO"),   # dos cuentas, una de mayor
+        ("B2", "num-3", "1120", "CO"),
+        ("B3", "num-4", None, "CO"),                                     # sin cuenta de mayor
+    ])
+    con.executemany('INSERT INTO "ODSC" VALUES (?, ?, ?)', [
+        ("B1", "Banco Uno", "CO"), ("B1", "Banco Uno de afuera", "US"),  # mismo código, otro país
+        ("B2", "Banco Dos", "CO"),                                       # B3 sin fila en ODSC
+    ])
+    con.executemany('INSERT INTO "OACT" VALUES (?, ?)', [("1110", "Bancos uno"), ("1120", "Bancos dos")])
+    filas = con.execute(SQL_BANCOS_PROPIOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        ("B1", "Banco Uno", "1110", "Bancos uno", 2),
+        ("B2", "Banco Dos", "1120", "Bancos dos", 1),
+        ("B3", None, None, None, 1),
+    ]
+    assert not any(str(v).startswith("num-") for f in filas for v in f)
