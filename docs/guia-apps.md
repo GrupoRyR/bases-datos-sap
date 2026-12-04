@@ -6,7 +6,7 @@ El detalle de la API está en [`contrato-robot.md`](contrato-robot.md) §7; el a
 
 ## Ruta rápida
 
-1. Pídele a TI el **usuario MySQL de solo lectura** de tu app (permiso en `maestros_sap`, `cartera_sap`, `ventas_sap` o las que uses) y la **llave de la API** de tu app.
+1. Pídele a TI el **usuario MySQL de solo lectura** de tu app (permiso en `maestros_sap`, `cartera_sap`, `ventas_sap`, `empleados_sap` o las que uses) y la **llave de la API** de tu app.
 2. Agrega la conexión de Laravel y lee las vistas `v_*` (sección 1).
 3. Pon el botón «Actualizar datos» en cada pantalla, diciendo qué actualiza (sección 2).
 4. Muestra «Datos actualizados a las 10:42» con `GET /api/v1/estado` (sección 2.4).
@@ -18,7 +18,7 @@ El detalle de la API está en [`contrato-robot.md`](contrato-robot.md) §7; el a
 | Qué | Para qué |
 |---|---|
 | Usuario MySQL de solo lectura, uno por app | Leer las vistas. Si se corta uno, las demás apps siguen. |
-| Permiso solo en las bases que usa la app | `maestros_sap` (clientes, artículos, catálogos…), `cartera_sap` (cartera y fotos diarias), `ventas_sap` (líneas de facturas y notas crédito, pedidos abiertos y producción de Segurex). |
+| Permiso solo en las bases que usa la app | `maestros_sap` (clientes, artículos, catálogos…), `cartera_sap` (cartera y fotos diarias), `ventas_sap` (líneas de facturas y notas crédito, pedidos abiertos y producción de Segurex), `empleados_sap` (solo empleados de Segurex, para SGX Gastos). |
 | Si la app no está en GoDaddy: su IP fija | TI abre MySQL remoto solo para esa IP, con conexión cifrada (SSL). |
 
 cPanel da permisos por base, no por tabla, así que el usuario también podría ver las tablas. **Lee siempre las vistas**, nunca las tablas: las tablas pueden cambiar y las vistas no.
@@ -117,6 +117,7 @@ Nunca escribas en estas bases: el usuario es de solo lectura y los datos los pon
 | | `v_produccion_carga_planta`, `v_produccion_costos` (solo SGX) | sin llave |
 | | `v_produccion_despiece`, `v_produccion_rutas` (solo SGX) | sin llave |
 | | `v_produccion_costeo_teorico` (solo SGX) | `codigo_articulo` |
+| `empleados_sap` | `v_empleados` (solo SGX, para SGX Gastos) | `codigo` |
 
 Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11, §12 y §14), con estas reglas:
 
@@ -128,6 +129,16 @@ Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11, §12 y §14
 - **`v_cartera_fotos`**: la foto de cada día con `dias` contados a la `fecha_corte`. Úsala para la circularización y el histórico.
 - Una vista solo crece: se agregan columnas al final, nunca se renombra ni se quita una. Lista tus columnas (`get([...])`), no uses `select *`.
 - Clientes, contactos y cartera tienen datos personales (Ley 1581 de 2012): muéstralos solo a quien los necesite.
+
+#### `v_empleados` (`empleados_sap`)
+
+Los empleados de Segurex para SGX Gastos: los proveedores de `SGX` cuyo código empieza por `EM` (mayúsculas), con solo `empresa`, `codigo`, `nombre`, `nit`, `tipo_documento` y `activo`, en ese orden. Sale de `proveedores` de MAESTROS y cambia con él: un empleado inactivo en SAP queda con `activo = 0`, y `tipo_documento` es `null` hasta que el robot lo envíe.
+
+- Vive sola en su base, `empleados_sap`, porque cPanel da permisos por base: el usuario de solo lectura de SGX Gastos tiene permiso solo ahí y no ve el resto de MAESTROS (correos, teléfonos, clientes).
+- La vista lee `maestros_sap` con los permisos de quien la creó (la app), así que ese usuario no necesita permiso en `maestros_sap`.
+- Es `SQL SECURITY DEFINER`: si en cPanel se renombra o se borra el usuario MySQL de la app (Bases de datos SAP), la vista falla con «definer does not exist» hasta que se recrea. En producción se recrea con una migración nueva, o revirtiendo y volviendo a correr solo su migración (`2026_11_02_000022`); nunca con `migrate:refresh`.
+- En tu app, una conexión `sap_empleados` como las de 1.2, con `'database' => env('SAP_DB_EMPLEADOS', 'empleados_sap')`.
+- `nombre`, `nit` y `tipo_documento` son datos personales (Ley 1581 de 2012): muéstralos solo a quien llena o aprueba la solicitud de pago.
 
 #### `v_ventas` (`ventas_sap`)
 

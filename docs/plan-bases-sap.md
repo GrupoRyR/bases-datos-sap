@@ -78,6 +78,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 - **Bases en GoDaddy**, porque cPanel da permisos por base y no por tabla:
   - `bases_sap`: la app (solicitudes, corridas, usuarios del panel, apps conectadas, auditoría).
   - Una base por conjunto que va a MySQL: `maestros_sap`, `cartera_sap` y `ventas_sap`. Cada app recibe permiso solo en las que usa.
+  - Bases de una sola app, solo con vistas que leen las de los conjuntos (decidido el 2026-12-04): `empleados_sap` (`v_empleados`, para SGX Gastos) y `tesoreria_sap` (para Tesorería).
 - **Un usuario MySQL de solo lectura por app y por agente**, para poder cortar uno sin tocar los demás. Cada app tiene además su propia llave para pedir actualizaciones.
 - **MySQL remoto** abierto solo para las IP que autorice el usuario (para conectar un agente o una app fuera de GoDaddy), con conexión cifrada. Nunca abierto a cualquier IP.
 - **Panel:** ingreso con la cuenta de Microsoft (Entra ID) y marca de Segurex, porque el panel es de TI.
