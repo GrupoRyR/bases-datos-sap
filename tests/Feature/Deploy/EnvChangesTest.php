@@ -2,6 +2,7 @@
 
 use Dotenv\Dotenv;
 use Symfony\Component\Process\ExecutableFinder;
+use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 
 /*
@@ -529,6 +530,39 @@ describe('set-secret.sh', function () {
             ->and(is_file($this->fx['log']))->toBeFalse()
             // The refused run must not release a lock it does not own.
             ->and(is_dir("{$this->fx['app']}/storage/despachar.lock"))->toBeTrue();
+    });
+
+    it('writes nothing when another run took the lock over while it waited for the value', function () {
+        envPut($this->fx, '.env', ENV_TEST_DOTENV);
+        $pidFile = "{$this->fx['app']}/storage/despachar.lock/pid";
+        $input = new InputStream;
+        $process = new Process([$this->fx['bash'], 'deploy/set-secret.sh', 'FAKE_SECRET'], $this->fx['app'], [
+            'PHP' => $this->fx['php'],
+            'STUB_LOG' => $this->fx['log'],
+        ]);
+        $process->setInput($input);
+        $process->setTimeout(60);
+        $process->start();
+
+        // Once it holds the lock it waits for the value: another run takes the lock over then.
+        for ($tries = 0; $tries < 200 && preg_match('/^[1-9][0-9]*\n$/', (string) @file_get_contents($pidFile)) !== 1; $tries++) {
+            usleep(50_000);
+        }
+        $owned = (string) @file_get_contents($pidFile);
+        file_put_contents($pidFile, "999999\n");
+        $input->write("zz-new\nzz-new\n");
+        $input->close();
+        $process->wait();
+
+        expect($owned)->toMatch('/^[1-9][0-9]*\n$/')
+            ->and($process->getExitCode())->toBe(75)
+            ->and($process->getErrorOutput())->toContain('a deploy is running')
+            ->and($process->getOutput().$process->getErrorOutput())->not->toContain('zz-new')
+            ->and(envGet($this->fx, '.env'))->toBe(ENV_TEST_DOTENV)
+            ->and(is_file($this->fx['log']))->toBeFalse()
+            ->and(envRootFiles($this->fx))->toBe(['.env'])
+            // The lock is the other run's now: this one leaves it alone.
+            ->and(envGet($this->fx, 'storage/despachar.lock/pid'))->toBe("999999\n");
     });
 
     it('takes over a deploy lock like the dispatcher: dead owner, pid file over 2 hours old, or no owner after 30 minutes', function (string $owner, int $age, int $pidAge) {
