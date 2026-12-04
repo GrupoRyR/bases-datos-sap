@@ -70,10 +70,10 @@ return [
     | Database Connections
     |--------------------------------------------------------------------------
     |
-    | Four databases (docs/plan-bases-sap.md, section 3): "app" holds the
+    | Six databases (docs/plan-bases-sap.md, section 3): "app" holds the
     | app's own data; "maestros", "cartera" and "ventas" each hold one SAP
-    | dataset. They live on the same server and are built by $connection
-    | above.
+    | dataset; "empleados" and "tesoreria" hold only views for one consumer
+    | app. They live on the same server and are built by $connection above.
     |
     */
 
@@ -99,6 +99,21 @@ return [
             env('DB_VENTAS_DATABASE', 'ventas_sap'),
             env('DB_VENTAS_USERNAME') ?: null,
             env('DB_VENTAS_PASSWORD') ?: null,
+        ),
+
+        // Narrow databases for one consumer each: they hold only views that
+        // read the dataset databases, so a read-only user granted on one of
+        // them sees nothing else. empleados: SGX Gastos; tesoreria: Tesorería.
+        'empleados' => $connection(
+            env('DB_EMPLEADOS_DATABASE', 'empleados_sap'),
+            env('DB_EMPLEADOS_USERNAME') ?: null,
+            env('DB_EMPLEADOS_PASSWORD') ?: null,
+        ),
+
+        'tesoreria' => $connection(
+            env('DB_TESORERIA_DATABASE', 'tesoreria_sap'),
+            env('DB_TESORERIA_USERNAME') ?: null,
+            env('DB_TESORERIA_PASSWORD') ?: null,
         ),
 
     ],
