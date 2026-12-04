@@ -199,6 +199,14 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
             {"grupo": g, "cuentas": n, "cuentas_cifradas": c}
             for g, n, c in (("EM", 48, 0), ("NO_PROVEEDOR", 2, 0), ("PN", 172, 0))
         ],
+        # Cuentas de empleados (OHEM): una fila de conteos inventados.
+        "diagnostico/cuentas_empleados": [
+            dict(zip(("empleados", "activos", "retirados", "con_cuenta", "con_cuenta_cifrada", "con_banco",
+                      "con_bplink", "bplink_proveedor_em", "bplink_otro_socio", "bplink_sin_socio",
+                      "con_codigo_hbt", "codigo_hbt_proveedor_em", "codigo_hbt_otro_socio",
+                      "codigo_hbt_sin_socio", "proveedores_em_activos", "proveedores_em_sin_empleado"),
+                     (120, 95, 25, 90, 0, 88, 30, 28, 1, 1, 40, 35, 3, 2, 60, 20))),
+        ],
         # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
         "diagnostico/produccion_fechas": [
             {"relacion": "igual", "documentos": 4}, {"relacion": "un_dia_antes", "documentos": 21},

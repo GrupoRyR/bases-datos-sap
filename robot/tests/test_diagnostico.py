@@ -39,7 +39,7 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
-              "cuentas_bancarias_cifradas", "produccion_fechas", "produccion_fecha_real"]
+              "cuentas_bancarias_cifradas", "cuentas_empleados", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
@@ -692,3 +692,114 @@ def test_respuesta_inesperada_de_cuentas_queda_en_su_parte_y_produccion_sigue(es
         assert _fila(resumen, "SGX", parte)["error"] == ""
     assert e.hana.de("SGX", parte=FECHAS) and e.hana.de("SGX", parte=FECHA_REAL)
     assert not _lineas_cuentas(caplog)
+
+
+# --- cuentas_empleados: cómo están las cuentas de los empleados en OHEM, solo conteos
+# (pedido 20261203-tesoreria-008, orden 20261204-bases-sap-031). Las dos empresas.
+
+CUENTAS_EMPLEADOS = "diagnostico/cuentas_empleados"
+SQL_CUENTAS_EMPLEADOS = CONSULTAS / "cuentas_empleados.sql"
+COLUMNAS_EMPLEADOS = [
+    "empleados", "activos", "retirados", "con_cuenta", "con_cuenta_cifrada", "con_banco",
+    "con_bplink", "bplink_proveedor_em", "bplink_otro_socio", "bplink_sin_socio",
+    "con_codigo_hbt", "codigo_hbt_proveedor_em", "codigo_hbt_otro_socio", "codigo_hbt_sin_socio",
+    "proveedores_em_activos", "proveedores_em_sin_empleado",
+]
+# Datos personales de OHEM que la consulta no nombra ni para unir.
+PROHIBIDAS_EMPLEADOS = ("govID", "EnGovID", "passportNo", "salary", "firstName", "middleName", "lastName",
+                        "homeTel", "mobile", "email", "birthDate", "homeStreet", "CardName")
+
+
+def _lineas_empleados(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas de empleados")]
+
+
+def test_cuentas_empleados_en_las_dos_empresas_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_EMPLEADOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "cuentas_empleados" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_EMPLEADOS), "120;95;25;90;0;88;30;28;1;1;40;35;3;2;60;20",
+        ]
+        f = _fila(_resumen(e), empresa, "cuentas_empleados")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "1", "", "")
+    assert _lineas_empleados(caplog) == [
+        f"Cuentas de empleados {empresa} (OHEM, solo conteos): empleados=120, activos=95, retirados=25, "
+        "con_cuenta=90, con_cuenta_cifrada=0, con_banco=88, con_bplink=30, bplink_proveedor_em=28, "
+        "bplink_otro_socio=1, bplink_sin_socio=1, con_codigo_hbt=40, codigo_hbt_proveedor_em=35, "
+        "codigo_hbt_otro_socio=3, codigo_hbt_sin_socio=2, proveedores_em_activos=60, "
+        "proveedores_em_sin_empleado=20."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_cuentas_empleados_que_fallan_quedan_en_el_resumen_y_produccion_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CUENTAS_EMPLEADOS))
+    e.hana.texto_de_falla = "invalid column name 'EnBnkAcct'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX cuentas_empleados: Error ejecutando la consulta "
+                                      "'SGX cuentas_empleados'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "cuentas_empleados")["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "cuentas_empleados").exists()
+    for parte in ("cuentas_bancarias", "produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_empleados(caplog)
+
+
+def test_cuentas_empleados_inesperada_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][CUENTAS_EMPLEADOS][0]["empleados"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX cuentas_empleados")]
+    assert _fila(_resumen(e), "SGX", "produccion_fecha_real")["error"] == ""
+    assert not _lineas_empleados(caplog)
+
+
+def test_cuentas_empleados_solo_cuentan_y_no_nombran_datos_personales():
+    texto = SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == COLUMNAS_EMPLEADOS
+    assert not re.search(r"SELECT\s+\*", codigo)
+    # Ni para unir: la cédula y su versión cifrada no aparecen en ninguna parte del archivo.
+    assert not re.search(r"govID", texto, re.IGNORECASE)
+    for prohibida in PROHIBIDAS_EMPLEADOS:
+        assert not re.search(rf"\b{prohibida}\b", codigo), prohibida
+    for columna in ('"bankAcount"', '"bankCode"', '"EnBnkAcct"', '"BPLink"', '"U_HBT_CardCode"', '"CardCode"'):
+        assert columna not in afuera.group(1), columna
+
+
+def test_cuentas_empleados_en_sqlite_cuentan_sin_sacar_valores():
+    """Empleados y socios inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT);
+        CREATE TABLE "OHEM" ("empID" INT, "Active" TEXT, "termDate" TEXT, "bankCode" TEXT,
+            "bankBranch" TEXT, "bankAcount" TEXT, "EnBnkAcct" TEXT, "BPLink" TEXT, "U_HBT_CardCode" TEXT);
+    """)
+    con.executemany('INSERT INTO "OCRD" VALUES (?, ?, ?, ?)', [
+        ("EM1", "S", "Y", "N"), ("EM2", "S", "Y", "N"), ("EM3", "S", "Y", "N"),  # EM3: sin empleado
+        ("EM4", "S", "N", "N"),                                                  # inactivo: no cuenta
+        ("PN1", "S", "Y", "N"), ("EMC", "C", "Y", "N"),                          # otro socio
+    ])
+    con.executemany('INSERT INTO "OHEM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, "Y", None, "B1", "S1", "cta-1", None, "EM1", "EM1"),
+        (2, "Y", None, "", None, "  ", "cifrado-2", "PN1", None),     # cuenta en blanco, cifrada llena
+        (3, "N", "2026-01-31", "B2", None, "cta-3", None, None, "EM2"),
+        (4, "Y", None, None, None, None, None, "ZZ9", "EMC"),          # BPLink sin socio; código a un cliente
+        (5, "N", None, "B1", None, "cta-5", None, "", "  "),           # inactivo sin fecha de retiro
+    ])
+    filas = con.execute(SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [(5, 3, 1, 3, 1, 3, 3, 1, 1, 1, 3, 2, 1, 0, 3, 1)]
