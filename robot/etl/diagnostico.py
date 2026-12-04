@@ -17,7 +17,13 @@ proveedores EM activos no tienen empleado. Solo conteos: ni cuenta, ni cédula, 
 ni código. Para el Panel (orden 20261204-bases-sap-036) suma por mes y canal las ventas del
 robot frente al reporte VENTAS_DETALLADAS de SAP, con lo que ese reporte deja fuera y lo que
 repite por sus uniones (ventas_vs_reporte), y cuenta por tipo de documento si las facturas y
-notas crédito traen la ciudad de envío (ciudad_envio). En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+notas crédito traen la ciudad de envío (ciudad_envio). Para la plantilla DTW de pago efectuado
+de Tesorería (pedido 20261204-tesoreria-008, orden 20261204-bases-sap-037) trae la
+configuración de pagos: las series del objeto 46 en NNM1 (series_pago_efectuado: serie, nombre,
+indicador y bloqueo), su serie por defecto en ONNM (series_pago_efectuado_defecto, aparte porque
+ONNM no está confirmada en el catálogo) y los bancos propios de DSC1 con su cuenta de mayor
+(bancos_propios: banco, nombre, cuenta de mayor, su nombre y cuántas cuentas), sin el número de
+cuenta bancaria. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
 entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
@@ -44,6 +50,10 @@ se repite la consulta, basta con volver a correr el diagnóstico.
         mes;canal y las sumas de queries/diagnostico/ventas_vs_reporte.sql
     _DIAGNOSTICO\\<EMPRESA>\\ciudad_envio\\aaaa-mm-dd_hhmm.csv
         tipo y los conteos de queries/diagnostico/ciudad_envio.sql
+    _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado\\aaaa-mm-dd_hhmm.csv  serie;nombre_serie;indicador;bloqueada
+    _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado_defecto\\aaaa-mm-dd_hhmm.csv  serie_por_defecto
+    _DIAGNOSTICO\\<EMPRESA>\\bancos_propios\\aaaa-mm-dd_hhmm.csv
+        banco;nombre_banco;cuenta_mayor;nombre_cuenta_mayor;cuentas
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -88,6 +98,12 @@ SUMAS_VENTAS_VS_REPORTE = (
 )
 CIUDAD_ENVIO = "ciudad_envio"
 CONSULTA_CIUDAD_ENVIO = "diagnostico/ciudad_envio.sql"
+SERIES_PAGO = "series_pago_efectuado"
+CONSULTA_SERIES_PAGO = "diagnostico/series_pago_efectuado.sql"
+SERIES_PAGO_DEFECTO = "series_pago_efectuado_defecto"
+CONSULTA_SERIES_PAGO_DEFECTO = "diagnostico/series_pago_efectuado_defecto.sql"
+BANCOS_PROPIOS = "bancos_propios"
+CONSULTA_BANCOS_PROPIOS = "diagnostico/bancos_propios.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -151,6 +167,12 @@ class Diagnostico:
     ventas_vs_reporte: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Empresa -> tipo de documento -> conteos de ciudad_envio (si salió bien).
     ciudad_envio: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> series del pago efectuado: (serie, nombre, indicador, bloqueada) (si salió bien).
+    series_pago: dict[str, list[tuple[str, ...]]] = field(default_factory=dict)
+    # Empresa -> series por defecto del pago efectuado en ONNM (si salió bien).
+    series_pago_defecto: dict[str, list[str]] = field(default_factory=dict)
+    # Empresa -> (banco, cuenta de mayor, cuentas) de bancos_propios (si salió bien).
+    bancos_propios: dict[str, list[tuple[str, str, int]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -191,6 +213,7 @@ class Diagnostico:
         self._leer_cuentas_empleados(conn, empresa, esquema_db)
         self._leer_ventas_vs_reporte(conn, empresa, esquema_db)
         self._leer_ciudad_envio(conn, empresa, esquema_db)
+        self._leer_configuracion_pagos(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
@@ -285,6 +308,29 @@ class Diagnostico:
             }
 
         self._leer_conteos(conn, empresa, esquema_db, CIUDAD_ENVIO, CONSULTA_CIUDAD_ENVIO, conteos)
+
+    def _leer_configuracion_pagos(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Series del pago efectuado (objeto 46) y bancos propios con su cuenta de mayor, para
+        la plantilla DTW de Tesorería (pedido 20261204-tesoreria-008). Solo configuración:
+        ningún número de cuenta bancaria. Tres consultas: si una falla, las otras salen."""
+
+        def series(columnas: list[str], datos: list[tuple]) -> None:
+            i = [columnas.index(c) for c in ("serie", "nombre_serie", "indicador", "bloqueada")]
+            self.series_pago[empresa] = [tuple(texto_crudo(f[j]) for j in i) for f in datos]
+
+        def defecto(columnas: list[str], datos: list[tuple]) -> None:
+            i = columnas.index("serie_por_defecto")
+            self.series_pago_defecto[empresa] = [texto_crudo(f[i]) for f in datos]
+
+        def bancos(columnas: list[str], datos: list[tuple]) -> None:
+            banco, mayor, cuentas = (columnas.index(c) for c in ("banco", "cuenta_mayor", "cuentas"))
+            self.bancos_propios[empresa] = [
+                (texto_crudo(f[banco]), texto_crudo(f[mayor]), int(f[cuentas])) for f in datos
+            ]
+
+        self._leer_conteos(conn, empresa, esquema_db, SERIES_PAGO, CONSULTA_SERIES_PAGO, series)
+        self._leer_conteos(conn, empresa, esquema_db, SERIES_PAGO_DEFECTO, CONSULTA_SERIES_PAGO_DEFECTO, defecto)
+        self._leer_conteos(conn, empresa, esquema_db, BANCOS_PROPIOS, CONSULTA_BANCOS_PROPIOS, bancos)
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
@@ -417,6 +463,7 @@ class Diagnostico:
                     "Ciudad de envío %s, %s: %s.",
                     empresa, tipo, ", ".join(f"{c}={n}" for c, n in conteos.items()),
                 )
+            self._mostrar_configuracion_pagos(empresa)
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
@@ -436,6 +483,27 @@ class Diagnostico:
             log.error("Falló la retención del diagnóstico: %s", exc)
             self.fallos.append(("CARPETA", f"Falló la retención del diagnóstico: {exc}"))
         return list(self.fallos)
+
+    def _mostrar_configuracion_pagos(self, empresa: str) -> None:
+        """Series y bancos propios en el log: configuración, nunca números de cuenta bancaria."""
+        if empresa in self.series_pago:
+            log.info(
+                "Series de pago efectuado %s (NNM1, objeto 46): %s.", empresa,
+                ", ".join(f"{s} {n} (indicador {i}, bloqueada {b})" for s, n, i, b in self.series_pago[empresa])
+                or "ninguna",
+            )
+        if empresa in self.series_pago_defecto:
+            log.info(
+                "Serie por defecto de pago efectuado %s (ONNM, objeto 46): %s.", empresa,
+                ", ".join(self.series_pago_defecto[empresa]) or "ninguna",
+            )
+        if empresa in self.bancos_propios:
+            filas = self.bancos_propios[empresa]
+            log.info(
+                "Bancos propios %s (DSC1, sin número de cuenta): %d cuentas; banco y cuenta de mayor: %s.",
+                empresa, sum(n for _, _, n in filas),
+                ", ".join(f"{b}={m or 'sin cuenta de mayor'}" for b, m, _ in filas) or "ninguno",
+            )
 
     @staticmethod
     def _mostrar(filas: list[list[Any]]) -> None:
