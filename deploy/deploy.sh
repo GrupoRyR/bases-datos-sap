@@ -22,6 +22,8 @@
 #   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
 #                                          dispatcher's `desplegar` sets it: the workflow runs
 #                                          `confirmar` only after its checks pass.
+#   DEPLOY_TEST_BREAK_PROBE=1              Tests only: the output-copy probe fails, as on a bash
+#                                          that cannot redirect to tee (see "Output").
 #
 # Release files in storage/app/deploy (git-ignored):
 #   previous  the old HEAD, written just before HEAD moves: the release `revertir` may go back
@@ -52,7 +54,9 @@
 #     when the client's side dies, tee stops writing there but keeps reading and writing the
 #     file, so no command ever sees a broken pipe, and a run whose client went away can still be
 #     read there, each run under a "=== deploy <date>, pid <pid>" line. It holds no secrets: the
-#     output only names keys. Without `tee -p` there is no copy and the output goes out as before.
+#     output only names keys. Without `tee -p`, or when a subshell probe shows this bash cannot
+#     redirect stdout and stderr to it (one process substitution per `exec`; deploy run
+#     47192054169), there is no copy and the output goes out as before.
 #     Over 5 MB, the file is cut to its last 2 MB before a run appends (best effort);
 #   - `log` never fails, and on the way out `artisan up` runs before any logging.
 # stdout and stderr stay apart, and the dispatcher prints its own `previous:` and `deployed:`
@@ -141,10 +145,30 @@ trim_output_copy() {
     fi
 } 2>/dev/null
 
+# Whether this bash can do the two redirections keep_output_copy ends with, tried in a subshell
+# with the same form: a failed `exec` redirection either ends the shell (POSIX mode) or fails,
+# and under set -e that ends deploy.sh, so only a subshell can try it safely. Called from an `if`,
+# so set -e does not apply inside. DEPLOY_TEST_BREAK_PROBE (tests only) makes the first one fail.
+output_copy_works() {
+    (
+        if [ -n "${DEPLOY_TEST_BREAK_PROBE:-}" ]; then
+            exec >"$DEPLOY_LOG.missing/fd" || exit 1
+        fi
+        exec > >(cat >/dev/null) || exit 1
+        exec 2> >(cat >/dev/null)
+    ) 2>/dev/null
+}
+
 # Copies everything this script and its commands print into storage/logs/deploy.log, through
 # `tee -p`: when the client's pipe dies, tee stops writing to it but keeps reading and writing the
 # file, so no command here ever sees a broken pipe. A closed stdout or stderr is first pointed at
 # /dev/null, so tee always starts.
+#
+# One process substitution per `exec`, stdout first, then stderr: the server's bash failed
+# `exec 2> >(…) > >(…)` with "/dev/fd/62: No such file or directory" (deploy run 47192054169),
+# apparently closing the second substitution's descriptor while it applied the first, and set -e
+# ended the deploy. output_copy_works tries the same two steps first; when they fail here there is
+# no copy and the deploy goes on as before the copy existed.
 keep_output_copy() {
     { true 3>&1; } 2>/dev/null || exec >/dev/null
     true 3>&2 || exec 2>/dev/null
@@ -155,6 +179,11 @@ keep_output_copy() {
         return 0
     fi
 
+    if ! output_copy_works; then
+        log "Cannot copy the output to $DEPLOY_LOG on this shell: no copy"
+        return 0
+    fi
+
     mkdir -p "$(dirname "$DEPLOY_LOG")" 2>/dev/null || true
     trim_output_copy || true
     if ! printf '\n=== deploy %s, pid %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$$" >>"$DEPLOY_LOG" 2>/dev/null; then
@@ -162,7 +191,9 @@ keep_output_copy() {
         return 0
     fi
 
-    exec 2> >(tee -p -a "$DEPLOY_LOG" >&2) > >(tee -p -a "$DEPLOY_LOG")
+    # stderr's tee writes to the stderr it had before this line (>&2), not to stdout's tee.
+    exec > >(tee -p -a "$DEPLOY_LOG")
+    exec 2> >(tee -p -a "$DEPLOY_LOG" >&2)
 }
 
 # Checks <target>'s deploy/env-cambios and deploy/env-permitidas before HEAD moves, so a refused
