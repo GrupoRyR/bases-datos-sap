@@ -22,8 +22,8 @@
 #   DEPLOY_CONFIRM=later                   Do not write storage/app/deploy/commit at the end. The
 #                                          dispatcher's `desplegar` sets it: the workflow runs
 #                                          `confirmar` only after its checks pass.
-#   DEPLOY_TEST_BREAK_PROBE=1              Tests only: the output-copy probe fails, as on a bash
-#                                          that cannot redirect to tee (see "Output").
+#   DEPLOY_TEST_BREAK_PIPES=1              Tests only: stdout cannot be pointed at its named pipe
+#                                          while its tee waits on it (see "Output").
 #
 # Release files in storage/app/deploy (git-ignored):
 #   previous  the old HEAD, written just before HEAD moves: the release `revertir` may go back
@@ -54,9 +54,10 @@
 #     when the client's side dies, tee stops writing there but keeps reading and writing the
 #     file, so no command ever sees a broken pipe, and a run whose client went away can still be
 #     read there, each run under a "=== deploy <date>, pid <pid>" line. It holds no secrets: the
-#     output only names keys. Without `tee -p`, or when a subshell probe shows this bash cannot
-#     redirect stdout and stderr to it (one process substitution per `exec`; deploy run
-#     47192054169), there is no copy and the output goes out as before.
+#     output only names keys. Each tee reads a named pipe (mkfifo) in a private folder under
+#     storage/logs, removed once both ends are open; never a process substitution, which needs
+#     /dev/fd (deploy run 47192054169). Without `tee -p`, or when the pipes cannot be made or
+#     opened, there is no copy and the output goes out as before.
 #     Over 5 MB, the file is cut to its last 2 MB before a run appends (best effort);
 #   - `log` never fails, and on the way out `artisan up` runs before any logging.
 # stdout and stderr stay apart, and the dispatcher prints its own `previous:` and `deployed:`
@@ -145,18 +146,22 @@ trim_output_copy() {
     fi
 } 2>/dev/null
 
-# Whether this bash can do the two redirections keep_output_copy ends with, tried in a subshell
-# with the same form: a failed `exec` redirection either ends the shell (POSIX mode) or fails,
-# and under set -e that ends deploy.sh, so only a subshell can try it safely. Called from an `if`,
-# so set -e does not apply inside. DEPLOY_TEST_BREAK_PROBE (tests only) makes the first one fail.
-output_copy_works() {
-    (
-        if [ -n "${DEPLOY_TEST_BREAK_PROBE:-}" ]; then
-            exec >"$DEPLOY_LOG.missing/fd" || exit 1
-        fi
-        exec > >(cat >/dev/null) || exit 1
-        exec 2> >(cat >/dev/null)
-    ) 2>/dev/null
+# The private folder (mode 700) that holds the named pipes `out` and `err` while keep_output_copy
+# sets them up. It is removed as soon as both ends are open: open descriptors outlive the names.
+OUTPUT_PIPES=''
+
+remove_output_pipes() {
+    if [ -n "$OUTPUT_PIPES" ]; then
+        rm -rf "$OUTPUT_PIPES" 2>/dev/null || true
+        OUTPUT_PIPES=''
+    fi
+}
+
+# Ends tees still blocked opening their pipe, so none keeps the client's pipe open after the
+# deploy. wait hides bash's "Terminated" notice.
+stop_tees() { # <pid>...
+    kill "$@" 2>/dev/null || true
+    wait "$@" 2>/dev/null || true
 }
 
 # Copies everything this script and its commands print into storage/logs/deploy.log, through
@@ -164,12 +169,16 @@ output_copy_works() {
 # file, so no command here ever sees a broken pipe. A closed stdout or stderr is first pointed at
 # /dev/null, so tee always starts.
 #
-# One process substitution per `exec`, stdout first, then stderr: the server's bash failed
-# `exec 2> >(…) > >(…)` with "/dev/fd/62: No such file or directory" (deploy run 47192054169),
-# apparently closing the second substitution's descriptor while it applied the first, and set -e
-# ended the deploy. output_copy_works tries the same two steps first; when they fail here there is
-# no copy and the deploy goes on as before the copy existed.
+# Named pipes, not process substitution: `exec > >(tee …)` makes bash open /dev/fd/N, and the
+# server's bash could not (deploy run 47192054169: "/dev/fd/62: No such file or directory"; with
+# one substitution per `exec` a subshell probe failed there too, so no copy was kept). Most likely
+# /dev/fd is not usable under the account's CageFS; a named pipe is a plain file-system path. Each
+# tee runs in the background reading its pipe, then `exec` points stdout and stderr at them (each
+# open waits for the other end). Every step that fails here is not fatal: the deploy goes on with
+# no copy. The folder is removed on the way out of this function, also if set -e ends the script.
 keep_output_copy() {
+    local out_tee err_tee out
+
     { true 3>&1; } 2>/dev/null || exec >/dev/null
     true 3>&2 || exec 2>/dev/null
 
@@ -179,21 +188,50 @@ keep_output_copy() {
         return 0
     fi
 
-    if ! output_copy_works; then
-        log "Cannot copy the output to $DEPLOY_LOG on this shell: no copy"
+    mkdir -p "$(dirname "$DEPLOY_LOG")" 2>/dev/null || true
+    trap remove_output_pipes EXIT
+    if ! OUTPUT_PIPES="$(umask 077 && mktemp -d "$DEPLOY_LOG.pipes.XXXXXX" 2>/dev/null)" \
+        || ! mkfifo "$OUTPUT_PIPES/out" "$OUTPUT_PIPES/err" 2>/dev/null \
+        || ! [ -p "$OUTPUT_PIPES/out" ] || ! [ -p "$OUTPUT_PIPES/err" ]; then
+        remove_output_pipes
+        trap - EXIT
+        log "Cannot make named pipes next to $DEPLOY_LOG: no copy of this output"
         return 0
     fi
 
-    mkdir -p "$(dirname "$DEPLOY_LOG")" 2>/dev/null || true
     trim_output_copy || true
     if ! printf '\n=== deploy %s, pid %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$$" >>"$DEPLOY_LOG" 2>/dev/null; then
+        remove_output_pipes
+        trap - EXIT
         log "Cannot write $DEPLOY_LOG: no copy of this output"
         return 0
     fi
 
-    # stderr's tee writes to the stderr it had before this line (>&2), not to stdout's tee.
-    exec > >(tee -p -a "$DEPLOY_LOG")
-    exec 2> >(tee -p -a "$DEPLOY_LOG" >&2)
+    # stderr's tee writes to the stderr this script had (>&2), not to stdout's tee.
+    tee -p -a "$DEPLOY_LOG" <"$OUTPUT_PIPES/out" &
+    out_tee=$!
+    tee -p -a "$DEPLOY_LOG" <"$OUTPUT_PIPES/err" >&2 &
+    err_tee=$!
+
+    out="$OUTPUT_PIPES/out"
+    if [ -n "${DEPLOY_TEST_BREAK_PIPES:-}" ]; then
+        out="$OUTPUT_PIPES/missing/out"
+    fi
+    # Outside POSIX mode a failed `exec` redirection returns 1, and in an `if` set -e lets it go.
+    if ! exec >"$out"; then
+        stop_tees "$out_tee" "$err_tee"
+        remove_output_pipes
+        trap - EXIT
+        log "Cannot send the output to $DEPLOY_LOG: no copy of this output"
+        return 0
+    fi
+    if ! exec 2>"$OUTPUT_PIPES/err"; then
+        stop_tees "$err_tee"
+        log "Cannot send stderr to $DEPLOY_LOG: only stdout is copied"
+    fi
+
+    remove_output_pipes
+    trap - EXIT
 }
 
 # Checks <target>'s deploy/env-cambios and deploy/env-permitidas before HEAD moves, so a refused
