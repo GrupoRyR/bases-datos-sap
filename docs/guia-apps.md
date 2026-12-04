@@ -136,6 +136,7 @@ Los empleados de Segurex para SGX Gastos: los proveedores de `SGX` cuyo código 
 
 - Vive sola en su base, `empleados_sap`, porque cPanel da permisos por base: el usuario de solo lectura de SGX Gastos tiene permiso solo ahí y no ve el resto de MAESTROS (correos, teléfonos, clientes).
 - La vista lee `maestros_sap` con los permisos de quien la creó (la app), así que ese usuario no necesita permiso en `maestros_sap`.
+- Es `SQL SECURITY DEFINER`: si en cPanel se renombra o se borra el usuario MySQL de la app (Bases de datos SAP), la vista falla con «definer does not exist» hasta que se recrea. En producción se recrea con una migración nueva, o revirtiendo y volviendo a correr solo su migración (`2026_11_02_000022`); nunca con `migrate:refresh`.
 - En tu app, una conexión `sap_empleados` como las de 1.2, con `'database' => env('SAP_DB_EMPLEADOS', 'empleados_sap')`.
 - `nombre`, `nit` y `tipo_documento` son datos personales (Ley 1581 de 2012): muéstralos solo a quien llena o aprueba la solicitud de pago.
 

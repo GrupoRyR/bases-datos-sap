@@ -295,7 +295,7 @@ if [ "$MODE" != revert ]; then
     bash deploy/aplicar-env.sh
 fi
 
-# One migrate covers the four databases (app, maestros, cartera and ventas): each migration
+# One migrate covers the six databases (app, maestros, cartera, ventas, empleados and tesoreria): each migration
 # declares its own connection. The databases themselves are created beforehand in cPanel.
 log "Running database migrations"
 "$PHP" artisan migrate --force
