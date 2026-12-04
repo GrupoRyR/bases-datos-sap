@@ -44,7 +44,8 @@ def test_columnas_solo_de_las_tablas_que_lee_el_robot(escenario):
     assert _correr(e, ("SGX",)) == []
     lineas = _lineas(e.csv_dir / "_CATALOGO" / "SGX" / "columnas" / "2026-10-26.csv")
     assert lineas[0] == "TABLE_NAME;POSITION;COLUMN_NAME;DATA_TYPE_NAME;LENGTH;SCALE;IS_NULLABLE"
-    assert [l.split(";")[0] for l in lineas[1:]] == ["OCRD", "OINV", "@HBT_CONFIG", "USR5"]
+    # OCRB entra por la consulta de diagnóstico de cuentas bancarias (pedido de Tesorería).
+    assert [l.split(";")[0] for l in lineas[1:]] == ["OCRD", "OINV", "@HBT_CONFIG", "USR5", "OCRB"]
 
 
 def test_tablas_leidas_salen_de_las_consultas(escenario):
@@ -52,7 +53,7 @@ def test_tablas_leidas_salen_de_las_consultas(escenario):
     # MAESTROS, CARTERA, diagnóstico, archivo y catálogo de SAP (CUFD, OUTB).
     for tabla in ("OCRD", "CRD1", "OCPR", "OITM", "OITB", "OMRC", "OPLN", "ITM1", "OSLP",
                   "OCRG", "OCTG", "@HBT_MUNICIPIO", "JDT1", "OINV", "ORIN",
-                  "USR5", "ACR1", "ACRD", "ADOC", "OUSR", "OHEM", "ORTT", "NNM1", "CUFD", "OUTB"):
+                  "USR5", "ACR1", "ACRD", "ADOC", "OUSR", "OHEM", "ORTT", "NNM1", "CUFD", "OUTB", "OCRB"):
         assert tabla in tablas, tabla
     # Las vistas del diccionario de HANA van con esquema y no cuentan.
     assert not tablas & {"SYS", "TABLES", "TABLE_COLUMNS", "M_TABLES"}

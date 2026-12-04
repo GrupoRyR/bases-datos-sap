@@ -17,6 +17,13 @@ QUERIES = Path(__file__).resolve().parent.parent / "queries"
 ARCHIVOS = sorted(QUERIES.rglob("*.sql"))
 ESQUEMAS = ("SEGUREX", "HBT_SDERIVADOS")
 VALIDAR = "VALIDAR CON DATOS REALES"
+# Las únicas consultas que leen las cuentas bancarias de los socios (OCRB): diagnósticos de
+# solo conteos (orden 20261204-bases-sap-030). Ningún valor de OCRB sale de HANA; lo revisa
+# test_diagnostico.py.
+CONSULTAS_CON_OCRB = frozenset({
+    "diagnostico/cuentas_bancarias.sql",
+    "diagnostico/cuentas_bancarias_cifradas.sql",
+})
 
 
 def _id(ruta: Path) -> str:
@@ -46,7 +53,8 @@ def test_reglas_de_cada_archivo(ruta: Path):
     assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", sql, re.IGNORECASE), "SELECT *"
     assert not re.search(r"\.\s*\*", sql), "columna.* en vez de columnas listadas"
     assert "?" not in sql, "sin parámetros: debe correr tal cual en el Query Manager"
-    assert not re.search(r"\bOCRB\b", sql, re.IGNORECASE)
+    if _id(ruta) not in CONSULTAS_CON_OCRB:
+        assert not re.search(r"\bOCRB\b", sql, re.IGNORECASE)
     assert not re.search(r"password", sql, re.IGNORECASE)
     for esquema in ESQUEMAS:
         assert f'"{esquema}".' not in codigo and f"{esquema}." not in codigo, (

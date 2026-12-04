@@ -3,9 +3,14 @@
 Por empresa extrae cada parte de MAESTROS (completa), CARTERA, VENTAS y PEDIDOS con su
 COUNT(*), la lista de listas de precios (OPLN) y en qué cuentas están las líneas abiertas
 de los proveedores, sin filtro de cuentas (cxp_por_cuenta: líneas, proveedores y saldo por
-cuenta, tipo de transacción, moneda y prefijo; en el log, solo cuentas y líneas). En Segurex
-(la empresa de PRODUCCION)
-cuenta además cómo se fechan las entradas de producto terminado de los últimos 30 días
+cuenta, tipo de transacción, moneda y prefijo; en el log, solo cuentas y líneas) y cómo guarda
+SAP las cuentas bancarias de los socios (OCRB, pedido de Tesorería 20261203-tesoreria-008):
+por grupo del socio (proveedores activos por prefijo EM, PN, PE u OTRO; INACTIVO; NO_PROVEEDOR),
+cuántos socios y cuentas hay, cuántas con número, cuántos con varias o con cuenta por defecto
+(cuentas_bancarias) y cuántas con la columna cifrada llena (cuentas_bancarias_cifradas, aparte
+porque el nombre de esa columna no está confirmado). Solo conteos: ningún número, banco ni
+código de socio. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
 guarda el día real del trabajo frente al DocDate (produccion_fecha_real); solo conteos,
@@ -21,6 +26,10 @@ se repite la consulta, basta con volver a correr el diagnóstico.
     _DIAGNOSTICO\\<EMPRESA>\\listas_precios\\aaaa-mm-dd_hhmm.csv
     _DIAGNOSTICO\\<EMPRESA>\\cxp_por_cuenta\\aaaa-mm-dd_hhmm.csv
         cuenta;tipo_transaccion;moneda;prefijo;lineas;proveedores;saldo
+    _DIAGNOSTICO\\<EMPRESA>\\cuentas_bancarias\\aaaa-mm-dd_hhmm.csv
+        grupo;socios;socios_con_cuenta;socios_varias_cuentas;cuentas;cuentas_con_numero;
+        socios_con_defecto;socios_con_defecto_cifrada
+    _DIAGNOSTICO\\<EMPRESA>\\cuentas_bancarias_cifradas\\aaaa-mm-dd_hhmm.csv  grupo;cuentas;cuentas_cifradas
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -50,6 +59,10 @@ LISTAS_PRECIOS = "listas_precios"
 CONSULTA_LISTAS = "diagnostico/listas_precios.sql"
 CXP_POR_CUENTA = "cxp_por_cuenta"
 CONSULTA_CXP_POR_CUENTA = "diagnostico/cxp_por_cuenta.sql"
+CUENTAS_BANCARIAS = "cuentas_bancarias"
+CONSULTA_CUENTAS_BANCARIAS = "diagnostico/cuentas_bancarias.sql"
+CUENTAS_CIFRADAS = "cuentas_bancarias_cifradas"
+CONSULTA_CUENTAS_CIFRADAS = "diagnostico/cuentas_bancarias_cifradas.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -103,6 +116,10 @@ class Diagnostico:
     fecha_real_produccion: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
     # Empresa -> cuenta -> líneas abiertas de proveedores de cxp_por_cuenta (si salió bien).
     cxp_por_cuenta: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> grupo del socio -> filas de OCRB de cuentas_bancarias (si salió bien).
+    cuentas_bancarias: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> (cuentas con la columna cifrada llena, cuentas) de cuentas_bancarias_cifradas.
+    cuentas_cifradas: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -139,6 +156,7 @@ class Diagnostico:
         except Exception as exc:
             self._fallo(p, exc)
         self._leer_cxp_por_cuenta(conn, empresa, esquema_db)
+        self._leer_cuentas_bancarias(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
@@ -161,6 +179,40 @@ class Diagnostico:
             self.cxp_por_cuenta[empresa] = dict(sorted(por_cuenta.items()))
         except Exception as exc:
             self._fallo(p, exc)
+
+    def _leer_conteos(
+        self, conn: Any, empresa: str, esquema_db: str, parte: str, consulta: str
+    ) -> tuple[list[str], list[tuple]] | None:
+        """Una consulta de conteos del diagnóstico: guarda su parte y devuelve columnas y filas,
+        o None si falló (queda como error de la parte y lo demás sigue)."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", parte)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(consulta, esquema_db), f"{empresa} {parte}", esquema_db
+            )
+        except Exception as exc:
+            self._fallo(p, exc)
+            return None
+        p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+        return columnas, datos
+
+    def _leer_cuentas_bancarias(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántas cuentas bancarias de socios (OCRB) hay por grupo del socio y cuántas tienen
+        el número cifrado (pedido de Tesorería 20261203-tesoreria-008). Dos consultas: si la
+        columna cifrada no existe con ese nombre, la primera igual sale."""
+        leido = self._leer_conteos(conn, empresa, esquema_db, CUENTAS_BANCARIAS, CONSULTA_CUENTAS_BANCARIAS)
+        if leido:
+            columnas, datos = leido
+            grupo, cuentas = columnas.index("grupo"), columnas.index("cuentas")
+            self.cuentas_bancarias[empresa] = dict(sorted((str(f[grupo]), int(f[cuentas])) for f in datos))
+        leido = self._leer_conteos(conn, empresa, esquema_db, CUENTAS_CIFRADAS, CONSULTA_CUENTAS_CIFRADAS)
+        if leido:
+            columnas, datos = leido
+            cuentas, cifradas = columnas.index("cuentas"), columnas.index("cuentas_cifradas")
+            self.cuentas_cifradas[empresa] = (
+                sum(int(f[cifradas]) for f in datos), sum(int(f[cuentas]) for f in datos)
+            )
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
@@ -259,6 +311,21 @@ class Diagnostico:
                 empresa, len(por_cuenta), sum(por_cuenta.values()),
                 ", ".join(f"{c}={n}" for c, n in por_cuenta.items()),
             )
+        for empresa in self.cfg.hana.empresas:
+            # Solo conteos por grupo del socio: ningún número, banco ni código.
+            por_grupo = self.cuentas_bancarias.get(empresa)
+            if por_grupo is not None:
+                log.info(
+                    "Cuentas bancarias %s (filas de OCRB por grupo del socio; proveedores activos por "
+                    "prefijo): %d cuentas (%s).",
+                    empresa, sum(por_grupo.values()), ", ".join(f"{g}={n}" for g, n in por_grupo.items()),
+                )
+            if empresa in self.cuentas_cifradas:
+                cifradas, total = self.cuentas_cifradas[empresa]
+                log.info(
+                    "Cuentas bancarias cifradas %s (filas de OCRB con la columna cifrada no vacía): "
+                    "%d de %d cuentas.", empresa, cifradas, total,
+                )
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
