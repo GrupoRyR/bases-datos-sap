@@ -1738,7 +1738,10 @@ it('appends each run to the copy of its output', function () {
         ->and(substr_count($copy, 'Deploy finished'))->toBe(2)
         // The dispatcher's own lines stay on its stdout, for the workflow.
         ->and($deploy->getOutput())->toContain("deployed: {$sha}\n")
-        ->and($copy)->not->toContain('deployed: ');
+        ->and($copy)->not->toContain('deployed: ')
+        // The copy went through named pipes, whose private folder is gone.
+        ->and($deploy->getOutput())->not->toContain('no copy')
+        ->and(glob("{$this->fx['app']}/storage/logs/deploy.log.pipes.*") ?: [])->toBe([]);
 });
 
 it('cuts the copy of its output to its last 2 MB once it passes 5 MB', function () {
@@ -1761,47 +1764,65 @@ it('cuts the copy of its output to its last 2 MB once it passes 5 MB', function 
         ->and(is_file("{$log}.tmp"))->toBeFalse();
 });
 
-it('deploys without a copy of its output when this shell cannot redirect it', function () {
-    // Deploy run 47192054169: the server's bash failed the redirection to tee with
-    // "/dev/fd/62: No such file or directory", and set -e ended the deploy before it began.
-    // DEPLOY_TEST_BREAK_PROBE makes the probe's redirection fail the same way.
+it('deploys without a copy of its output when the named pipes do not work', function (string $case) {
+    // Deploy run 47192054169: the server's bash could not open /dev/fd for a process
+    // substitution, and set -e ended the deploy before it began. The copy now goes through named
+    // pipes; when they cannot be made (a mkfifo that fails) or opened (DEPLOY_TEST_BREAK_PIPES,
+    // while the tees already wait on them), the deploy goes on without a copy and never hangs.
     dispatcherRepos($this->fx);
     $app = $this->fx['app'];
     dispatcherDeployScripts($this->fx);
     mkdir("{$app}/vendor");
     file_put_contents("{$app}/vendor/autoload.php", "<?php\n");
     $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
+    $bin = "{$this->fx['root']}/bin";
+    mkdir($bin);
+    file_put_contents("{$bin}/mkfifo", "#!/usr/bin/env bash\necho 'mkfifo: not here' >&2\nexit 1\n");
+    chmod("{$bin}/mkfifo", 0755);
 
-    $process = new Process([$this->fx['bash'], 'deploy/deploy.sh'], $app, [
+    $env = $case === 'make' ? ['STUB_BIN' => $bin] : ['DEPLOY_TEST_BREAK_PIPES' => '1'];
+    // Git for Windows' bash needs the stub folder as a POSIX path in PATH.
+    $script = 'if [ -n "${STUB_BIN:-}" ]; then PATH="$(cd "$STUB_BIN" && pwd):$PATH"; fi; exec bash deploy/deploy.sh';
+    $process = new Process([$this->fx['bash'], '-c', $script], $app, [
         ...dispatcherGitEnv($this->fx['root']),
         'PHP' => $this->fx['php'],
         'COMPOSER_BIN' => $this->fx['php'],
         'STUB_LOG' => $this->fx['log'],
-        'DEPLOY_TEST_BREAK_PROBE' => '1',
+        ...$env,
     ]);
     $process->setTimeout(60);
     $process->run();
     $calls = explode("\n", trim(dispatcherLog($this->fx)));
+    $copy = (string) @file_get_contents("{$app}/storage/logs/deploy.log");
 
     expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
-        ->and($process->getOutput())->toContain('Cannot copy the output to storage/logs/deploy.log on this shell: no copy')
+        ->and($process->getOutput())->toContain([
+            'make' => 'Cannot make named pipes next to storage/logs/deploy.log: no copy of this output',
+            'open' => 'Cannot send the output to storage/logs/deploy.log: no copy of this output',
+        ][$case])
         ->and($process->getOutput())->toContain('Deploy finished')
+        ->and($process->getErrorOutput())->not->toContain('Terminated')
         ->and($calls[0])->toBe('artisan down --retry=60')
         ->and(end($calls))->toBe('artisan up')
         ->and(dispatcherHead($this->fx))->toBe($sha)
         ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
-        ->and(is_file("{$app}/storage/logs/deploy.log"))->toBeFalse();
-});
+        ->and($copy)->not->toContain('Deploy finished')
+        // The pipes' private folder never stays behind.
+        ->and(glob("{$app}/storage/logs/deploy.log.pipes.*") ?: [])->toBe([]);
+})->with([
+    'mkfifo fails' => ['make'],
+    'stdout cannot open its pipe' => ['open'],
+]);
 
-it('opens at most one process substitution per exec in the deploy scripts', function () {
-    // Older bash closes the first substitution's descriptor while it opens the second one in
-    // the same `exec` (deploy run 47192054169), and a failed `exec` redirection is fatal.
+it('never redirects exec through a process substitution in the deploy scripts', function () {
+    // `exec > >(…)` opens /dev/fd/N, which the server's bash could not (deploy run
+    // 47192054169), and a failed `exec` redirection ends the script under set -e.
     $offending = [];
 
     foreach (glob(base_path('deploy/*.sh')) ?: [] as $script) {
         foreach (file($script) ?: [] as $number => $line) {
-            if (preg_match('/(^|[;&|(]|\bthen|\bdo)\s*exec\s/', $line) === 1
-                && preg_match_all('/[<>]\(/', $line) > 1) {
+            if (preg_match('/(^|[;&|(!]|\bthen|\bdo|\bif)\s*exec\s/', $line) === 1
+                && preg_match('/[<>]\(/', $line) === 1) {
                 $offending[] = basename($script).':'.($number + 1).': '.trim($line);
             }
         }
