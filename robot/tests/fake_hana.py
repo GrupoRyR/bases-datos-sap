@@ -207,6 +207,24 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                       "codigo_hbt_sin_socio", "proveedores_em_activos", "proveedores_em_sin_empleado"),
                      (120, 95, 25, 90, 0, 88, 30, 28, 1, 1, 40, 35, 3, 2, 60, 20))),
         ],
+        # Ventas del robot frente al reporte VENTAS_DETALLADAS, por mes y canal (sumas inventadas).
+        "diagnostico/ventas_vs_reporte": [
+            dict(zip(("mes", "canal", "lineas", "total_robot", "lineas_sin_fila_en_reporte",
+                      "total_robot_sin_fila_en_reporte", "lineas_repetidas_en_reporte",
+                      "total_extra_por_repeticion", "total_formula_reporte", "filas_reporte", "total_reporte"), f))
+            for f in (
+                ("2026-10", "CONS. INSTITUCIONAL", 120, Decimal("887000.00"), 3, Decimal("1000.00"), 15,
+                 Decimal("460000.00"), Decimal("887000.00"), 132, Decimal("1346000.00")),
+                ("2026-10", "DISTRIBUCION", 900, Decimal("1626000.00"), 10, Decimal("500.00"), 40,
+                 Decimal("136500.00"), Decimal("1626000.00"), 930, Decimal("1762000.00")),
+            )
+        ],
+        # Ciudad de envío: conteos por tipo de documento, inventados.
+        "diagnostico/ciudad_envio": [
+            dict(zip(("tipo", "documentos", "con_fila_direccion", "con_citys", "con_municipio",
+                      "municipio_con_nombre", "citys_igual_municipio"), f))
+            for f in (("factura", 500, 480, 0, 470, 465, 0), ("nota_credito", 40, 38, 0, 30, 30, 0))
+        ],
         # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
         "diagnostico/produccion_fechas": [
             {"relacion": "igual", "documentos": 4}, {"relacion": "un_dia_antes", "documentos": 21},

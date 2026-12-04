@@ -14,7 +14,10 @@ código de socio. También cuenta cómo están las cuentas de los empleados en O
 con cuenta en claro o cifrada y con banco, cuántos ligados a un socio por BPLink o
 U_HBT_CardCode (a un proveedor EM, a otro socio o a un código sin socio) y cuántos
 proveedores EM activos no tienen empleado. Solo conteos: ni cuenta, ni cédula, ni nombre,
-ni código. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+ni código. Para el Panel (orden 20261204-bases-sap-036) suma por mes y canal las ventas del
+robot frente al reporte VENTAS_DETALLADAS de SAP, con lo que ese reporte deja fuera y lo que
+repite por sus uniones (ventas_vs_reporte), y cuenta por tipo de documento si las facturas y
+notas crédito traen la ciudad de envío (ciudad_envio). En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
 entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
@@ -37,6 +40,10 @@ se repite la consulta, basta con volver a correr el diagnóstico.
     _DIAGNOSTICO\\<EMPRESA>\\cuentas_bancarias_cifradas\\aaaa-mm-dd_hhmm.csv  grupo;cuentas;cuentas_cifradas
     _DIAGNOSTICO\\<EMPRESA>\\cuentas_empleados\\aaaa-mm-dd_hhmm.csv
         una fila con los conteos de queries/diagnostico/cuentas_empleados.sql
+    _DIAGNOSTICO\\<EMPRESA>\\ventas_vs_reporte\\aaaa-mm-dd_hhmm.csv
+        mes;canal y las sumas de queries/diagnostico/ventas_vs_reporte.sql
+    _DIAGNOSTICO\\<EMPRESA>\\ciudad_envio\\aaaa-mm-dd_hhmm.csv
+        tipo y los conteos de queries/diagnostico/ciudad_envio.sql
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -50,6 +57,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Callable
 
 import consultas
@@ -72,6 +80,14 @@ CUENTAS_CIFRADAS = "cuentas_bancarias_cifradas"
 CONSULTA_CUENTAS_CIFRADAS = "diagnostico/cuentas_bancarias_cifradas.sql"
 CUENTAS_EMPLEADOS = "cuentas_empleados"
 CONSULTA_CUENTAS_EMPLEADOS = "diagnostico/cuentas_empleados.sql"
+VENTAS_VS_REPORTE = "ventas_vs_reporte"
+CONSULTA_VENTAS_VS_REPORTE = "diagnostico/ventas_vs_reporte.sql"
+# Sumas de ventas_vs_reporte que el log muestra para toda la ventana.
+SUMAS_VENTAS_VS_REPORTE = (
+    "total_robot", "total_reporte", "total_robot_sin_fila_en_reporte", "total_extra_por_repeticion",
+)
+CIUDAD_ENVIO = "ciudad_envio"
+CONSULTA_CIUDAD_ENVIO = "diagnostico/ciudad_envio.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -131,6 +147,10 @@ class Diagnostico:
     cuentas_cifradas: dict[str, tuple[int, int]] = field(default_factory=dict)
     # Empresa -> columna -> conteo de cuentas_empleados (si salió bien).
     cuentas_empleados: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> meses y sumas de toda la ventana de ventas_vs_reporte (si salió bien).
+    ventas_vs_reporte: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Empresa -> tipo de documento -> conteos de ciudad_envio (si salió bien).
+    ciudad_envio: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -169,6 +189,8 @@ class Diagnostico:
         self._leer_cxp_por_cuenta(conn, empresa, esquema_db)
         self._leer_cuentas_bancarias(conn, empresa, esquema_db)
         self._leer_cuentas_empleados(conn, empresa, esquema_db)
+        self._leer_ventas_vs_reporte(conn, empresa, esquema_db)
+        self._leer_ciudad_envio(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
@@ -237,6 +259,32 @@ class Diagnostico:
             self.cuentas_empleados[empresa] = {c: int(v) for c, v in zip(columnas, fila)}
 
         self._leer_conteos(conn, empresa, esquema_db, CUENTAS_EMPLEADOS, CONSULTA_CUENTAS_EMPLEADOS, conteos)
+
+    def _leer_ventas_vs_reporte(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Las ventas del robot frente al reporte VENTAS_DETALLADAS de SAP, por mes y canal, con
+        lo que el reporte deja fuera y lo que repite (pedido del Panel 20261204-panel-005)."""
+
+        def sumas(columnas: list[str], datos: list[tuple]) -> None:
+            filas = [dict(zip(columnas, f)) for f in datos]
+            totales = {c: Decimal(0) for c in SUMAS_VENTAS_VS_REPORTE}
+            for f in filas:
+                for c in SUMAS_VENTAS_VS_REPORTE:
+                    totales[c] += Decimal(str(f[c] or 0))
+            self.ventas_vs_reporte[empresa] = {"meses": len({f["mes"] for f in filas}), **totales}
+
+        self._leer_conteos(conn, empresa, esquema_db, VENTAS_VS_REPORTE, CONSULTA_VENTAS_VS_REPORTE, sumas)
+
+    def _leer_ciudad_envio(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Si las facturas y notas crédito traen la ciudad de envío (CityS o el municipio de
+        usuario U_HBT_MunMedS), por tipo de documento (pedido del Panel 20261204-panel-004)."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            tipo = columnas.index("tipo")
+            self.ciudad_envio[empresa] = {
+                str(f[tipo]): {c: int(v) for c, v in zip(columnas, f) if c != "tipo"} for f in datos
+            }
+
+        self._leer_conteos(conn, empresa, esquema_db, CIUDAD_ENVIO, CONSULTA_CIUDAD_ENVIO, conteos)
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
@@ -354,6 +402,20 @@ class Diagnostico:
                 log.info(
                     "Cuentas de empleados %s (OHEM, solo conteos): %s.",
                     empresa, ", ".join(f"{c}={n}" for c, n in self.cuentas_empleados[empresa].items()),
+                )
+            if empresa in self.ventas_vs_reporte:
+                # Solo sumas de toda la ventana; el detalle por mes y canal queda en el CSV.
+                v = self.ventas_vs_reporte[empresa]
+                log.info(
+                    "Ventas frente al reporte VENTAS_DETALLADAS %s (por mes de DocDate y canal): %d meses; "
+                    "robot=%.2f; reporte=%.2f; fuera del reporte=%.2f; extra por filas repetidas=%.2f.",
+                    empresa, v["meses"], v["total_robot"], v["total_reporte"],
+                    v["total_robot_sin_fila_en_reporte"], v["total_extra_por_repeticion"],
+                )
+            for tipo, conteos in self.ciudad_envio.get(empresa, {}).items():
+                log.info(
+                    "Ciudad de envío %s, %s: %s.",
+                    empresa, tipo, ", ".join(f"{c}={n}" for c, n in conteos.items()),
                 )
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
