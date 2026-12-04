@@ -17,6 +17,13 @@ QUERIES = Path(__file__).resolve().parent.parent / "queries"
 ARCHIVOS = sorted(QUERIES.rglob("*.sql"))
 ESQUEMAS = ("SEGUREX", "HBT_SDERIVADOS")
 VALIDAR = "VALIDAR CON DATOS REALES"
+# Las únicas consultas que leen las cuentas bancarias de los socios (OCRB): diagnósticos de
+# solo conteos (orden 20261204-bases-sap-030). Ningún valor de OCRB sale de HANA; lo revisa
+# test_diagnostico.py.
+CONSULTAS_CON_OCRB = frozenset({
+    "diagnostico/cuentas_bancarias.sql",
+    "diagnostico/cuentas_bancarias_cifradas.sql",
+})
 
 
 def _id(ruta: Path) -> str:
@@ -46,7 +53,8 @@ def test_reglas_de_cada_archivo(ruta: Path):
     assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", sql, re.IGNORECASE), "SELECT *"
     assert not re.search(r"\.\s*\*", sql), "columna.* en vez de columnas listadas"
     assert "?" not in sql, "sin parámetros: debe correr tal cual en el Query Manager"
-    assert not re.search(r"\bOCRB\b", sql, re.IGNORECASE)
+    if _id(ruta) not in CONSULTAS_CON_OCRB:
+        assert not re.search(r"\bOCRB\b", sql, re.IGNORECASE)
     assert not re.search(r"password", sql, re.IGNORECASE)
     for esquema in ESQUEMAS:
         assert f'"{esquema}".' not in codigo and f"{esquema}." not in codigo, (
@@ -615,6 +623,8 @@ def test_ohem_solo_nombre_cargo_area_y_correo():
 OHEM_PROHIBIDAS = (
     "govID", "passportNo", "salary", "salaryUnit", "bankCode", "bankBranch",
     "bankAcount", "homeTel", "homeStreet", "birthDate",
+    # Las versiones cifradas de esos datos (catálogo del 2026-12-04) y su vector de cifrado.
+    "EnGovID", "EnPassport", "EnInsurNum", "EnBnkAcct", "EnRligion", "EnRligionP", "EncryptIV",
 )
 PROHIBIDAS_POR_TABLA: dict[str, re.Pattern[str]] = {
     "OHEM": re.compile(r"\b(?:" + "|".join(OHEM_PROHIBIDAS) + r")\b", re.IGNORECASE),
@@ -643,9 +653,39 @@ def columnas_sensibles(sql: str) -> list[str]:
     return encontradas
 
 
+# Única excepción: el diagnóstico de cuentas de empleados (orden 20261204-bases-sap-031) mide
+# dentro de HANA si el banco y la cuenta (en claro o cifrada) de OHEM están llenos; solo
+# conteos salen. Cédula, salario y lo demás siguen prohibidos ahí también (y
+# test_diagnostico.py revisa que no nombre govID ni EnGovID).
+CUENTA_DE_EMPLEADOS = frozenset({"bankCode", "bankAcount", "EnBnkAcct"})
+PERMITIDAS_POR_CONSULTA: dict[str, frozenset[str]] = {
+    "diagnostico/cuentas_empleados.sql": CUENTA_DE_EMPLEADOS,
+}
+
+
 @pytest.mark.parametrize("ruta", ARCHIVOS, ids=_id)
 def test_ninguna_consulta_trae_columnas_sensibles_de_empleados_o_usuarios(ruta: Path):
-    assert columnas_sensibles(_texto(ruta)) == []
+    permitidas = PERMITIDAS_POR_CONSULTA.get(_id(ruta), frozenset())
+    assert [c for c in columnas_sensibles(_texto(ruta)) if c not in permitidas] == []
+
+
+def test_la_excepcion_de_empleados_solo_permite_banco_y_cuenta():
+    assert list(PERMITIDAS_POR_CONSULTA) == ["diagnostico/cuentas_empleados.sql"]
+    assert set().union(*PERMITIDAS_POR_CONSULTA.values()) <= CUENTA_DE_EMPLEADOS
+    # Sin la excepción, el guardián sí las ve en esa consulta.
+    vistas = set(columnas_sensibles(_texto(QUERIES / "diagnostico" / "cuentas_empleados.sql")))
+    assert vistas == CUENTA_DE_EMPLEADOS
+
+
+def test_la_cuenta_cifrada_de_empleados_sigue_prohibida_en_las_demas_consultas():
+    # La misma lectura que hace cuentas_empleados.sql, en cualquier otro archivo, no pasa.
+    sql = 'SELECT CASE WHEN LENGTH(T0."EnBnkAcct") > 0 THEN 1 ELSE 0 END AS "n"\nFROM "OHEM" T0'
+    assert columnas_sensibles(sql) == ["EnBnkAcct"]
+    for ruta in ARCHIVOS:
+        if _id(ruta) not in PERMITIDAS_POR_CONSULTA:
+            assert "EnBnkAcct" not in columnas_sensibles(_texto(ruta)), _id(ruta)
+    for cifrada in ("EnGovID", "EnPassport", "EnInsurNum", "EnRligion", "EnRligionP", "EncryptIV"):
+        assert columnas_sensibles(f'SELECT T0."{cifrada}"\nFROM "OHEM" T0') == [cifrada]
 
 
 @pytest.mark.parametrize("sql, esperadas", [

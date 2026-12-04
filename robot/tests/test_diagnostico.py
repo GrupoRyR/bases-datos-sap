@@ -11,6 +11,7 @@ from pathlib import Path
 import diagnostico
 import esquema
 import extraccion
+import fake_hana
 from fake_hana import fila, revisar_fases
 
 
@@ -37,7 +38,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert fallos == []
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
-    partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "produccion_fechas", "produccion_fecha_real"]
+    partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
+              "cuentas_bancarias_cifradas", "cuentas_empleados", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
@@ -503,3 +505,301 @@ def test_cxp_por_cuenta_en_sqlite_agrupa_las_lineas_abiertas_de_proveedores():
         ("22050595", "30", "LOCAL", "EM", 1, 1, -10.0),
         ("22100505", "18", "USD", "PI", 1, 1, -4000.0),
     ]
+
+
+# --- cuentas_bancarias: cómo guarda SAP las cuentas de los socios (OCRB), solo conteos
+# (pedido 20261203-tesoreria-008, orden 20261204-bases-sap-030). Las dos empresas.
+
+CUENTAS_BANCARIAS = "diagnostico/cuentas_bancarias"
+CUENTAS_CIFRADAS = "diagnostico/cuentas_bancarias_cifradas"
+SQL_CUENTAS_BANCARIAS = CONSULTAS / "cuentas_bancarias.sql"
+SQL_CUENTAS_CIFRADAS = CONSULTAS / "cuentas_bancarias_cifradas.sql"
+CONTEXTO_CUENTAS = "filas de OCRB por grupo del socio; proveedores activos por prefijo"
+CONTEXTO_CIFRADAS = "filas de OCRB con la columna cifrada no vacía"
+COLUMNAS_CUENTAS = [
+    "grupo", "socios", "socios_con_cuenta", "socios_varias_cuentas", "cuentas", "cuentas_con_numero",
+    "socios_con_defecto", "socios_con_defecto_cifrada",
+]
+# Datos del socio o de la cuenta que nunca salen ni se nombran en el código de las consultas.
+PROHIBIDAS_CUENTAS = ("CardName", "LicTradNum", "BankCode", "BankName", "AcctName", "IBAN", "BIC",
+                      "SwiftNum", "Branch", "UsrNumber")
+
+
+def _lineas_cuentas(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas bancarias")]
+
+
+def test_cuentas_bancarias_en_las_dos_empresas_con_sus_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_BANCARIAS)] == ["todo"]
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_CIFRADAS)] == ["todo"]
+        base = e.csv_dir / "_DIAGNOSTICO" / empresa
+        assert (base / "cuentas_bancarias" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_CUENTAS),
+            "EM;50;45;3;48;48;40;0",
+            "NO_PROVEEDOR;2;2;0;2;2;1;0",
+            "PN;200;150;20;172;170;130;0",
+        ]
+        assert (base / "cuentas_bancarias_cifradas" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            "grupo;cuentas;cuentas_cifradas", "EM;48;0", "NO_PROVEEDOR;2;0", "PN;172;0",
+        ]
+        resumen = _resumen(e)
+        for parte in ("cuentas_bancarias", "cuentas_bancarias_cifradas"):
+            f = _fila(resumen, empresa, parte)
+            assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "3", "", "")
+    # Por empresa: las cuentas por grupo y cuántas tienen la columna cifrada; solo conteos.
+    assert _lineas_cuentas(caplog) == [
+        texto for empresa in ("SGX", "SDC") for texto in (
+            f"Cuentas bancarias {empresa} ({CONTEXTO_CUENTAS}): 222 cuentas (EM=48, NO_PROVEEDOR=2, PN=172).",
+            f"Cuentas bancarias cifradas {empresa} ({CONTEXTO_CIFRADAS}): 0 de 222 cuentas.",
+        )
+    ]
+    revisar_fases(e.linea)
+
+
+def test_columna_cifrada_que_no_existe_no_tumba_los_demas_conteos_de_cuentas(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CUENTAS_CIFRADAS))
+    e.hana.texto_de_falla = "invalid column name 'EnAccount'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX cuentas_bancarias_cifradas: Error ejecutando la consulta "
+                                      "'SGX cuentas_bancarias_cifradas'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    cifradas = _fila(resumen, "SGX", "cuentas_bancarias_cifradas")
+    assert cifradas["filas"] == "" and cifradas["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "cuentas_bancarias_cifradas").exists()
+    assert _fila(resumen, "SGX", "cuentas_bancarias")["error"] == ""
+    assert _fila(resumen, "SGX", "cxp_por_cuenta")["error"] == ""
+    assert [t.split(" (")[0] for t in _lineas_cuentas(caplog)] == ["Cuentas bancarias SGX"]
+
+
+def _revisar_solo_conteos(ruta: Path, columnas: list[str]) -> str:
+    texto = ruta.read_text(encoding="utf-8")
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == columnas
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in PROHIBIDAS_CUENTAS:
+        assert prohibida not in codigo, prohibida
+    # El código del socio y el número solo se usan adentro; afuera, solo el grupo y conteos.
+    assert '"CardCode"' not in afuera.group(1) and '"Account"' not in afuera.group(1)
+    return texto
+
+
+def test_cuentas_bancarias_solo_cuentan_y_no_tocan_la_columna_cifrada_de_ocrb():
+    texto = _revisar_solo_conteos(SQL_CUENTAS_BANCARIAS, COLUMNAS_CUENTAS)
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and '"Account"' in encabezado
+    # La columna cifrada de OCRB va aparte: si su nombre no es ese, esta consulta igual sale.
+    assert "EnAccount" not in _sin_comentarios(texto)
+    lineas = _lineas_sql(_sin_comentarios(texto))
+    assert "WHERE T0.\"CardType\" = 'S'" in lineas
+
+
+def test_cuentas_bancarias_cifradas_solo_cuentan():
+    texto = _revisar_solo_conteos(SQL_CUENTAS_CIFRADAS, ["grupo", "cuentas", "cuentas_cifradas"])
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and '"EnAccount"' in encabezado
+
+
+def _sap_de_cuentas_en_sqlite() -> sqlite3.Connection:
+    """Socios y cuentas inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "CardType" TEXT, "validFor" TEXT,
+            "frozenFor" TEXT, "DflAccount" TEXT, "EnDflAccnt" TEXT);
+        CREATE TABLE "OCRB" ("AbsEntry" INT, "CardCode" TEXT, "BankCode" TEXT, "Account" TEXT,
+            "EnAccount" TEXT);
+    """)
+    con.executemany('INSERT INTO "OCRD" VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        ("EM1", "Empleado uno", "S", "Y", "N", "cta-em1", None),
+        ("EM2", "Empleado dos", "S", "Y", "N", None, None),        # sin cuentas
+        ("PN1", "Nacional", "S", "Y", "N", "", "cifrado-pn1"),     # por defecto solo cifrada
+        ("PE1", "Exterior", "S", "Y", "N", None, None),
+        ("PI1", "Otro prefijo", "S", "Y", "N", None, None),
+        ("PN2", "Inactivo", "S", "N", "N", "cta-pn2", None),       # validFor = 'N'
+        ("PN3", "Congelado", "S", "Y", "Y", None, None),           # frozenFor = 'Y'
+        ("C1", "Cliente", "C", "Y", "N", "cta-c1", None),
+    ])
+    con.executemany('INSERT INTO "OCRB" VALUES (?, ?, ?, ?, ?)', [
+        (1, "EM1", "B1", "cta-em1", None),
+        (2, "EM1", "B2", "cta-em1-b", None),                       # EM1 tiene dos
+        (3, "PN1", "B1", "", "cifrado-pn1"),                        # número vacío, cifrado lleno
+        (4, "PE1", "B3", "   ", None),                              # número en blanco
+        (5, "PI1", "B1", "cta-pi1", None),
+        (6, "PN2", "B1", "cta-pn2", None),
+        (7, "C1", "B2", "cta-c1", None),                            # cliente
+        (8, "ZZ9", "B2", "cta-zz9", None),                          # código sin socio en OCRD
+    ])
+    return con
+
+
+def test_cuentas_bancarias_en_sqlite_cuentan_por_grupo_del_socio():
+    con = _sap_de_cuentas_en_sqlite()
+    filas = con.execute(SQL_CUENTAS_BANCARIAS.read_text(encoding="utf-8")).fetchall()
+    # grupo, socios, con cuenta, varias cuentas, cuentas, con número, con defecto, defecto cifrada
+    assert filas == [
+        ("EM", 2, 1, 1, 2, 2, 1, 0),
+        ("INACTIVO", 2, 1, 0, 1, 1, 1, 0),
+        ("NO_PROVEEDOR", 2, 2, 0, 2, 2, 1, 0),
+        ("OTRO", 1, 1, 0, 1, 1, 0, 0),
+        ("PE", 1, 1, 0, 1, 0, 0, 0),
+        ("PN", 1, 1, 0, 1, 0, 0, 1),
+    ]
+    # Todas las filas de OCRB caen en algún grupo.
+    assert sum(f[4] for f in filas) == 8
+
+
+def test_cuentas_bancarias_cifradas_en_sqlite_cuentan_por_grupo_del_socio():
+    con = _sap_de_cuentas_en_sqlite()
+    filas = con.execute(SQL_CUENTAS_CIFRADAS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        ("EM", 2, 0), ("INACTIVO", 1, 0), ("NO_PROVEEDOR", 2, 0), ("OTRO", 1, 0), ("PE", 1, 0), ("PN", 1, 1),
+    ]
+
+
+def test_respuesta_inesperada_de_cuentas_queda_en_su_parte_y_produccion_sigue(escenario, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    # cuentas_bancarias responde con otro nombre de columna; la cifrada, con un conteo que no es número.
+    columnas_reales = fake_hana.columnas_select
+    texto_cuentas = e.hana.otras[CUENTAS_BANCARIAS]
+
+    def columnas_cambiadas(sql: str) -> list[str]:
+        columnas = columnas_reales(sql)
+        return ["filas_ocrb" if c == "cuentas" else c for c in columnas] if sql == texto_cuentas else columnas
+
+    monkeypatch.setattr(fake_hana, "columnas_select", columnas_cambiadas)
+    for f in e.hana.archivo["SGX"][CUENTAS_CIFRADAS]:
+        f["cuentas_cifradas"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [
+        ("DIAGNOSTICO", "SGX cuentas_bancarias"), ("DIAGNOSTICO", "SGX cuentas_bancarias_cifradas"),
+    ]
+    resumen = _resumen(e)
+    for parte in ("cuentas_bancarias", "cuentas_bancarias_cifradas"):
+        assert _fila(resumen, "SGX", parte)["error"] != ""
+    # Lo que viene después en la misma empresa igual corre y sale bien.
+    for parte in ("produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert e.hana.de("SGX", parte=FECHAS) and e.hana.de("SGX", parte=FECHA_REAL)
+    assert not _lineas_cuentas(caplog)
+
+
+# --- cuentas_empleados: cómo están las cuentas de los empleados en OHEM, solo conteos
+# (pedido 20261203-tesoreria-008, orden 20261204-bases-sap-031). Las dos empresas.
+
+CUENTAS_EMPLEADOS = "diagnostico/cuentas_empleados"
+SQL_CUENTAS_EMPLEADOS = CONSULTAS / "cuentas_empleados.sql"
+COLUMNAS_EMPLEADOS = [
+    "empleados", "activos", "retirados", "con_cuenta", "con_cuenta_cifrada", "con_banco",
+    "con_bplink", "bplink_proveedor_em", "bplink_otro_socio", "bplink_sin_socio",
+    "con_codigo_hbt", "codigo_hbt_proveedor_em", "codigo_hbt_otro_socio", "codigo_hbt_sin_socio",
+    "proveedores_em_activos", "proveedores_em_sin_empleado",
+]
+# Datos personales de OHEM que la consulta no nombra ni para unir.
+PROHIBIDAS_EMPLEADOS = ("govID", "EnGovID", "passportNo", "salary", "firstName", "middleName", "lastName",
+                        "homeTel", "mobile", "email", "birthDate", "homeStreet", "CardName")
+
+
+def _lineas_empleados(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas de empleados")]
+
+
+def test_cuentas_empleados_en_las_dos_empresas_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_EMPLEADOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "cuentas_empleados" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_EMPLEADOS), "120;95;25;90;0;88;30;28;1;1;40;35;3;2;60;20",
+        ]
+        f = _fila(_resumen(e), empresa, "cuentas_empleados")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "1", "", "")
+    assert _lineas_empleados(caplog) == [
+        f"Cuentas de empleados {empresa} (OHEM, solo conteos): empleados=120, activos=95, retirados=25, "
+        "con_cuenta=90, con_cuenta_cifrada=0, con_banco=88, con_bplink=30, bplink_proveedor_em=28, "
+        "bplink_otro_socio=1, bplink_sin_socio=1, con_codigo_hbt=40, codigo_hbt_proveedor_em=35, "
+        "codigo_hbt_otro_socio=3, codigo_hbt_sin_socio=2, proveedores_em_activos=60, "
+        "proveedores_em_sin_empleado=20."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_cuentas_empleados_que_fallan_quedan_en_el_resumen_y_produccion_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CUENTAS_EMPLEADOS))
+    e.hana.texto_de_falla = "invalid column name 'EnBnkAcct'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX cuentas_empleados: Error ejecutando la consulta "
+                                      "'SGX cuentas_empleados'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "cuentas_empleados")["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "cuentas_empleados").exists()
+    for parte in ("cuentas_bancarias", "produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_empleados(caplog)
+
+
+def test_cuentas_empleados_inesperada_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][CUENTAS_EMPLEADOS][0]["empleados"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX cuentas_empleados")]
+    assert _fila(_resumen(e), "SGX", "produccion_fecha_real")["error"] == ""
+    assert not _lineas_empleados(caplog)
+
+
+def test_cuentas_empleados_solo_cuentan_y_no_nombran_datos_personales():
+    texto = SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == COLUMNAS_EMPLEADOS
+    assert not re.search(r"SELECT\s+\*", codigo)
+    # Ni para unir: la cédula y su versión cifrada no aparecen en ninguna parte del archivo.
+    assert not re.search(r"govID", texto, re.IGNORECASE)
+    for prohibida in PROHIBIDAS_EMPLEADOS:
+        assert not re.search(rf"\b{prohibida}\b", codigo), prohibida
+    for columna in ('"bankAcount"', '"bankCode"', '"EnBnkAcct"', '"BPLink"', '"U_HBT_CardCode"', '"CardCode"'):
+        assert columna not in afuera.group(1), columna
+
+
+def test_cuentas_empleados_en_sqlite_cuentan_sin_sacar_valores():
+    """Empleados y socios inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT);
+        CREATE TABLE "OHEM" ("empID" INT, "Active" TEXT, "termDate" TEXT, "bankCode" TEXT,
+            "bankBranch" TEXT, "bankAcount" TEXT, "EnBnkAcct" TEXT, "BPLink" TEXT, "U_HBT_CardCode" TEXT);
+    """)
+    con.executemany('INSERT INTO "OCRD" VALUES (?, ?, ?, ?)', [
+        ("EM1", "S", "Y", "N"), ("EM2", "S", "Y", "N"), ("EM3", "S", "Y", "N"),  # EM3: sin empleado
+        ("EM4", "S", "N", "N"),                                                  # inactivo: no cuenta
+        ("PN1", "S", "Y", "N"), ("EMC", "C", "Y", "N"),                          # otro socio
+    ])
+    con.executemany('INSERT INTO "OHEM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, "Y", None, "B1", "S1", "cta-1", None, "EM1", "EM1"),
+        (2, "Y", None, "", None, "  ", "cifrado-2", "PN1", None),     # cuenta en blanco, cifrada llena
+        (3, "N", "2026-01-31", "B2", None, "cta-3", None, None, "EM2"),
+        (4, "Y", None, None, None, None, None, "ZZ9", "EMC"),          # BPLink sin socio; código a un cliente
+        (5, "N", None, "B1", None, "cta-5", None, "", "  "),           # inactivo sin fecha de retiro
+    ])
+    filas = con.execute(SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [(5, 3, 1, 3, 1, 3, 3, 1, 1, 1, 3, 2, 1, 0, 3, 1)]
