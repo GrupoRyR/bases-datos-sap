@@ -92,13 +92,17 @@ FROM (
 ) A
 CROSS JOIN (
     -- Una fila con los proveedores EM activos y los que ningún empleado liga.
+    -- L: los códigos que ligan los empleados, sin repetir (UNION sin ALL), para que cada
+    -- proveedor salga una sola vez en el LEFT JOIN.
     SELECT
         COUNT(*)                                                                    AS "proveedores_em_activos",
-        COALESCE(SUM(CASE WHEN NOT EXISTS (
-            SELECT 1 FROM "OHEM" X
-            WHERE X."BPLink" = S."CardCode" OR X."U_HBT_CardCode" = S."CardCode"
-        ) THEN 1 ELSE 0 END), 0)                                                    AS "proveedores_em_sin_empleado"
+        COALESCE(SUM(CASE WHEN L."c" IS NULL THEN 1 ELSE 0 END), 0)                 AS "proveedores_em_sin_empleado"
     FROM "OCRD" S
+    LEFT JOIN (
+        SELECT X."BPLink" AS "c" FROM "OHEM" X WHERE LENGTH(TRIM(X."BPLink")) > 0
+        UNION
+        SELECT Y."U_HBT_CardCode" FROM "OHEM" Y WHERE LENGTH(TRIM(Y."U_HBT_CardCode")) > 0
+    ) L ON L."c" = S."CardCode"
     WHERE S."CardType" = 'S'
       AND S."CardCode" LIKE 'EM%'
       AND NOT (COALESCE(S."validFor", '') = 'N' OR COALESCE(S."frozenFor", '') = 'Y')
