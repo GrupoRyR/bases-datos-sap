@@ -170,7 +170,7 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "catalogo/columnas": [
             columna("OCRD", "CardCode", 1), columna("OINV", "DocTotal", 30),
             columna("ZZZ_AJENA", "Algo", 1), columna("@HBT_CONFIG", "Code", 1),
-            columna("USR5", "UserCode", 1),
+            columna("USR5", "UserCode", 1), columna("OCRB", "Account", 4),
         ],
         "diagnostico/listas_precios": [
             {"ListNum": 1, "ListName": "PÚBLICA", "BASE_NUM": 1, "Factor": Decimal("1"), "ValidFor": "Y"},
@@ -184,6 +184,20 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                 ("22050595", "30", "LOCAL", "PN", 17, 5, "-300.00"),
                 ("22100505", "18", "USD", "PI", 3, 2, "-900.50"),
             )
+        ],
+        # Cuentas bancarias (OCRB): solo conteos por grupo del socio, inventados.
+        "diagnostico/cuentas_bancarias": [
+            dict(zip(("grupo", "socios", "socios_con_cuenta", "socios_varias_cuentas", "cuentas",
+                      "cuentas_con_numero", "socios_con_defecto", "socios_con_defecto_cifrada"), f))
+            for f in (
+                ("EM", 50, 45, 3, 48, 48, 40, 0),
+                ("NO_PROVEEDOR", 2, 2, 0, 2, 2, 1, 0),
+                ("PN", 200, 150, 20, 172, 170, 130, 0),
+            )
+        ],
+        "diagnostico/cuentas_bancarias_cifradas": [
+            {"grupo": g, "cuentas": n, "cuentas_cifradas": c}
+            for g, n, c in (("EM", 48, 0), ("NO_PROVEEDOR", 2, 0), ("PN", 172, 0))
         ],
         # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
         "diagnostico/produccion_fechas": [
