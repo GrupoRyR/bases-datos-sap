@@ -11,6 +11,7 @@ from pathlib import Path
 import diagnostico
 import esquema
 import extraccion
+import fake_hana
 from fake_hana import fila, revisar_fases
 
 
@@ -663,3 +664,31 @@ def test_cuentas_bancarias_cifradas_en_sqlite_cuentan_por_grupo_del_socio():
     assert filas == [
         ("EM", 2, 0), ("INACTIVO", 1, 0), ("NO_PROVEEDOR", 2, 0), ("OTRO", 1, 0), ("PE", 1, 0), ("PN", 1, 1),
     ]
+
+
+def test_respuesta_inesperada_de_cuentas_queda_en_su_parte_y_produccion_sigue(escenario, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    # cuentas_bancarias responde con otro nombre de columna; la cifrada, con un conteo que no es número.
+    columnas_reales = fake_hana.columnas_select
+    texto_cuentas = e.hana.otras[CUENTAS_BANCARIAS]
+
+    def columnas_cambiadas(sql: str) -> list[str]:
+        columnas = columnas_reales(sql)
+        return ["filas_ocrb" if c == "cuentas" else c for c in columnas] if sql == texto_cuentas else columnas
+
+    monkeypatch.setattr(fake_hana, "columnas_select", columnas_cambiadas)
+    for f in e.hana.archivo["SGX"][CUENTAS_CIFRADAS]:
+        f["cuentas_cifradas"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [
+        ("DIAGNOSTICO", "SGX cuentas_bancarias"), ("DIAGNOSTICO", "SGX cuentas_bancarias_cifradas"),
+    ]
+    resumen = _resumen(e)
+    for parte in ("cuentas_bancarias", "cuentas_bancarias_cifradas"):
+        assert _fila(resumen, "SGX", parte)["error"] != ""
+    # Lo que viene después en la misma empresa igual corre y sale bien.
+    for parte in ("produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert e.hana.de("SGX", parte=FECHAS) and e.hana.de("SGX", parte=FECHA_REAL)
+    assert not _lineas_cuentas(caplog)

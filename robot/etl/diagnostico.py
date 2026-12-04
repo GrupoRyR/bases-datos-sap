@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import consultas
 import esquema
@@ -181,38 +181,40 @@ class Diagnostico:
             self._fallo(p, exc)
 
     def _leer_conteos(
-        self, conn: Any, empresa: str, esquema_db: str, parte: str, consulta: str
-    ) -> tuple[list[str], list[tuple]] | None:
-        """Una consulta de conteos del diagnóstico: guarda su parte y devuelve columnas y filas,
-        o None si falló (queda como error de la parte y lo demás sigue)."""
+        self, conn: Any, empresa: str, esquema_db: str, parte: str, consulta: str,
+        procesar: Callable[[list[str], list[tuple]], None],
+    ) -> None:
+        """Una consulta de conteos del diagnóstico: guarda su parte y pasa columnas y filas a
+        `procesar`. Si la consulta falla, o su respuesta no es la esperada (otra columna, un
+        conteo que no es número), queda como error de la parte y lo demás sigue."""
         p = ParteDiagnostico(empresa, "DIAGNOSTICO", parte)
         self.partes.append(p)
         try:
             columnas, datos = hana.ejecutar(
                 conn, consultas.leer(consulta, esquema_db), f"{empresa} {parte}", esquema_db
             )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            procesar(columnas, datos)
         except Exception as exc:
             self._fallo(p, exc)
-            return None
-        p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
-        return columnas, datos
 
     def _leer_cuentas_bancarias(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas cuentas bancarias de socios (OCRB) hay por grupo del socio y cuántas tienen
         el número cifrado (pedido de Tesorería 20261203-tesoreria-008). Dos consultas: si la
         columna cifrada no existe con ese nombre, la primera igual sale."""
-        leido = self._leer_conteos(conn, empresa, esquema_db, CUENTAS_BANCARIAS, CONSULTA_CUENTAS_BANCARIAS)
-        if leido:
-            columnas, datos = leido
+
+        def por_grupo(columnas: list[str], datos: list[tuple]) -> None:
             grupo, cuentas = columnas.index("grupo"), columnas.index("cuentas")
             self.cuentas_bancarias[empresa] = dict(sorted((str(f[grupo]), int(f[cuentas])) for f in datos))
-        leido = self._leer_conteos(conn, empresa, esquema_db, CUENTAS_CIFRADAS, CONSULTA_CUENTAS_CIFRADAS)
-        if leido:
-            columnas, datos = leido
-            cuentas, cifradas = columnas.index("cuentas"), columnas.index("cuentas_cifradas")
+
+        def cifradas(columnas: list[str], datos: list[tuple]) -> None:
+            cuentas, llenas = columnas.index("cuentas"), columnas.index("cuentas_cifradas")
             self.cuentas_cifradas[empresa] = (
-                sum(int(f[cifradas]) for f in datos), sum(int(f[cuentas]) for f in datos)
+                sum(int(f[llenas]) for f in datos), sum(int(f[cuentas]) for f in datos)
             )
+
+        self._leer_conteos(conn, empresa, esquema_db, CUENTAS_BANCARIAS, CONSULTA_CUENTAS_BANCARIAS, por_grupo)
+        self._leer_conteos(conn, empresa, esquema_db, CUENTAS_CIFRADAS, CONSULTA_CUENTAS_CIFRADAS, cifradas)
 
     def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
