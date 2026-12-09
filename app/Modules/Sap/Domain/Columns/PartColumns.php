@@ -54,9 +54,13 @@ final class PartColumns
      */
     public static function salesComplement(): array
     {
+        if (self::$salesComplement !== null) {
+            return self::$salesComplement;
+        }
+
         $sales = self::for(Part::Sales);
 
-        return self::$salesComplement ??= array_merge(
+        return self::$salesComplement = array_merge(
             array_intersect_key(array_flip(self::SALES_COMPLEMENT), $sales),
             array_intersect_key($sales, array_flip(self::SALES_COMPLEMENT)),
             [
