@@ -61,7 +61,7 @@
             "mysql_types": ["varchar", "char", "text"],
             "nullable": true,
             "readers": ["LectorVentasAgregadas"],
-            "meaning": "Shipping city; NULL in production today."
+            "meaning": "Shipping city: the SAP municipality, falling back to CityS. Loads since Bases SAP c790afd fill it; only older history rows stay NULL."
         },
         {
             "name": "familia",
