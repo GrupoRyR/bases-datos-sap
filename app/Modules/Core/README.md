@@ -66,8 +66,8 @@ Route::middleware(['auth', 'can:core.administrar'])->post('solicitudes', …);
 ### Dar o quitar un rol
 
 ```bash
-php artisan core:rol ana.gomez@segurex.com admin_ti   # o consulta
-php artisan core:rol ana.gomez@segurex.com ninguno    # quita el rol
+php artisan core:rol ana.gomez@example.com admin_ti   # o consulta
+php artisan core:rol ana.gomez@example.com ninguno    # quita el rol
 ```
 
 El usuario tiene que haber entrado una vez con Microsoft. Cada cambio queda en la auditoría (`core.user.role_changed`).

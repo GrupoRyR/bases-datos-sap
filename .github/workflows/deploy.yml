@@ -1,0 +1,495 @@
+# Automatic deploy (pilot, docs/arquitectura.md §12). Every merge into main deploys the
+# cPanel server through the forced-command key: the runner can only send the closed list of
+# orders of deploy/despachar.sh, and the server refuses any commit that is not on origin/main.
+#
+# QA before: composer audit, then the sap:puede-desplegar guard (blocked slots, the nightly
+# window and open robot runs), waiting up to 45 minutes for a free gap. QA after: /up, /, the
+# compiled assets, the scheduler (estado-cron: a heartbeat younger than 120 s; a missing marked
+# line in the shared crontab is only a warning) and the errors logged since the deploy started. When a check after the
+# deploy fails and the release added no migrations, the dispatcher goes back to the previous
+# commit by itself; with migrations it stops and asks for a hand revert. A failed deploy is
+# never retried: rerun it by hand from Actions › Deploy › Run workflow.
+#
+# Only when every check passes does the last step run `confirmar`, which writes the commit the
+# robot follows (storage/app/deploy/commit). The robot never moves backwards, so it must never
+# see a release that may still be reverted.
+#
+# The SAP check is asynchronous and not part of this job: after a confirmed deploy the robot
+# updates itself to that commit and compares VENTAS with SAP on its own (robot/LEEME.md).
+#
+# Privacy: no step prints a secret, and `estado` sends only the timestamp, level and exception
+# class of each error line, never its message, because messages can carry SAP data.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'odd/**'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Commit of main to deploy (40 hex characters). Empty: the head of the chosen branch.'
+        required: false
+        default: ''
+
+# One deploy at a time, and a running deploy is never cancelled halfway.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to cPanel
+    runs-on: ubuntu-latest
+    # The guard may wait up to 45 minutes; the deploy and the checks take a few more.
+    timeout-minutes: 60
+    env:
+      DEPLOY_HOST: ${{ vars.BASES_SAP_DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.BASES_SAP_DEPLOY_USER }}
+      APP_URL: ${{ vars.BASES_SAP_APP_URL }}
+
+    steps:
+      - name: Resolve the commit
+        id: sha
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          EVENT_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          # A dispatch from another branch stops here. The dispatcher still refuses any commit
+          # that is not on origin/main, whatever an edited copy of this file sends.
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Deploy runs only from main, not from $REF."
+            exit 1
+          fi
+          sha="${INPUT_SHA:-$EVENT_SHA}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The sha must be 40 lowercase hex characters."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: Audit PHP dependencies
+        id: audit
+        run: |
+          set -euo pipefail
+          # Vulnerabilities fail the job; an abandoned package is only reported (recent Composer
+          # fails on it by default, which would block every deploy for a non-security reason).
+          composer audit --locked --no-dev --abandoned=report
+
+      - name: Write the deploy key and known_hosts
+        id: ssh
+        env:
+          DEPLOY_KEY: ${{ secrets.BASES_SAP_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ vars.BASES_SAP_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in DEPLOY_KEY DEPLOY_HOST DEPLOY_USER KNOWN_HOSTS APP_URL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty: set the BASES_SAP_* secret and variables first."
+              exit 1
+            fi
+          done
+          umask 077
+          mkdir -p "$RUNNER_TEMP/deploy-ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/deploy-ssh/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/deploy-ssh/known_hosts"
+          # The one wrapper every later step sources: the server runs the dispatcher whatever
+          # the order says, and the dispatcher accepts only its closed list.
+          cat > "$RUNNER_TEMP/deploy-ssh/remote.sh" <<'EOF'
+          remote() {
+            ssh -i "$RUNNER_TEMP/deploy-ssh/key" \
+              -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/deploy-ssh/known_hosts" \
+              -o ConnectTimeout=20 \
+              "$DEPLOY_USER@$DEPLOY_HOST" "$1"
+          }
+          EOF
+
+      # Blocked slots can chain up to about 45 minutes, so the guard is asked every 5 minutes.
+      - name: Wait for a gap (sap:puede-desplegar)
+        id: guard
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          waited=0
+          while true; do
+            code=0
+            output="$(remote puede-desplegar 2>&1)" || code=$?
+            printf '%s\n' "$output"
+            case "$code" in
+              0) break ;;
+              1|75) ;;
+              *)
+                echo "::error::puede-desplegar failed with exit code $code."
+                exit 1
+                ;;
+            esac
+            if [ "$waited" -ge 45 ]; then
+              echo "waits=$waited" >> "$GITHUB_OUTPUT"
+              echo "::error::no hubo hueco para desplegar"
+              exit 1
+            fi
+            sleep 300
+            waited=$((waited + 5))
+          done
+          echo "waits=$waited" >> "$GITHUB_OUTPUT"
+
+      - name: Record the start moment (Bogota)
+        id: start
+        run: |
+          set -euo pipefail
+          echo "at=$(TZ=America/Bogota date +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Preview the migrations
+        id: preview
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          output="$(remote "previsualizar $SHA")"
+          printf '%s\n' "$output"
+          count="$(printf '%s\n' "$output" | sed -n 's/^migrations: \([0-9][0-9]*\)$/\1/p')"
+          if [ -z "$count" ]; then
+            echo "::error::previsualizar did not print the migration count."
+            exit 1
+          fi
+          echo "migrations=$count" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Migraciones de la versión"
+            echo
+            if [ "$count" -eq 0 ]; then
+              echo "Ninguna."
+            else
+              echo '```text'
+              printf '%s\n' "$output" | grep -v '^migrations: '
+              echo '```'
+            fi
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy
+        id: deploy
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          code=0
+          remote "desplegar $SHA" | tee "$RUNNER_TEMP/desplegar.out" || code=$?
+          # Kept even when the deploy fails: the summary's revert hint needs it.
+          previous="$(sed -n 's/^previous: \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/desplegar.out" | tail -n 1)"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          # 71: deploy.sh finished but the cron line could not be ensured, so revertir still works.
+          if [ "$code" -eq 71 ]; then
+            echo "cron_failed=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$code" -ne 0 ]; then
+            echo "::error::desplegar failed with exit code $code."
+            exit "$code"
+          fi
+
+      - name: Smoke checks
+        id: smoke
+        run: |
+          set -euo pipefail
+          url="${APP_URL%/}"
+          failed=0
+
+          status() { # <path>
+            curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$url$1" || true
+          }
+
+          up=""
+          for try in 1 2 3 4 5 6; do
+            up="$(status /up)"
+            echo "/up try $try: $up"
+            if [ "$up" = 200 ] || [ "$try" -eq 6 ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ "$up" = 200 ]; then echo "up=ok" >> "$GITHUB_OUTPUT"; else echo "up=falló ($up)" >> "$GITHUB_OUTPUT"; failed=1; fi
+
+          root="$(status /)"
+          echo "/: $root"
+          if [ "$root" = 302 ]; then echo "root=ok" >> "$GITHUB_OUTPUT"; else echo "root=falló ($root)" >> "$GITHUB_OUTPUT"; failed=1; fi
+
+          assets_ok=0
+          assets_bad=0
+          while IFS= read -r file; do
+            code="$(status "/build/$file")"
+            echo "/build/$file: $code"
+            if [ "$code" = 200 ]; then assets_ok=$((assets_ok + 1)); else assets_bad=$((assets_bad + 1)); fi
+          done < <(jq -r '.[].file' public/build/manifest.json | sort -u | head -n 5)
+          if [ "$assets_ok" -eq 0 ] || [ "$assets_bad" -gt 0 ]; then
+            echo "assets=falló ($assets_ok bien, $assets_bad mal)" >> "$GITHUB_OUTPUT"
+            failed=1
+          else
+            echo "assets=ok ($assets_ok)" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::A smoke check failed."
+            exit 1
+          fi
+
+      # Proves the Laravel scheduler runs: core:latido wrote storage/app/scheduler-heartbeat less
+      # than 120 s ago, which only schedule:run does. Asked every 15 s, up to 150 s. The first
+      # deploy of this step runs the previous release's dispatcher, which writes no cron line:
+      # on "cron: falta" without "cron-error:" desplegar is sent once more, and on a commit that
+      # is already deployed it only ensures the line. With "cron-error:" the deploy key cannot
+      # read the crontab (on this account `crontab -l` answers "Invalid argument" through it,
+      # run 46718307070), so re-sending cannot help: the marked line is best effort there and a
+      # fresh heartbeat passes with a warning.
+      - name: Scheduler running (estado-cron)
+        id: cron
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          finish() { # <exit code> <summary>
+            echo "result=$2" >> "$GITHUB_OUTPUT"
+            exit "$1"
+          }
+          ensured=0
+          started="$(date +%s)"
+          while true; do
+            code=0
+            output="$(remote estado-cron 2>&1)" || code=$?
+            printf '%s\n' "$output"
+            # Only "cron: …", "latido: …" and "cron-error: …" lines (the first line of crontab's
+            # error, sanitized on the server): the crontab itself is never printed. "|" would
+            # break the summary table.
+            state="$(printf '%s\n' "$output" | grep -E '^(cron|latido|cron-error): ' | paste -sd ',' - | sed 's/,/, /g' | tr '|' '/' || true)"
+            case "$code" in
+              0 | 66) ;;
+              *)
+                echo "::error::estado-cron failed with exit code $code."
+                finish 1 "falló (código $code)"
+                ;;
+            esac
+            missing=0
+            if printf '%s\n' "$output" | grep -qx 'cron: falta'; then
+              missing=1
+            fi
+            cron_error="$(printf '%s\n' "$output" | sed -n 's/^cron-error: //p' | head -n 1 | tr '|' '/' || true)"
+            # Re-sent even with a fresh heartbeat, so a readable crontab gets its marked line.
+            if [ "$ensured" -eq 0 ] && [ "$missing" -eq 1 ] && [ -z "$cron_error" ]; then
+              ensured=1
+              # stdout and stderr together, so asegurar-cron.sh's reason line ("cron: no se
+              # pudo …", "cron: usando …") lands in this log and in the summary.
+              resent=0
+              ensure_output="$(remote "desplegar $SHA" 2>&1)" || resent=$?
+              printf '%s\n' "$ensure_output"
+              if [ "$resent" -ne 0 ]; then
+                reason="$(printf '%s\n' "$ensure_output" | grep -E '^cron: no se ' | head -n 1 | tr '|' '/' || true)"
+                echo "::error::desplegar could not ensure the cron line (exit code $resent)."
+                finish 1 "falló (no se pudo asegurar la línea${reason:+: $reason})"
+              fi
+              continue
+            fi
+            if [ "$code" -eq 0 ]; then
+              # A fresh heartbeat proves cron runs schedule:run, with or without the marked line.
+              if [ "$missing" -eq 1 ] || [ -n "$cron_error" ]; then
+                echo "::warning::the scheduler runs (fresh heartbeat), but this app's marked cron line is not in place${cron_error:+: $cron_error}."
+                finish 0 "ok, sin línea marcada (${cron_error:-$state})"
+              fi
+              finish 0 "ok ($state)"
+            fi
+            if [ $(( $(date +%s) - started )) -ge 150 ]; then
+              echo "::error::the scheduler is not running: no fresh heartbeat after 150 s."
+              finish 1 "falló ($state)"
+            fi
+            sleep 15
+          done
+
+      # Runs after a failed smoke check too: its count goes to the summary.
+      - name: Errors since the deploy started
+        id: estado
+        if: always() && steps.deploy.outcome == 'success'
+        env:
+          SINCE: ${{ steps.start.outputs.at }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          output="$(remote "estado $SINCE")"
+          printf '%s\n' "$output"
+          errors="$(printf '%s\n' "$output" | sed -n 's/^errors since [0-9]*: \([0-9][0-9]*\)$/\1/p')"
+          if [ -z "$errors" ]; then
+            echo "::error::estado did not print the error count."
+            exit 1
+          fi
+          echo "errors=$errors" >> "$GITHUB_OUTPUT"
+          if [ "$errors" -gt 0 ]; then
+            echo "::error::$errors errors logged since the deploy started."
+            exit 1
+          fi
+
+      # Only now may the robot follow the new commit.
+      - name: Confirm the release for the robot
+        id: confirm
+        if: >-
+          always() && steps.deploy.outcome == 'success' &&
+          steps.smoke.outcome == 'success' && steps.cron.outcome == 'success' &&
+          steps.estado.outcome == 'success'
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          remote "confirmar $SHA"
+
+      - name: Revert to the previous release
+        id: revert
+        # Also when desplegar exited 71: deploy.sh finished, only its cron line failed.
+        if: >-
+          always() && (steps.deploy.outputs.cron_failed == 'true' || (steps.deploy.outcome == 'success' &&
+          (steps.smoke.outcome == 'failure' || steps.cron.outcome == 'failure' ||
+          steps.estado.outcome == 'failure')))
+        env:
+          MIGRATIONS: ${{ steps.preview.outputs.migrations }}
+          PREVIOUS: ${{ steps.deploy.outputs.previous }}
+        run: |
+          set -euo pipefail
+          if [ "$MIGRATIONS" != 0 ]; then
+            echo "::error::hay migraciones: revisa a mano"
+            exit 1
+          fi
+          if ! [[ "$PREVIOUS" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::desplegar printed no previous commit (already deployed?): revisa a mano"
+            exit 1
+          fi
+          . "$RUNNER_TEMP/deploy-ssh/remote.sh"
+          remote "revertir $PREVIOUS"
+
+          url="${APP_URL%/}"
+          for try in 1 2 3 4 5 6; do
+            up="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$url/up" || true)"
+            echo "/up after the revert, try $try: $up"
+            if [ "$up" = 200 ]; then
+              echo "up=ok" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$try" -lt 6 ]; then
+              sleep 10
+            fi
+          done
+          echo "up=falló ($up)" >> "$GITHUB_OUTPUT"
+          echo "::error::/up does not answer 200 after the revert."
+          exit 1
+
+      - name: Job summary
+        if: always()
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+          PREVIOUS: ${{ steps.deploy.outputs.previous }}
+          MIGRATIONS: ${{ steps.preview.outputs.migrations }}
+          WAITS: ${{ steps.guard.outputs.waits }}
+          UP: ${{ steps.smoke.outputs.up }}
+          ROOT: ${{ steps.smoke.outputs.root }}
+          ASSETS: ${{ steps.smoke.outputs.assets }}
+          ERRORS: ${{ steps.estado.outputs.errors }}
+          CRON: ${{ steps.deploy.outputs.cron_failed == 'true' && 'falló al asegurar la línea' || steps.cron.outputs.result }}
+          REVERT_UP: ${{ steps.revert.outputs.up }}
+          O_SHA: ${{ steps.sha.outcome }}
+          O_AUDIT: ${{ steps.audit.outcome }}
+          O_SSH: ${{ steps.ssh.outcome }}
+          O_GUARD: ${{ steps.guard.outcome }}
+          O_PREVIEW: ${{ steps.preview.outcome }}
+          O_DEPLOY: ${{ steps.deploy.outcome }}
+          O_SMOKE: ${{ steps.smoke.outcome }}
+          O_CRON: ${{ steps.cron.outcome }}
+          O_ESTADO: ${{ steps.estado.outcome }}
+          O_CONFIRM: ${{ steps.confirm.outcome }}
+          O_REVERT: ${{ steps.revert.outcome }}
+        run: |
+          set -euo pipefail
+          failed=""
+          for pair in "commit:$O_SHA" "composer audit:$O_AUDIT" "llave SSH:$O_SSH" \
+            "puede-desplegar:$O_GUARD" "previsualizar:$O_PREVIEW" "desplegar:$O_DEPLOY" \
+            "smoke:$O_SMOKE" "cron:$O_CRON" "estado:$O_ESTADO" "confirmar:$O_CONFIRM"; do
+            case "${pair##*:}" in
+              failure|cancelled)
+                failed="${pair%:*}"
+                break
+                ;;
+            esac
+          done
+
+          if [ -z "$failed" ] && [ "$O_DEPLOY" = success ]; then
+            result="desplegado"
+          elif [ "$failed" = confirmar ]; then
+            result="desplegado pero sin confirmar: el robot sigue en la versión anterior"
+          elif [ "$O_REVERT" = success ]; then
+            result="falló en $failed; revertido a \`${PREVIOUS:0:12}\`"
+          elif [ -n "$O_DEPLOY" ] && [ "$O_DEPLOY" != skipped ]; then
+            result="falló en ${failed:-desplegar}; sin revertir: revisa a mano"
+          else
+            result="falló en ${failed:-un paso previo}; no se tocó el servidor"
+          fi
+
+          {
+            echo "### Despliegue"
+            echo
+            echo "| Dato | Valor |"
+            echo "|---|---|"
+            echo "| Commit | \`${SHA:--}\` |"
+            echo "| Anterior | \`${PREVIOUS:--}\` |"
+            echo "| Migraciones | ${MIGRATIONS:--} |"
+            echo "| Espera del guardia | ${WAITS:--} min |"
+            echo "| \`/up\` | ${UP:--} |"
+            echo "| \`/\` (302) | ${ROOT:--} |"
+            echo "| Assets | ${ASSETS:--} |"
+            echo "| Programador (cron y latido) | ${CRON:--} |"
+            echo "| Errores desde el despliegue | ${ERRORS:--} |"
+            if [ "$O_CONFIRM" = success ]; then
+              echo "| Confirmado | sí |"
+            else
+              echo "| Confirmado | no |"
+            fi
+            if [ -n "$O_REVERT" ] && [ "$O_REVERT" != skipped ]; then
+              echo "| \`/up\` tras revertir | ${REVERT_UP:--} |"
+            fi
+            echo "| Resultado | $result |"
+            echo
+            if [ "$O_REVERT" = success ]; then
+              # Also after desplegar 71: deploy.sh finished, only its cron line failed.
+              echo "Volvió a la versión anterior. Revisa el log del paso que falló, arréglalo y despliega de nuevo."
+            elif [ "$O_DEPLOY" = failure ] || [ "$O_DEPLOY" = cancelled ]; then
+              # revertir refuses a release whose deploy never finished, so it is not offered here.
+              echo "El despliegue no se reintenta. Revisa el log del paso «Deploy»."
+              echo "Para volver atrás: \`git revert\` en \`main\` y despliega ese commit nuevo"
+              echo "(o corre de nuevo Actions › Deploy › Run workflow cuando lo arregles)."
+            elif [ "$failed" = confirmar ]; then
+              # desplegar answers "already deployed", so a rerun repeats the checks and confirms.
+              echo "Corre de nuevo Actions › Deploy › Run workflow con este commit: repite las pruebas y confirma."
+            elif [ -n "$failed" ] && [ "$O_REVERT" != success ] && [ "$O_DEPLOY" = success ]; then
+              echo "No se revirtió solo. Haz \`git revert\` en \`main\` y despliega ese commit nuevo."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the deploy key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/deploy-ssh"

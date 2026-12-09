@@ -10,17 +10,41 @@ from types import SimpleNamespace
 
 import pytest
 
+import autoactualizar
+import bloqueo
 import config
 import hana
 import registro
+import run_robot
 
 PREFIJOS = ("SOPHOS_", "HANA_", "BASES_SAP_", "ALERTA_")
+# The daily full comparison after a good --completa (run_robot._comparacion_diaria): off in
+# every test unless it asks for the `comparacion_diaria` fixture, so the completa tests keep
+# seeing only the load (one VPN session, no /totales).
+_COMPARACION_DIARIA = getattr(run_robot, "_comparacion_diaria", None)
 
 
 def _limpiar_variables() -> None:
     for nombre in list(os.environ):
         if nombre.startswith(PREFIJOS):
             del os.environ[nombre]
+
+
+def _real_prohibido(que: str):
+    def prohibido(*args, **kwargs):
+        raise AssertionError(f"las pruebas nunca corren {que} de verdad: pasa uno falso")
+
+    return prohibido
+
+
+class _VolcadoFalso:
+    """Stands in for the faulthandler module inside registro: records each enable()."""
+
+    def __init__(self) -> None:
+        self.activado: list[tuple] = []
+
+    def enable(self, file, all_threads: bool = True) -> None:
+        self.activado.append((file, all_threads))
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +62,21 @@ def aislar_entorno(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(registro, "_SECRETOS", [])
     # El modo TLS de HANA se anuncia una vez por proceso: cada prueba es una ejecución nueva.
     monkeypatch.setattr(hana, "_modo_tls_avisado", False, raising=False)
+    # Self-update (autoactualizar.py): no test runs the real git or a new process, and
+    # robot/complementos.toml is a file in tmp (missing unless the test writes it).
+    monkeypatch.setattr(autoactualizar, "git_por_defecto", _real_prohibido("git"))
+    monkeypatch.setattr(autoactualizar, "lanzador_por_defecto", _real_prohibido("el proceso nuevo"))
+    monkeypatch.setattr(autoactualizar, "RUTA_COMPLEMENTOS", tmp_path / "complementos.toml")
+    monkeypatch.setattr(run_robot, "_comparacion_diaria", lambda *args, **kwargs: None, raising=False)
+    # The lock files of the tests carry made-up pids (4242, 999): by default their owner is
+    # alive, so only the 3-hour rule applies. A test of a dead owner patches this.
+    monkeypatch.setattr(bloqueo, "proceso_vivo", lambda pid, desde: True, raising=False)
+    # Native crashes (registro.configurar): recorded here, never redirected away from pytest's own.
+    monkeypatch.setattr(registro, "faulthandler", _VolcadoFalso(), raising=False)
+    monkeypatch.setattr(registro, "_VOLCADO", None, raising=False)
     yield
+    if getattr(registro, "_VOLCADO", None) is not None:
+        registro._VOLCADO.close()
     _limpiar_variables()
     # registro.configurar() no vuelve a configurar un logger con handlers: los de una prueba
     # que corrió el robot apuntarían al robot.log de otra carpeta temporal.
@@ -70,7 +108,12 @@ def reloj() -> RelojFalso:
 
 @pytest.fixture
 def entorno_completo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Variables mínimas para que Config.validar() pase. Devuelve la ruta del CLI falso."""
+    """Variables mínimas para que Config.validar() pase. Devuelve la ruta del CLI falso.
+
+    CUENTAS_POR_PAGAR va encendido por defecto; aquí se apaga explícitamente para que las
+    pruebas de los demás conjuntos vean solo los suyos. Las de cuentas por pagar lo encienden
+    (o borran la variable para probar el valor por defecto).
+    """
     cli = tmp_path / "sccli.exe"
     cli.write_text("", encoding="utf-8")
     valores = {
@@ -87,6 +130,7 @@ def entorno_completo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "BASES_SAP_API_URL": "https://bases.prueba.test/",
         "BASES_SAP_ROBOT_KEY_ID": "r2026a",
         "BASES_SAP_ROBOT_SECRET": "secreto-robot-de-prueba",
+        "BASES_SAP_CUENTAS_POR_PAGAR": "false",
     }
     for nombre, valor in valores.items():
         monkeypatch.setenv(nombre, valor)
@@ -180,3 +224,9 @@ def entorno(escenario, entorno_completo, monkeypatch) -> SimpleNamespace:
     """El escenario con un .env completo (en variables) que apunta la carpeta al tmp."""
     monkeypatch.setenv("BASES_SAP_CSV_DIR", str(escenario.csv_dir))
     return escenario
+
+
+@pytest.fixture
+def comparacion_diaria(monkeypatch):
+    """Turns the daily full comparison after a good --completa back on (see aislar_entorno)."""
+    monkeypatch.setattr(run_robot, "_comparacion_diaria", _COMPARACION_DIARIA)

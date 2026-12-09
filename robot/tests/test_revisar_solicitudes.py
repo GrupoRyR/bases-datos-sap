@@ -72,8 +72,9 @@ def test_sin_solicitudes_no_sube_la_vpn_ni_escribe_en_el_log(entorno, correos, c
     e = entorno
     with caplog.at_level(logging.INFO, logger="bases_sap"):
         assert _revisar(e, fabrica_vpn=_prohibida) == 0
-    assert [p.nombre for p in e.servidor.peticiones] == ["tomar"]
-    assert e.servidor.peticiones[0].datos == {"max": 20}
+    # First the deployed commit (self-update, autoactualizar.py), then the requests.
+    assert [p.nombre for p in e.servidor.peticiones] == ["version", "tomar"]
+    assert e.servidor.peticiones[1].datos == {"max": 20}
     assert e.hana.ejecutadas == []
     assert not [ev for ev in e.linea if ev[0] in ("vpn", "hana")]
     assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
@@ -203,3 +204,19 @@ def test_error_inesperado_avisa_y_suelta_el_candado(entorno, correos):
 def test_no_recibe_argumentos(argumentos):
     with pytest.raises(SystemExit):
         revisar_solicitudes.main(argumentos)
+
+
+def test_un_candado_de_un_proceso_muerto_se_toma_y_avisa(entorno, correos, candado_ajeno, monkeypatch, caplog):
+    # robot.log 2026-11-30 13:23: el --tras-despliegue murió con un cierre nativo y dejó el
+    # candado; antes la revisión se saltaba 3 horas.
+    import bloqueo
+
+    e = entorno
+    ruta = candado_ajeno(pid=48608)
+    monkeypatch.setattr(bloqueo, "proceso_vivo", lambda pid, desde: False)
+    with caplog.at_level(logging.INFO, logger="bases_sap"):
+        assert _revisar(e) == 0
+    assert e.servidor.peticiones != []  # esta revisión sí corrió
+    assert not ruta.exists()
+    [(etapa, mensaje)] = [f for fallos in correos for f in fallos]
+    assert etapa == "CANDADO" and "48608" in mensaje and "fallos_nativos.log" in mensaje

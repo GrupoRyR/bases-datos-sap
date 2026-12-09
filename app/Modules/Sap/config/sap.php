@@ -71,6 +71,34 @@ return [
 
         // A taken request that has not finished by then expires.
         'taken_expires_minutes' => 30,
+
+        // When the server asks for PRODUCCION of SGX during the day, as
+        // "HH:MM" in the app timezone separated by commas; empty turns it off.
+        // A bad entry is skipped with a warning (sap.scheduled_produccion.bad_time).
+        'scheduled_produccion' => (string) env('BASES_SAP_PRODUCCION_PROGRAMADA', '10:00,18:00'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Deploys
+    |--------------------------------------------------------------------------
+    |
+    | What `php artisan sap:puede-desplegar` checks before each deploy, since
+    | maintenance mode in the middle of a run kills it. Besides the blocked
+    | slots above, no deploy starts inside the nightly run window, in Bogota,
+    | from BASES_SAP_VENTANA_NOCTURNA_DESPLIEGUE as "HH:MM-HH:MM": the start
+    | is included and the end excluded, and an end before the start crosses
+    | midnight.
+    |
+    */
+
+    'deploy' => [
+        'nightly_window' => (string) env('BASES_SAP_VENTANA_NOCTURNA_DESPLIEGUE', '01:45-02:15'),
+
+        // The commit deploy/deploy.sh writes after a good deploy, one line
+        // with its sha; POST /api/robot/v1/version answers it (contract
+        // section 13.1). Not on the local disk, whose root is storage/app/private.
+        'commit_file' => storage_path('app/deploy/commit'),
     ],
 
 ];

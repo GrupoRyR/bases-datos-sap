@@ -108,6 +108,9 @@ Nunca escribas en estas bases: el usuario es de solo lectura y los datos los pon
 | | `v_vendedores`, `v_grupos_clientes`, `v_condiciones_pago`, `v_municipios` | `codigo` |
 | `cartera_sap` | `v_cartera` (la actual) | — |
 | | `v_cartera_fotos` (una por empresa y `fecha_corte`) | — |
+| | `v_cuentas_por_pagar` (lo que se debe a proveedores) | `trans_id`, `no_plazo` |
+| | `v_cuentas_por_pagar_fotos` (una por empresa y `fecha_corte`) | `trans_id`, `no_plazo` |
+| | `v_saldos_favor` (saldos a favor de la empresa) | `trans_id`, `no_plazo` |
 | `ventas_sap` | `v_ventas` (una fila por línea de factura o nota crédito) | `tipo_objeto`, `doc_entry`, `linea` |
 | | `v_pedidos` (una fila por línea abierta de pedido de clientes) | `doc_entry`, `linea` |
 | | `v_produccion_terminado` (solo SGX) | `doc_entry`, `linea` |
@@ -115,11 +118,11 @@ Nunca escribas en estas bases: el usuario es de solo lectura y los datos los pon
 | | `v_produccion_despiece`, `v_produccion_rutas` (solo SGX) | sin llave |
 | | `v_produccion_costeo_teorico` (solo SGX) | `codigo_articulo` |
 
-Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11 y §12), con estas reglas:
+Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11, §12 y §14), con estas reglas:
 
 - **`empresa`** es `SGX` o `SDC`. Filtra siempre por empresa: un mismo código puede existir en las dos.
 - **`activo`** (maestros): nunca se borran filas. Lo que se inactiva en SAP, o deja de llegar en la corrida completa, queda con `activo = 0`. Muestra solo los activos salvo que la pantalla necesite el histórico (por ejemplo, el cliente de una factura vieja).
-- **Columnas nuevas al final.** `v_clientes` y `v_proveedores` traen `contacto_principal` (`OCRD.CntctPrsn`): el **nombre** del contacto principal, no su id; para hallarlo, compáralo con `nombre` de `v_contactos` del mismo socio. `v_contactos` trae `telefono_2` (`OCPR.Tel2`). Las dos van después de `sincronizado_en` y quedan `null` hasta que el robot las envíe.
+- **Columnas nuevas al final.** `v_clientes` y `v_proveedores` traen `contacto_principal` (`OCRD.CntctPrsn`): el **nombre** del contacto principal, no su id; para hallarlo, compáralo con `nombre` de `v_contactos` del mismo socio. `v_contactos` trae `telefono_2` (`OCPR.Tel2`). Las dos van después de `sincronizado_en` y quedan `null` hasta que el robot las envíe. Después de `contacto_principal`, `v_clientes` y `v_proveedores` traen `tipo_documento` (`OCRD.U_HBT_TipDoc`, de la localización colombiana): el tipo del documento cuyo número es `nit`; queda `null` hasta que el robot lo envíe. Los dos son datos personales en las personas naturales.
 - **`actualizado_en_sap`** es la última modificación en SAP (solo en clientes, proveedores y artículos); **`sincronizado_en`**, cuándo lo escribió el robot. Horas de Bogotá.
 - **`fecha_corte` de `v_cartera`** (al final de la vista) es el día contra el que se cuentan sus `dias`: la fecha de extracción de la última corrida, hoy después de la nocturna. No es la `fecha_corte` de `v_cartera_fotos`, que es el día anterior. En las dos vistas, `dias` = `fecha_corte` − `fecha_vencimiento`.
 - **`v_cartera_fotos`**: la foto de cada día con `dias` contados a la `fecha_corte`. Úsala para la circularización y el histórico.
@@ -128,13 +131,16 @@ Las columnas son las de `contrato-robot.md` (§5.2, §6, §10, §11 y §12), con
 
 #### `v_ventas` (`ventas_sap`)
 
-Una fila por línea de factura de clientes (incluidas las notas débito) o de nota crédito. Además de `empresa` y `sincronizado_en`, trae estas columnas de `contrato-robot.md` §10, en este orden: `tipo_objeto` (13 factura, 14 nota crédito), `doc_entry`, `numero_documento`, `linea`, `clase_documento` (`factura`, `nota_debito` o `nota_credito`), `estado_documento` (`anulado`, `anulacion`, `cerrado` o `abierto`), `fecha_documento`, `fecha_contabilizacion`, `slp_code`, `vendedor`, `canal`, `codigo_cliente`, `cliente`, `nit`, `ciudad`, `pedido`, `id_pedido_app`, `oc_cliente`, `ciudad_envio`, `direccion_envio`, `marca`, `familia`, `codigo_articulo`, `descripcion`, `cantidad`, `costo_unitario`, `costo_total`, `precio_lista`, `precio_unitario`, `total`, `iva`, `ganancia_bruta`, `moneda`, `trm`, `comentarios`.
+Una fila por línea de factura de clientes (incluidas las notas débito) o de nota crédito. Además de `empresa` y `sincronizado_en`, trae estas columnas de `contrato-robot.md` §10, en este orden: `tipo_objeto` (13 factura, 14 nota crédito), `doc_entry`, `numero_documento`, `linea`, `clase_documento` (`factura`, `nota_debito` o `nota_credito`), `estado_documento` (`anulado`, `anulacion`, `cerrado` o `abierto`), `fecha_documento`, `fecha_contabilizacion`, `slp_code`, `vendedor`, `canal`, `codigo_cliente`, `cliente`, `nit`, `ciudad`, `pedido`, `id_pedido_app`, `oc_cliente`, `ciudad_envio`, `direccion_envio`, `marca`, `familia`, `codigo_articulo`, `descripcion`, `cantidad`, `costo_unitario`, `costo_total`, `precio_lista`, `precio_unitario`, `total`, `iva`, `ganancia_bruta`, `moneda`, `trm`, `comentarios`. Al final, después de `sincronizado_en`, trae `kilos`, `codigo_envio` y `familia_gsp`.
 
 - **El mes de una venta** lo da `fecha_contabilizacion` (`DocDate`), no `fecha_documento`.
 - **Venta neta** = `SUM(total)`: las notas crédito llegan con `cantidad`, `total`, `iva` y `ganancia_bruta` negativos, así que la suma ya las descuenta.
 - **Margen** = `SUM(ganancia_bruta) / SUM(total)`, **solo sobre las filas donde `ganancia_bruta IS NOT NULL`** (en el divisor también). `ganancia_bruta` viene de `GrssProfit` de SAP y cuadra con su «Ganancia bruta»; es `null` en las líneas cargadas antes de que el robot la enviara, y mezclarlas bajaría el margen.
+- **`kilos`** es el peso de la línea en kilos («Tot KG» de la consulta «AnálisisVentas-1» de SAP), con hasta 6 decimales. Lleva el signo de `cantidad`: es negativo en las notas crédito, así que `SUM(kilos)` ya da los kilos netos. Es `null` en las líneas cargadas antes de que el robot lo enviara; los meses de 2025 en adelante se llenan con la corrida `complemento` (contrato §10.5). Si sumas kilos de un período, revisa antes que no queden filas con `kilos IS NULL`.
+- **`codigo_envio`** es el código de la dirección de envío del documento (`ShipToCode` de SAP); en `SDC` es el CEDI. Es `null` en las líneas cargadas antes de que el robot lo enviara; los meses de 2025 en adelante se llenan con la corrida `complemento` (contrato §10.5).
+- **`familia_gsp`** es la familia de producto del artículo (`OITM.U_GSP_FAMILIA`), la «Familia» del informe gerencial de ventas. Solo existe en `SGX`: en `SDC` siempre es `null`. También es `null` en las líneas cargadas antes de que el robot la enviara, hasta que una corrida vuelva a traer su mes; la corrida `complemento` no la llena.
 - **`costo_total` nunca se usa para márgenes**: es el costo de inventario y no cuadra con la ganancia bruta de SAP (plan §4).
-- **Historia**: empieza en la primera carga (ventana desde el 2026-10-25). Cada corrida nocturna reemplaza solo la ventana actual, que es el mes en curso más los últimos 7 días del mes anterior; lo anterior queda congelado y no se toca.
+- **Historia**: la nocturna empezó el 2026-10-25, y los meses anteriores llegan con la carga histórica (contrato §10.4), mes por mes, desde el primero que se cargue. Cada corrida nocturna reemplaza solo la ventana actual, que es el mes en curso más los últimos 7 días del mes anterior. **Lo anterior a la ventana nunca cambia**: ni la nocturna ni la carga histórica lo tocan, y la carga histórica solo llena meses que estaban vacíos. La única excepción es la corrida `complemento` (contrato §10.5), que llena solo `kilos` y `codigo_envio` de las líneas ya cargadas, de 2025 en adelante, sin tocar ninguna otra columna.
 - `id_pedido_app` solo existe en `SGX`; en `SDC` siempre es `null`.
 
 #### `v_pedidos` (`ventas_sap`)
@@ -165,9 +171,22 @@ Los datos del tablero «Producción mes a mes»: órdenes de producción de BEAS
 - En `v_produccion_rutas`, el tiempo unitario de una operación es `tiempo / cantidad_base`. En `v_produccion_carga_planta`, `horas` ya viene en horas y `estado_ot` es `J` o `N`.
 - `v_produccion_despiece` y `v_produccion_rutas` no tienen llave: agrupa o suma, no supongas una fila por par.
 
+#### `v_cuentas_por_pagar` (`cartera_sap`)
+
+Lo que cada empresa debe a sus proveedores: una fila por línea del diario de las cuentas de proveedores con saldo abierto negativo. Es una **foto de los saldos abiertos** en el momento de la extracción: cada cierre bueno reemplaza todas las filas de la empresa, así que lo que se pagó o se cruzó desaparece. Llave: `empresa`, `trans_id` y `no_plazo`. Además de `empresa` y `sincronizado_en`, trae estas columnas de `contrato-robot.md` §14.2, en este orden: `codigo_sn`, `nombre_sn`, `nit`, `grupo`, `municipio`, `cuenta`, `tipo_doc`, `documento`, `documento_base`, `referencia_1`, `no_referencia`, `comprador`, `total_plazos`, `no_plazo`, `condicion_pago`, `fecha_contabilizacion`, `fecha_vencimiento`, `fecha_documento`, `dias`, `limite_credito`, `importe_original`, `saldo_vencido`, `valor_abonado`, `sin_vencer`, `valor_cheques`, `d_0_30`, `d_31_60`, `d_61_90`, `d_91_120`, `d_121_150`, `d_151_180`, `d_mas_180`, `saldo`, `rango`, `por_pagar`, `documento_original`, `trans_id`. Al final, después de `sincronizado_en`, trae `fecha_corte`.
+
+- **Signo.** Como en SAP: `saldo` y las edades `d_*` son negativos; `por_pagar` es el mismo saldo en positivo, lo que muestra la app. **Total por pagar** = `SUM(por_pagar)`.
+- **`fecha_corte`** es, como en `v_cartera`, el día contra el que se cuentan sus `dias`: la fecha de extracción de la última corrida, hoy después de la nocturna. `dias` es positivo si la línea ya venció; `sin_vencer`, las edades y `rango` salen de él. `fecha_vencimiento` y `dias` pueden venir `null`.
+- **`v_cuentas_por_pagar_fotos`** guarda la foto de cada día (una por empresa y `fecha_corte`, el día anterior a la nocturna), con `fecha_corte` justo después de `empresa` y `dias` contados a esa fecha, como `v_cartera_fotos`. Úsala para el histórico.
+- `cuenta` es la cuenta de proveedores: `22050505` y `22100505` en `SGX`; `22050550` y `22100505` en `SDC`, más los anticipos `13300504` y `13301505`, que por su signo llegan a `v_saldos_favor` (contrato §14.1). En `SDC` también entran los proveedores del exterior, con código `PE`. Filtra siempre por empresa.
+
+#### `v_saldos_favor` (`cartera_sap`)
+
+Los saldos a favor de la empresa con sus proveedores (anticipos, pagos y notas crédito sin cruzar): las mismas columnas, el mismo orden y la misma llave que `v_cuentas_por_pagar`, sin `fecha_corte` ni foto. Aquí el signo va al revés: `saldo` positivo y `por_pagar` negativo. Cada cierre bueno la reemplaza completa y puede quedar vacía si ningún proveedor tiene saldo a favor.
+
 #### Nombres que cambian entre vistas
 
-- **`familia`** es `OITM.U_GSP_FAMILIA` en `v_pedidos`, `v_produccion_terminado` y `v_produccion_costeo_teorico`. En `v_ventas`, `familia` es otro dato (el grupo del artículo, `OITB.ItmsGrpNam`); en `v_pedidos` ese grupo es `linea_articulo`.
+- **`familia`** es `OITM.U_GSP_FAMILIA` en `v_pedidos`, `v_produccion_terminado` y `v_produccion_costeo_teorico`. En `v_ventas`, `familia` es otro dato (el grupo del artículo, `OITB.ItmsGrpNam`); en `v_pedidos` ese grupo es `linea_articulo`. En `v_ventas`, `OITM.U_GSP_FAMILIA` es **`familia_gsp`**. Tampoco es `linea_producto` de producción, que es una regla que sale de ese campo, no el campo.
 - **`linea`** es siempre el número de línea del documento (`v_ventas`, `v_pedidos`, `v_produccion_terminado`). La «Linea» del tablero de producción, la línea de producto, es **`linea_producto`**, no `linea`.
 
 ## 2. El botón «Actualizar datos»

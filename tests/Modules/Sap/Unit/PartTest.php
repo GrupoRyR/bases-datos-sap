@@ -7,9 +7,18 @@ use App\Modules\Sap\Domain\Columns\Column;
 use App\Modules\Sap\Domain\Columns\ColumnType;
 
 /*
-| The parts and columns of docs/contrato-robot.md (sections 1, 5, 6, 10, 11 and 12).
+| The parts and columns of docs/contrato-robot.md (sections 1, 5, 6, 10, 11, 12 and 14).
 | Any change here is a change of the contract: ask the user first.
 */
+
+/** The 37 columns of both CUENTAS_POR_PAGAR parts, in contract order (section 14.2). */
+const CXP_COLUMNS = [
+    'codigo_sn', 'nombre_sn', 'nit', 'grupo', 'municipio', 'cuenta', 'tipo_doc', 'documento', 'documento_base',
+    'referencia_1', 'no_referencia', 'comprador', 'total_plazos', 'no_plazo', 'condicion_pago',
+    'fecha_contabilizacion', 'fecha_vencimiento', 'fecha_documento', 'dias', 'limite_credito', 'importe_original',
+    'saldo_vencido', 'valor_abonado', 'sin_vencer', 'valor_cheques', 'd_0_30', 'd_31_60', 'd_61_90', 'd_91_120',
+    'd_121_150', 'd_151_180', 'd_mas_180', 'saldo', 'rango', 'por_pagar', 'documento_original', 'trans_id',
+];
 
 it('groups every part in exactly one dataset', function () {
     expect(Part::forDataset(Dataset::Maestros))->toBe([
@@ -22,18 +31,19 @@ it('groups every part in exactly one dataset', function () {
         ->and(Part::forDataset(Dataset::Produccion))->toBe([
             Part::ProductionFinished, Part::PlantLoad, Part::ProductionCosts,
             Part::BillOfMaterials, Part::Routings, Part::StandardCosts,
-        ]);
+        ])
+        ->and(Part::forDataset(Dataset::CuentasPorPagar))->toBe([Part::AccountsPayable, Part::SupplierCredits]);
 });
 
-it('keeps each dataset on its connection, PEDIDOS and PRODUCCION next to VENTAS in ventas_sap', function () {
+it('keeps each dataset on its connection, PEDIDOS and PRODUCCION next to VENTAS and CUENTAS_POR_PAGAR next to CARTERA', function () {
     expect(array_map(fn (Dataset $dataset): string => $dataset->connection(), Dataset::cases()))
-        ->toBe(['maestros', 'cartera', 'ventas', 'ventas', 'ventas']);
+        ->toBe(['maestros', 'cartera', 'ventas', 'ventas', 'ventas', 'cartera']);
 });
 
 it('keeps PRODUCCION for SGX only and every other dataset for both companies', function () {
     expect(Dataset::Produccion->companies())->toBe([Company::Sgx]);
 
-    foreach ([Dataset::Maestros, Dataset::Cartera, Dataset::Ventas, Dataset::Pedidos] as $dataset) {
+    foreach ([Dataset::Maestros, Dataset::Cartera, Dataset::Ventas, Dataset::Pedidos, Dataset::CuentasPorPagar] as $dataset) {
         expect($dataset->companies())->toBe([Company::Sgx, Company::Sdc]);
     }
 });
@@ -56,13 +66,15 @@ it('uses the contract names for parts, tables and views', function () {
         'clientes', 'proveedores', 'direcciones', 'contactos', 'articulos', 'grupos_articulos',
         'marcas', 'precios', 'vendedores', 'grupos_clientes', 'condiciones_pago', 'municipios', 'cartera', 'ventas',
         'pedidos', 'produccion_terminado', 'produccion_carga_planta', 'produccion_costos', 'produccion_despiece',
-        'produccion_rutas', 'produccion_costeo_teorico',
+        'produccion_rutas', 'produccion_costeo_teorico', 'cuentas_por_pagar', 'saldos_favor',
     ])->and(Part::Customers->table())->toBe('clientes')
         ->and(Part::Customers->view())->toBe('v_clientes')
         ->and(Part::Receivables->view())->toBe('v_cartera')
         ->and(Part::Sales->view())->toBe('v_ventas')
         ->and(Part::Orders->view())->toBe('v_pedidos')
-        ->and(Part::ProductionCosts->view())->toBe('v_produccion_costos');
+        ->and(Part::ProductionCosts->view())->toBe('v_produccion_costos')
+        ->and(Part::AccountsPayable->view())->toBe('v_cuentas_por_pagar')
+        ->and(Part::SupplierCredits->view())->toBe('v_saldos_favor');
 });
 
 it('keys each part as the contract says', function (Part $part, array $key) {
@@ -92,6 +104,9 @@ it('keys each part as the contract says', function (Part $part, array $key) {
     [Part::BillOfMaterials, []],
     [Part::Routings, []],
     [Part::StandardCosts, ['codigo_articulo']],
+    // A journal line: its entry and line, unique per company and part (contract section 14.2).
+    [Part::AccountsPayable, ['trans_id', 'no_plazo']],
+    [Part::SupplierCredits, ['trans_id', 'no_plazo']],
 ]);
 
 it('lists exactly the columns of the contract', function (Part $part, array $columns) {
@@ -101,7 +116,7 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
         'codigo', 'nombre', 'nombre_extranjero', 'nit', 'grupo_codigo', 'vendedor_codigo',
         'condicion_pago_codigo', 'lista_precios_codigo', 'telefono', 'telefono_2', 'celular', 'correo',
         'ciudad', 'limite_credito', 'socio_vinculado', 'activo', 'actualizado_en_sap', 'creado_en_sap',
-        'contacto_principal',
+        'contacto_principal', 'tipo_documento',
     ]],
     'direcciones' => [Part::Addresses, [
         'codigo_socio', 'tipo', 'nombre', 'calle', 'barrio', 'ciudad', 'municipio_codigo',
@@ -135,7 +150,8 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
         'fecha_documento', 'fecha_contabilizacion', 'slp_code', 'vendedor', 'canal', 'codigo_cliente', 'cliente',
         'nit', 'ciudad', 'pedido', 'id_pedido_app', 'oc_cliente', 'ciudad_envio', 'direccion_envio', 'marca',
         'familia', 'codigo_articulo', 'descripcion', 'cantidad', 'costo_unitario', 'costo_total', 'precio_lista',
-        'precio_unitario', 'total', 'iva', 'ganancia_bruta', 'moneda', 'trm', 'comentarios',
+        'precio_unitario', 'total', 'iva', 'ganancia_bruta', 'moneda', 'trm', 'comentarios', 'kilos', 'codigo_envio',
+        'familia_gsp',
     ]],
     'pedidos' => [Part::Orders, [
         'doc_entry', 'numero_pedido', 'linea', 'fecha_pedido', 'fecha_compromiso', 'fecha_entrega_linea', 'dias',
@@ -167,10 +183,16 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
         'codigo_articulo', 'articulo', 'familia', 'posiciones', 'cantidad', 'material_soll', 'fabricacion_soll',
         'total_soll', 'total_ist',
     ]],
+    'cuentas_por_pagar' => [Part::AccountsPayable, CXP_COLUMNS],
+    'saldos_favor' => [Part::SupplierCredits, CXP_COLUMNS],
 ]);
 
 it('gives the suppliers the same columns as the customers', function () {
     expect(Part::Suppliers->columns())->toEqual(Part::Customers->columns());
+});
+
+it('gives saldos_favor the same columns as cuentas_por_pagar', function () {
+    expect(Part::SupplierCredits->columns())->toEqual(Part::AccountsPayable->columns());
 });
 
 it('marks the key columns and the bold columns of the contract as required', function () {
@@ -202,7 +224,8 @@ it('marks the key columns and the bold columns of the contract as required', fun
         ])
         ->and($required(Part::BillOfMaterials))->toBe(['padre', 'hijo', 'cantidad'])
         ->and($required(Part::Routings))->toBe(['codigo_articulo', 'operacion'])
-        ->and($required(Part::StandardCosts))->toBe(['codigo_articulo', 'familia', 'posiciones', 'cantidad']);
+        ->and($required(Part::StandardCosts))->toBe(['codigo_articulo', 'familia', 'posiciones', 'cantidad'])
+        ->and($required(Part::AccountsPayable))->toBe(['codigo_sn', 'cuenta', 'no_plazo', 'fecha_contabilizacion', 'saldo', 'por_pagar', 'trans_id']);
 
     foreach (Part::cases() as $part) {
         foreach ($part->key() as $key) {
@@ -232,9 +255,12 @@ it('types the VENTAS columns as contract section 10 says', function () {
 
     expect($of(ColumnType::Integer))->toBe(['tipo_objeto', 'doc_entry', 'numero_documento', 'linea', 'slp_code'])
         ->and($of(ColumnType::Date))->toBe(['fecha_documento', 'fecha_contabilizacion'])
-        ->and($of(ColumnType::Quantity))->toBe(['cantidad', 'trm'])
+        ->and($of(ColumnType::Quantity))->toBe(['cantidad', 'trm', 'kilos'])
         ->and($of(ColumnType::Decimal))->toBe(['costo_unitario', 'costo_total', 'precio_lista', 'precio_unitario', 'total', 'iva', 'ganancia_bruta'])
-        ->and($of(ColumnType::Text))->toHaveCount(19);
+        ->and($of(ColumnType::Text))->toHaveCount(21)
+        ->and(Part::Sales->columns()['codigo_envio']->length)->toBe(50)
+        ->and(Part::Sales->columns()['familia_gsp']->length)->toBe(255)
+        ->and(Part::Sales->columns()['familia_gsp']->required)->toBeFalse();
 });
 
 it('types the PEDIDOS columns as contract section 11 says', function () {
@@ -267,6 +293,30 @@ it('types the PRODUCCION columns as contract section 12 says', function (Part $p
     'produccion_rutas' => [Part::Routings, ['operacion'], ['tiempo', 'cantidad_base', 'factor_merma'], []],
     'produccion_costeo_teorico' => [Part::StandardCosts, ['posiciones'], ['cantidad'], ['material_soll', 'fabricacion_soll', 'total_soll', 'total_ist']],
 ]);
+
+it('types the CUENTAS_POR_PAGAR columns as contract section 14.2 says', function () {
+    $types = array_map(fn (Column $column): ColumnType => $column->type, Part::AccountsPayable->columns());
+    $of = fn (ColumnType $type): array => array_keys(array_filter($types, fn (ColumnType $found): bool => $found === $type));
+
+    expect($of(ColumnType::Integer))->toBe(['total_plazos', 'no_plazo', 'dias', 'trans_id'])
+        ->and($of(ColumnType::Date))->toBe(['fecha_contabilizacion', 'fecha_vencimiento', 'fecha_documento'])
+        ->and($of(ColumnType::Decimal))->toBe([
+            'limite_credito', 'importe_original', 'saldo_vencido', 'valor_abonado', 'sin_vencer', 'valor_cheques',
+            'd_0_30', 'd_31_60', 'd_61_90', 'd_91_120', 'd_121_150', 'd_151_180', 'd_mas_180', 'saldo', 'por_pagar',
+        ])
+        ->and($of(ColumnType::Text))->toHaveCount(15)
+        ->and($of(ColumnType::Quantity))->toBe([])
+        ->and(Part::AccountsPayable->columns()['codigo_sn']->length)->toBe(50)
+        ->and(Part::AccountsPayable->columns()['cuenta']->length)->toBe(50)
+        // Amounts and days carry their SAP sign: no column has a minimum.
+        ->and(array_filter(Part::AccountsPayable->columns(), fn (Column $column): bool => $column->min !== null || $column->omittable))->toBe([]);
+});
+
+it('lets only saldos_favor arrive empty in a full part', function () {
+    $mayBeEmpty = array_values(array_filter(Part::cases(), fn (Part $part): bool => $part->mayArriveEmpty()));
+
+    expect($mayBeEmpty)->toBe([Part::SupplierCredits]);
+});
 
 it('accepts only the five cost concepts of the contract, written exactly', function () {
     expect(Part::ProductionCosts->columns()['concepto']->values)->toBe([

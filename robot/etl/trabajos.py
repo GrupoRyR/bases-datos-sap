@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Collection, Iterable
 
+import config
 import esquema
 from config import BOGOTA, EMPRESAS
 
@@ -23,15 +24,19 @@ class TrabajoInvalido(ValueError):
 class Trabajo:
     empresa: str
     conjunto: str
-    tipo: str  # completa | solicitud
+    tipo: str  # completa | solicitud | historico | complemento (complemento.py)
     partes: dict[str, str]  # parte -> todo | cambios, en orden de envío
     desde: dict[str, str | None] = field(default_factory=dict)
     solicitudes: list[int] = field(default_factory=list)
-    fecha_corte: str | None = None  # solo CARTERA. VENTAS lleva su ventana_desde, que sale de HANA
+    fecha_corte: str | None = None  # CONJUNTOS_CON_FECHA_CORTE. VENTAS lleva su ventana_desde, que sale de HANA
     # al extraer (extraccion.Resultado.ventana_desde), no del trabajo.
-    # Solo la carga inicial de PRODUCCION: el primer día de la ventana, fijado a mano
-    # (--desde). Reemplaza al que daría HANA, en la consulta y en ventana_desde.
+    # Solo la carga inicial de PRODUCCION y el histórico de VENTAS: el primer día de la
+    # ventana, fijado a mano (--desde). Reemplaza al que daría HANA, en la consulta y en
+    # ventana_desde.
     ventana_fija: str | None = None
+    # Solo el histórico de VENTAS (contrato §10.4): el último día del rango. Con él, la
+    # consulta trae de ventana_fija a ventana_hasta (consultas.sql_rango).
+    ventana_hasta: str | None = None
 
     @property
     def nombre(self) -> str:
@@ -40,8 +45,32 @@ class Trabajo:
 
 _ORDEN = list(esquema.PARTES)
 
+# Conjuntos que llevan fecha_corte: en la completa nocturna, ayer (la fecha de la foto diaria);
+# en una solicitud, hoy. CARTERA (contrato §6) y CUENTAS_POR_PAGAR, «como CARTERA» (§14.3).
+CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
+# Conjuntos que la nocturna lleva solo con su interruptor encendido (config.INTERRUPTORES:
+# encendido por defecto, apagado con su variable en false).
+CONJUNTOS_CON_INTERRUPTOR = tuple(config.INTERRUPTORES)
+
+# Contrato §4.3: las corridas que cierran con el COUNT(*) de SAP (conteo_sap). La forma de
+# la corrida complemento (§10.5) está en complemento.py.
+TIPOS_CON_CONTEO = ("completa", "historico", "complemento")
+
 # Contrato §12: la API acepta ventana_desde de PRODUCCION desde este día hasta mañana.
 PRIMER_DIA_PRODUCCION = date(2026, 1, 1)
+
+
+def trabajo_historico_ventas(empresa: str, desde: date, hasta: date) -> Trabajo:
+    """Un tramo del histórico de VENTAS (contrato §10.4): la corrida `historico` de una
+    empresa con el rango de `desde` a `hasta` (historico.tramos), su única parte en `todo`."""
+    return Trabajo(
+        empresa=empresa,
+        conjunto="VENTAS",
+        tipo="historico",
+        partes={p: "todo" for p in esquema.PARTES_POR_CONJUNTO["VENTAS"]},
+        ventana_fija=desde.isoformat(),
+        ventana_hasta=hasta.isoformat(),
+    )
 
 
 def trabajo_carga_produccion(desde: str, hoy: date) -> Trabajo:
@@ -197,7 +226,7 @@ def _agrupar(
             partes=modos,
             desde=desde,
             solicitudes=[s["id"] for s, _ in grupo],
-            fecha_corte=hoy.isoformat() if conjunto == "CARTERA" else None,
+            fecha_corte=hoy.isoformat() if conjunto in CONJUNTOS_CON_FECHA_CORTE else None,
         ))
     return trabajos
 
@@ -207,9 +236,11 @@ def trabajos_completos(
     hoy: date,
     solicitudes_tomadas: list[dict[str, Any]],
     sin_precios: Collection[str] = (),
+    encendidos: Collection[str] = (),
 ) -> list[Trabajo]:
-    """Corrida nocturna: por empresa, MAESTROS, CARTERA, VENTAS, PEDIDOS y, solo en Segurex,
-    PRODUCCION (contrato §12), todo en modo `todo`.
+    """Corrida nocturna: por empresa, MAESTROS, CARTERA, VENTAS, PEDIDOS, solo en Segurex
+    PRODUCCION (contrato §12) y, si su interruptor está en `encendidos`, CUENTAS_POR_PAGAR
+    (§14), todo en modo `todo`.
 
     Las solicitudes tomadas de la misma empresa y conjunto van en la corrida
     completa (§7.3); las de otras empresas quedan como trabajos de solicitud.
@@ -223,8 +254,10 @@ def trabajos_completos(
 
     trabajos: list[Trabajo] = []
     for empresa in empresas:
-        for conjunto in esquema.PARTES_POR_CONJUNTO:  # MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION
+        for conjunto in esquema.PARTES_POR_CONJUNTO:  # en el orden de §1
             if not esquema.es_de_la_empresa(conjunto, empresa):
+                continue
+            if conjunto in CONJUNTOS_CON_INTERRUPTOR and conjunto not in encendidos:
                 continue
             de_solicitud = por_grupo.pop((empresa, conjunto), None)
             trabajos.append(Trabajo(
@@ -236,7 +269,7 @@ def trabajos_completos(
                     if not (p == esquema.PRECIOS and sin_precios_en_la_corrida(empresa, conjunto, sin_precios))
                 },
                 solicitudes=list(de_solicitud.solicitudes) if de_solicitud else [],
-                fecha_corte=ayer if conjunto == "CARTERA" else None,
+                fecha_corte=ayer if conjunto in CONJUNTOS_CON_FECHA_CORTE else None,
             ))
     trabajos.extend(por_grupo.values())
     return trabajos

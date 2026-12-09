@@ -5,6 +5,7 @@ namespace App\Modules\Core\Providers;
 use App\Models\User;
 use App\Modules\Core\Application\Auth\IdentityProvider;
 use App\Modules\Core\Console\SetRoleCommand;
+use App\Modules\Core\Console\WriteSchedulerHeartbeat;
 use App\Modules\Core\Contracts\AuditLogger;
 use App\Modules\Core\Contracts\Enums\Role;
 use App\Modules\Core\Http\Middleware\ContentSecurityPolicy;
@@ -12,6 +13,7 @@ use App\Modules\Core\Http\Middleware\EnsureUserIsActive;
 use App\Modules\Core\Infrastructure\Audit\DatabaseAuditLogger;
 use App\Modules\Core\Infrastructure\Auth\SocialiteMicrosoftIdentityProvider;
 use App\Support\Modules\ModuleServiceProvider;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Foundation\Http\Kernel as FoundationHttpKernel;
 use Illuminate\Support\Facades\Event;
@@ -70,6 +72,17 @@ final class CoreServiceProvider extends ModuleServiceProvider
         });
 
         $this->registerMicrosoftDriver();
+    }
+
+    /**
+     * The scheduler's heartbeat: proves after each deploy that cron runs
+     * schedule:run (`estado-cron` in deploy/despachar.sh).
+     */
+    protected function schedule(Schedule $schedule): void
+    {
+        $schedule->call(new WriteSchedulerHeartbeat)
+            ->name(WriteSchedulerHeartbeat::NAME)
+            ->everyMinute();
     }
 
     /**

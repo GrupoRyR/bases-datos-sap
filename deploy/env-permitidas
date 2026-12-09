@@ -1,0 +1,17 @@
+# Keys that deploy/env-cambios may set in the server's .env (docs/arquitectura.md §12).
+# One name per line; comments with #. Only non-secret values: a name with KEY, SECRET, PASS
+# or TOKEN, or starting with DB_ or MAIL_, is refused by deploy/aplicar-env.sh and by
+# tests/Feature/Deploy/EnvChangesTest.php. Secrets go through deploy/set-secret.sh.
+# To allow a new key, add its name here in a PR.
+
+# Time zone of the app and of its log stamps (config/app.php).
+APP_TIMEZONE
+
+# Lowest level written to the log, and how many days the daily log is kept (config/logging.php).
+LOG_LEVEL
+LOG_DAILY_DAYS
+
+# Deploy guard, sap:puede-desplegar (app/Modules/Sap/config/sap.php): the robot's blocked
+# slots and the nightly window.
+BASES_SAP_FRANJAS_BLOQUEADAS
+BASES_SAP_VENTANA_NOCTURNA_DESPLIEGUE

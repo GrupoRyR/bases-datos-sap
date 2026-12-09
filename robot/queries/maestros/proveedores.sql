@@ -37,7 +37,10 @@ SELECT
         END)                                        AS "actualizado_en_sap",
     T0."CreateDate"                                 AS "creado_en_sap",
     -- El nombre del contacto principal, no su id: cuadra con "nombre" de contactos.
-    T0."CntctPrsn"                                  AS "contacto_principal"
+    T0."CntctPrsn"                                  AS "contacto_principal",
+    -- Tipo de documento de la localización colombiana (UDF, NVARCHAR(50)); el
+    -- número va en "nit". Dato personal de personas naturales: nunca va al log.
+    T0."U_HBT_TipDoc"                               AS "tipo_documento"
 FROM "OCRD" T0
 WHERE T0."CardType" = 'S'
 ORDER BY T0."CardCode"
