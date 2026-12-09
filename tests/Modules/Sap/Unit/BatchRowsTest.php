@@ -166,7 +166,7 @@ it('only lets the transition columns be left out', function () {
         'clientes' => ['contacto_principal', 'tipo_documento'],
         'proveedores' => ['contacto_principal', 'tipo_documento'],
         'contactos' => ['telefono_2'],
-        'ventas' => ['ganancia_bruta', 'kilos', 'codigo_envio', 'familia_gsp'],
+        'ventas' => ['ganancia_bruta', 'kilos', 'codigo_envio', 'familia_gsp', 'entrega', 'unidad_medida'],
     ]);
 });
 

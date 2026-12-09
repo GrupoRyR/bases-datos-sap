@@ -1,0 +1,139 @@
+{
+    "contract": "bases-panel-ventas",
+    "consumer": "panel",
+    "provider": "bases-sap",
+    "connection": "ventas_sap",
+    "view": "v_ventas",
+    "version": 1,
+    "description": "Columns of v_ventas the Panel reads, and nothing else. A column must exist with a DATA_TYPE in mysql_types. nullable false: the Panel relies on IS_NULLABLE = NO; nullable true: the Panel handles NULL.",
+    "columns": [
+        {
+            "name": "empresa",
+            "type": "text",
+            "mysql_types": ["varchar", "char"],
+            "nullable": false,
+            "readers": ["LectorVentasAgregadas", "LectorFamiliasSap", "LectorVentasClienteSap"],
+            "meaning": "Company code, SGX or SDC; every query filters by it."
+        },
+        {
+            "name": "fecha_contabilizacion",
+            "type": "date",
+            "mysql_types": ["date"],
+            "nullable": false,
+            "readers": ["LectorVentasAgregadas", "LectorFamiliasSap", "LectorVentasClienteSap"],
+            "meaning": "Posting date (SAP DocDate); its first 7 characters are the month, and it bounds every window."
+        },
+        {
+            "name": "canal",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Client group in SAP (OCRG), the sales channel or business unit."
+        },
+        {
+            "name": "codigo_cliente",
+            "type": "text",
+            "mysql_types": ["varchar", "char"],
+            "nullable": false,
+            "readers": ["LectorVentasAgregadas", "LectorVentasClienteSap"],
+            "meaning": "SAP client code (CardCode)."
+        },
+        {
+            "name": "cliente",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas", "LectorVentasClienteSap"],
+            "meaning": "SAP client name (CardName), matched case-insensitively."
+        },
+        {
+            "name": "pedido",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Sales order of the line; distinct values count the orders."
+        },
+        {
+            "name": "ciudad_envio",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Shipping city: the SAP municipality, falling back to CityS. Loads since Bases SAP c790afd fill it; only older history rows stay NULL."
+        },
+        {
+            "name": "familia",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas", "LectorFamiliasSap"],
+            "meaning": "SAP item group of the line's article."
+        },
+        {
+            "name": "descripcion",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Article description, the product of the detail module."
+        },
+        {
+            "name": "cantidad",
+            "type": "decimal",
+            "mysql_types": ["decimal"],
+            "nullable": false,
+            "readers": ["LectorVentasAgregadas", "LectorFamiliasSap"],
+            "meaning": "Quantity sold; negative on credit notes."
+        },
+        {
+            "name": "precio_lista",
+            "type": "decimal",
+            "mysql_types": ["decimal"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "List unit price, for the list-price discount."
+        },
+        {
+            "name": "total",
+            "type": "decimal",
+            "mysql_types": ["decimal"],
+            "nullable": false,
+            "readers": ["LectorVentasAgregadas", "LectorFamiliasSap", "LectorVentasClienteSap"],
+            "meaning": "Net line amount in pesos; negative on credit notes."
+        },
+        {
+            "name": "ganancia_bruta",
+            "type": "decimal",
+            "mysql_types": ["decimal"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Gross profit of the line; NULL when SAP has no cost."
+        },
+        {
+            "name": "sincronizado_en",
+            "type": "datetime",
+            "mysql_types": ["datetime", "timestamp"],
+            "nullable": false,
+            "readers": ["LectorVentasAgregadas", "LectorFamiliasSap"],
+            "meaning": "When the line was loaded (Bogota time); its maximum is the freshness of the load."
+        },
+        {
+            "name": "kilos",
+            "type": "decimal",
+            "mysql_types": ["decimal"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Weight in kilograms of the line."
+        },
+        {
+            "name": "codigo_envio",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Shipping address code (ShipToCode), the delivery site."
+        }
+    ]
+}
