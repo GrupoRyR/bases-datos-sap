@@ -84,10 +84,11 @@ SELECT
     -- responde "invalid column name" y falla todo el lote de ventas.
     X."IdPedidoApp"                                            AS "Id pedido app",
     X."NumAtCard"                                              AS "OC cliente",
-    -- VALIDAR CON DATOS REALES: la ciudad de envio no esta separada en el
-    -- encabezado (Address2 es la direccion completa). Candidata: INV12/RIN12
-    -- columna "CityS". Va en NULL hasta confirmarla.
-    CAST(NULL AS NVARCHAR(100))                                AS "Ciudad envío",
+    -- Ciudad de envio (orden 20261204-bases-sap-037): el nombre del municipio de
+    -- envio del documento (INV12/RIN12."U_HBT_MunMedS" en @HBT_MUNICIPIO), el que
+    -- muestra el reporte VENTAS_DETALLADAS de gerencia, y si falta, la ciudad de
+    -- envio estandar de SAP ("CityS", texto libre). Las dos empresas.
+    CAST(COALESCE(T8."Name", NULLIF(TRIM(X."CiudadEnvio"), '')) AS NVARCHAR(100)) AS "Ciudad envío",
     X."Address2"                                               AS "Dirección envío",
     T6."FirmName"                                              AS "Marca",
     T5."ItmsGrpNam"                                            AS "Familia",
@@ -135,9 +136,11 @@ FROM (
         T1."LineNum", T1."ItemCode", T1."Dscription", T1."Quantity", T1."Price",
         T1."PriceBefDi", T1."StockPrice", T1."LineTotal", T1."VatSum", T1."GrssProfit",
         T1."TaxOnly", T1."BaseType", T1."BaseRef",
+        T12."CityS" AS "CiudadEnvio", T12."U_HBT_MunMedS" AS "MunicipioEnvio",
         CAST(T0."U_SGX_IdPedidoApp" AS NVARCHAR(254)) AS "IdPedidoApp" -- @id_pedido_app
     FROM "OINV" T0
     INNER JOIN "INV1" T1 ON T1."DocEntry" = T0."DocEntry"
+    LEFT JOIN "INV12" T12 ON T12."DocEntry" = T0."DocEntry"
     WHERE T0."DocDate" >= ADD_DAYS(CURRENT_DATE, -6 - DAYOFMONTH(CURRENT_DATE))
       AND T0."DocDate" <= CURRENT_DATE
 
@@ -153,9 +156,11 @@ FROM (
         T1."LineNum", T1."ItemCode", T1."Dscription", T1."Quantity", T1."Price",
         T1."PriceBefDi", T1."StockPrice", T1."LineTotal", T1."VatSum", T1."GrssProfit",
         T1."TaxOnly", T1."BaseType", T1."BaseRef",
+        T12."CityS" AS "CiudadEnvio", T12."U_HBT_MunMedS" AS "MunicipioEnvio",
         CAST(NULL AS NVARCHAR(254)) AS "IdPedidoApp"
     FROM "ORIN" T0
     INNER JOIN "RIN1" T1 ON T1."DocEntry" = T0."DocEntry"
+    LEFT JOIN "RIN12" T12 ON T12."DocEntry" = T0."DocEntry"
     WHERE T0."DocDate" >= ADD_DAYS(CURRENT_DATE, -6 - DAYOFMONTH(CURRENT_DATE))
       AND T0."DocDate" <= CURRENT_DATE
 ) X
@@ -165,4 +170,5 @@ LEFT JOIN "OITM" T4 ON T4."ItemCode"   = X."ItemCode"
 LEFT JOIN "OITB" T5 ON T5."ItmsGrpCod" = T4."ItmsGrpCod"
 LEFT JOIN "OMRC" T6 ON T6."FirmCode"   = T4."FirmCode"
 LEFT JOIN "OCRG" T7 ON T7."GroupCode"  = T2."GroupCode"
+LEFT JOIN "@HBT_MUNICIPIO" T8 ON T8."Code" = X."MunicipioEnvio"
 ORDER BY X."DocDate", X."ObjType", X."DocEntry", X."LineNum"
