@@ -404,6 +404,74 @@ function dispatcherDeployWith(array $fx, string $prefix): string
     return $path;
 }
 
+/**
+ * Runs the real deploy/deploy.sh in a fresh fixture app with vendor/, composer and artisan stubbed,
+ * on a new commit. <case> breaks the named pipes of its output copy: '' (they work), 'make'
+ * (mkfifo fails), 'open' or 'err' (stdout's or stderr's write end cannot be opened, through
+ * DEPLOY_TEST_BREAK_PIPES). deploy.sh writes into two pipes the script reads; once it ends, the
+ * script waits up to 10 seconds for each pipe to reach EOF, then passes on what came through
+ * (stdout to stdout, stderr to stderr) and writes `left:` to stderr, followed by the pipes some
+ * process still held open. Every tee deploy.sh starts writes to one of them, and a bash child
+ * forked to become a tee holds both, so `left:` alone means none of them outlived deploy.sh.
+ * Scanning /proc instead takes seconds per pass under Git for Windows' bash.
+ *
+ * @param  array{root: string, app: string, bash: string, php: string, deploy: string, noop: string, log: string}  $fx
+ * @return array{0: Process, 1: string} the run and the commit it deployed
+ */
+function dispatcherDeployDirect(array $fx, string $case): array
+{
+    dispatcherRepos($fx);
+    $app = $fx['app'];
+    dispatcherDeployScripts($fx);
+    mkdir("{$app}/vendor");
+    file_put_contents("{$app}/vendor/autoload.php", "<?php\n");
+    $sha = dispatcherPush($fx['root'], ['README.md' => "next\n"]);
+    $bin = "{$fx['root']}/bin";
+    mkdir($bin);
+    file_put_contents("{$bin}/mkfifo", "#!/usr/bin/env bash\necho 'mkfifo: not here' >&2\nexit 1\n");
+    chmod("{$bin}/mkfifo", 0755);
+
+    $env = match ($case) {
+        '' => [],
+        'make' => ['STUB_BIN' => $bin],
+        'open' => ['DEPLOY_TEST_BREAK_PIPES' => 'out'],
+        'err' => ['DEPLOY_TEST_BREAK_PIPES' => 'err'],
+    };
+    // Git for Windows' bash needs the stub folder as a POSIX path in PATH.
+    $script = <<<'BASH'
+        if [ -n "${STUB_BIN:-}" ]; then PATH="$(cd "$STUB_BIN" && pwd):$PATH"; fi
+        out="$OUTPUT_DIR/out"
+        err="$OUTPUT_DIR/err"
+        bash deploy/deploy.sh > >(cat > "$out"; : > "$out.eof") 2> >(cat > "$err"; : > "$err.eof")
+        status=$?
+        for _ in $(seq 100); do
+            [ -f "$out.eof" ] && [ -f "$err.eof" ] && break
+            sleep 0.1
+        done
+        cat "$out"
+        cat "$err" >&2
+        left=''
+        [ -f "$out.eof" ] || left="$left stdout"
+        [ -f "$err.eof" ] || left="$left stderr"
+        echo "left:$left" >&2
+        exit "$status"
+        BASH;
+    mkdir("{$fx['root']}/output");
+    $process = new Process([$fx['bash'], '-c', $script], $app, [
+        ...dispatcherGitEnv($fx['root']),
+        'PHP' => $fx['php'],
+        'COMPOSER_BIN' => $fx['php'],
+        'STUB_LOG' => $fx['log'],
+        'OUTPUT_DIR' => "{$fx['root']}/output",
+        ...$env,
+    ]);
+    // A hung tee shows up as this timeout.
+    $process->setTimeout(60);
+    $process->run();
+
+    return [$process, $sha];
+}
+
 /** Git marks its objects read-only, which blocks unlink() on Windows. */
 function dispatcherRemove(string $path): void
 {
@@ -1764,34 +1832,14 @@ it('cuts the copy of its output to its last 2 MB once it passes 5 MB', function 
         ->and(is_file("{$log}.tmp"))->toBeFalse();
 });
 
-it('deploys without a copy of its output when the named pipes do not work', function (string $case) {
+it('deploys without a full copy of its output when the named pipes do not work', function (string $case) {
     // Deploy run 47192054169: the server's bash could not open /dev/fd for a process
     // substitution, and set -e ended the deploy before it began. The copy now goes through named
-    // pipes; when they cannot be made (a mkfifo that fails) or opened (DEPLOY_TEST_BREAK_PIPES,
-    // while the tees already wait on them), the deploy goes on without a copy and never hangs.
-    dispatcherRepos($this->fx);
+    // pipes; when they cannot be made (a mkfifo that fails) or one of them cannot be opened
+    // (DEPLOY_TEST_BREAK_PIPES), the deploy goes on without that copy. CI run 47385799918: it
+    // must never hang, and no tee (or bash child forked to become one) may outlive deploy.sh.
     $app = $this->fx['app'];
-    dispatcherDeployScripts($this->fx);
-    mkdir("{$app}/vendor");
-    file_put_contents("{$app}/vendor/autoload.php", "<?php\n");
-    $sha = dispatcherPush($this->fx['root'], ['README.md' => "next\n"]);
-    $bin = "{$this->fx['root']}/bin";
-    mkdir($bin);
-    file_put_contents("{$bin}/mkfifo", "#!/usr/bin/env bash\necho 'mkfifo: not here' >&2\nexit 1\n");
-    chmod("{$bin}/mkfifo", 0755);
-
-    $env = $case === 'make' ? ['STUB_BIN' => $bin] : ['DEPLOY_TEST_BREAK_PIPES' => '1'];
-    // Git for Windows' bash needs the stub folder as a POSIX path in PATH.
-    $script = 'if [ -n "${STUB_BIN:-}" ]; then PATH="$(cd "$STUB_BIN" && pwd):$PATH"; fi; exec bash deploy/deploy.sh';
-    $process = new Process([$this->fx['bash'], '-c', $script], $app, [
-        ...dispatcherGitEnv($this->fx['root']),
-        'PHP' => $this->fx['php'],
-        'COMPOSER_BIN' => $this->fx['php'],
-        'STUB_LOG' => $this->fx['log'],
-        ...$env,
-    ]);
-    $process->setTimeout(60);
-    $process->run();
+    [$process, $sha] = dispatcherDeployDirect($this->fx, $case);
     $calls = explode("\n", trim(dispatcherLog($this->fx)));
     $copy = (string) @file_get_contents("{$app}/storage/logs/deploy.log");
 
@@ -1799,20 +1847,52 @@ it('deploys without a copy of its output when the named pipes do not work', func
         ->and($process->getOutput())->toContain([
             'make' => 'Cannot make named pipes next to storage/logs/deploy.log: no copy of this output',
             'open' => 'Cannot send the output to storage/logs/deploy.log: no copy of this output',
+            'err' => 'Cannot send stderr to storage/logs/deploy.log: only stdout is copied',
         ][$case])
         ->and($process->getOutput())->toContain('Deploy finished')
         ->and($process->getErrorOutput())->not->toContain('Terminated')
+        // No tee, or bash child forked to become one, outlived deploy.sh.
+        ->and($process->getErrorOutput())->toContain("left:\n")
         ->and($calls[0])->toBe('artisan down --retry=60')
         ->and(end($calls))->toBe('artisan up')
         ->and(dispatcherHead($this->fx))->toBe($sha)
         ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
-        ->and($copy)->not->toContain('Deploy finished')
+        // Only stderr's pipe failed: stdout is still copied.
+        ->and(str_contains($copy, 'Deploy finished'))->toBe($case === 'err')
         // The pipes' private folder never stays behind.
         ->and(glob("{$app}/storage/logs/deploy.log.pipes.*") ?: [])->toBe([]);
 })->with([
     'mkfifo fails' => ['make'],
     'stdout cannot open its pipe' => ['open'],
+    'stderr cannot open its pipe' => ['err'],
 ]);
+
+it('leaves no tee behind once a deploy that kept a copy of its output ends', function () {
+    $app = $this->fx['app'];
+    [$process, $sha] = dispatcherDeployDirect($this->fx, '');
+    $copy = (string) @file_get_contents("{$app}/storage/logs/deploy.log");
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and(dispatcherMarker($this->fx, 'deployed'))->toBe($sha)
+        ->and($process->getOutput())->toContain('Deploy finished')
+        ->and($process->getOutput())->not->toContain('no copy')
+        // No tee outlived deploy.sh.
+        ->and($process->getErrorOutput())->toContain("left:\n")
+        ->and($copy)->toContain('Deploy finished')
+        ->and(glob("{$app}/storage/logs/deploy.log.pipes.*") ?: [])->toBe([]);
+});
+
+it('starts the copy of its output before it sets the EXIT trap that brings the site back up', function () {
+    // keep_output_copy clears the EXIT trap on its way out: called after `trap on_exit EXIT`,
+    // a failure would leave the site in maintenance mode.
+    $lines = file(base_path('deploy/deploy.sh'), FILE_IGNORE_NEW_LINES) ?: [];
+    $call = array_keys(preg_grep('/^\s*keep_output_copy\s*$/', $lines) ?: []);
+    $trap = array_keys(preg_grep('/^\s*trap\s+on_exit\s+EXIT\b/', $lines) ?: []);
+
+    expect($call)->toHaveCount(1)
+        ->and($trap)->toHaveCount(1)
+        ->and($call[0])->toBeLessThan($trap[0]);
+});
 
 it('never redirects exec through a process substitution in the deploy scripts', function () {
     // `exec > >(…)` opens /dev/fd/N, which the server's bash could not (deploy run
