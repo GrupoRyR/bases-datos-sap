@@ -34,6 +34,25 @@ CUENTAS_CARTERA_POR_DEFECTO: dict[str, tuple[str, ...]] = {
     "SGX": ("13050505", "13050510", "13051005"),
     "SDC": ("13050501", "13051005"),
 }
+# CUENTAS_POR_PAGAR (contrato §14.1): cuentas de proveedores (JDT1.Account) de cada empresa y
+# asientos (JDT1.TransId) que no se traen. Segurex excluye 143851 por decisión de tesorería.
+CUENTAS_CXP_POR_DEFECTO: dict[str, tuple[str, ...]] = {
+    "SGX": ("22050505", "22100505"),  # proveedores nacionales y del exterior
+    # Proveedor nacional y extranjero, y los anticipos a proveedores (saldo a favor: van a
+    # saldos_favor). Las 2370xxxx (aportes y retenciones de nómina) no entran a propósito.
+    "SDC": ("22050550", "22100505", "13300504", "13301505"),
+}
+CXP_EXCLUIR_ASIENTOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("143851",), "SDC": ()}
+# Prefijos del código del socio (OCRD.CardCode) que entran a CUENTAS_POR_PAGAR. Segurex, los de
+# CxPWeb (PN nacionales, PI internacionales); Derivados además PE, sus proveedores del exterior.
+CXP_PREFIJOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("PN", "PI"), "SDC": ("PN", "PI", "PE")}
+# Valor de HANA_<EMP>_CXP_EXCLUIR_ASIENTOS para no excluir ningún asiento.
+NINGUNO = "ninguno"
+# Conjuntos con interruptor: encendidos por defecto (variable ausente o vacía). Con su
+# variable en false (0, no...) el robot no los manda en la nocturna ni los compara por
+# defecto. Una solicitud del conjunto o un --comparar --conjunto explícito sí corren (si
+# llega una solicitud, el servidor ya lo admite).
+INTERRUPTORES: dict[str, str] = {"CUENTAS_POR_PAGAR": "BASES_SAP_CUENTAS_POR_PAGAR"}
 # Carpeta real del PC de TI, fuera del repo. En otro PC se pone BASES_SAP_CSV_DIR (LEEME).
 CSV_DIR_POR_DEFECTO = r"C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS"
 FRANJAS_POR_DEFECTO = "00:00,05:00,06:00,12:00,12:30"
@@ -41,6 +60,7 @@ SOPHOS_CLI_POR_DEFECTO = r"C:\Program Files (x86)\Sophos\Connect\sccli.exe"
 
 _RE_FRANJA = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _RE_CUENTA = re.compile(r"[0-9]+")
+_RE_PREFIJO = re.compile(r"[A-Z0-9]+")
 _VERDADEROS = frozenset({"1", "true", "si", "sí", "yes", "y"})
 
 
@@ -99,20 +119,40 @@ def _int_o_nada(nombre: str, por_defecto: int | None, invalidos: list[str]) -> i
         return por_defecto
 
 
-def _cuentas(nombre: str, por_defecto: tuple[str, ...], invalidos: list[str]) -> tuple[str, ...]:
+def _cuentas(
+    nombre: str, por_defecto: tuple[str, ...], invalidos: list[str], admite_ninguno: bool = False
+) -> tuple[str, ...]:
     """Cuentas separadas por coma; si la variable falta o está vacía, las de por defecto.
 
     Una cuenta que no sea solo dígitos usa las de por defecto, pero queda en `invalidos`:
-    el robot pone estas cuentas dentro de la consulta, así que no admite otra cosa.
+    el robot pone estas cuentas dentro de la consulta, así que no admite otra cosa. Con
+    `admite_ninguno` (los asientos excluidos), `ninguno` deja la lista vacía: vacía, la
+    variable ya quiere decir «las de por defecto».
     """
     valor = (os.getenv(nombre) or "").strip()
     if not valor:
         return por_defecto
+    if admite_ninguno and valor.lower() == NINGUNO:
+        return ()
     cuentas = tuple(c.strip() for c in valor.split(",") if c.strip())
     if not cuentas or not all(_RE_CUENTA.fullmatch(c) for c in cuentas):
         invalidos.append(f"{nombre}={valor}")
         return por_defecto
     return cuentas
+
+
+def _prefijos(nombre: str, por_defecto: tuple[str, ...], invalidos: list[str]) -> tuple[str, ...]:
+    """Prefijos del código del socio separados por coma; si la variable falta o está vacía, los
+    de por defecto. Como en _cuentas, un valor que no sean solo mayúsculas y dígitos usa los de
+    por defecto y queda en `invalidos`: el robot los pone dentro de la consulta."""
+    valor = (os.getenv(nombre) or "").strip()
+    if not valor:
+        return por_defecto
+    prefijos = tuple(p.strip() for p in valor.split(",") if p.strip())
+    if not prefijos or not all(_RE_PREFIJO.fullmatch(p) for p in prefijos):
+        invalidos.append(f"{nombre}={valor}")
+        return por_defecto
+    return prefijos
 
 
 def variable_lista_precios(empresa: str) -> str:
@@ -123,6 +163,28 @@ def variable_lista_precios(empresa: str) -> str:
 def variable_cuentas_cartera(empresa: str) -> str:
     """Nombre de la variable con las cuentas de cartera de la empresa."""
     return f"HANA_{empresa}_CUENTAS_CARTERA"
+
+
+def variable_cuentas_cxp(empresa: str) -> str:
+    """Nombre de la variable con las cuentas de proveedores de CUENTAS_POR_PAGAR de la empresa."""
+    return f"HANA_{empresa}_CUENTAS_CXP"
+
+
+def variable_cxp_excluir_asientos(empresa: str) -> str:
+    """Nombre de la variable con los asientos (TransId) que CUENTAS_POR_PAGAR no trae."""
+    return f"HANA_{empresa}_CXP_EXCLUIR_ASIENTOS"
+
+
+def variable_cxp_prefijos(empresa: str) -> str:
+    """Nombre de la variable con los prefijos del código del socio de CUENTAS_POR_PAGAR."""
+    return f"HANA_{empresa}_CXP_PREFIJOS"
+
+
+def _encendidos() -> frozenset[str]:
+    """Conjuntos de INTERRUPTORES encendidos: por defecto todos (variable ausente o vacía).
+    Para apagar uno, su variable en false (0, no...); cualquier valor que no sea true (1,
+    si, yes...) lo apaga."""
+    return frozenset(c for c, nombre in INTERRUPTORES.items() if _bool(os.getenv(nombre), True))
 
 
 def _texto(nombre: str, por_defecto: str = "") -> str:
@@ -165,6 +227,12 @@ class EmpresaHana:
     lista_precios: int | None = None
     # Cuentas de cartera de la empresa (JDT1.Account); cargar_config() siempre las llena.
     cuentas_cartera: tuple[str, ...] = ()
+    # CUENTAS_POR_PAGAR (contrato §14.1): cuentas de proveedores (JDT1.Account), asientos
+    # (JDT1.TransId) que no se traen y prefijos del código del socio (OCRD.CardCode) que sí;
+    # cargar_config() siempre las llena.
+    cuentas_cxp: tuple[str, ...] = ()
+    cxp_excluir_asientos: tuple[str, ...] = ()
+    cxp_prefijos: tuple[str, ...] = ()
 
     @property
     def variable_lista_precios(self) -> str:
@@ -173,6 +241,14 @@ class EmpresaHana:
     @property
     def variable_cuentas_cartera(self) -> str:
         return variable_cuentas_cartera(self.codigo)
+
+    @property
+    def variable_cuentas_cxp(self) -> str:
+        return variable_cuentas_cxp(self.codigo)
+
+    @property
+    def variable_cxp_prefijos(self) -> str:
+        return variable_cxp_prefijos(self.codigo)
 
     @property
     def sin_precios(self) -> bool:
@@ -244,6 +320,10 @@ class Config:
     historial_documentos: bool
     alertas: AlertaConfig
     numeros_invalidos: tuple[str, ...] = ()
+    # HANA_<EMP>_CXP_PREFIJOS con un valor que no son mayúsculas y dígitos (`variable=valor`).
+    prefijos_invalidos: tuple[str, ...] = ()
+    # Conjuntos de INTERRUPTORES encendidos (van en la nocturna y en la comparación por defecto).
+    conjuntos_encendidos: frozenset[str] = frozenset()
     vigilante: VigilanteConfig = field(default_factory=VigilanteConfig)
 
     def validar(
@@ -314,6 +394,12 @@ class Config:
                 + ", ".join(self.numeros_invalidos)
             )
 
+        if self.prefijos_invalidos:
+            faltantes.append(
+                "Estas variables deben ser prefijos del código del socio, en mayúsculas y dígitos, "
+                "separados por comas (ej: PN,PI,PE): " + ", ".join(self.prefijos_invalidos)
+            )
+
         if faltantes:
             detalle = "\n  - ".join(faltantes)
             raise ConfigError(
@@ -330,6 +416,7 @@ def cargar_config(env_path: Path | None = None) -> Config:
         carpeta.mkdir(parents=True, exist_ok=True)
 
     invalidos: list[str] = []
+    prefijos_invalidos: list[str] = []
     destinatarios = [
         c.strip()
         for c in os.getenv("ALERTA_DESTINATARIOS", "").split(",")
@@ -364,6 +451,16 @@ def cargar_config(env_path: Path | None = None) -> Config:
                     cuentas_cartera=_cuentas(
                         variable_cuentas_cartera(codigo), CUENTAS_CARTERA_POR_DEFECTO[codigo], invalidos
                     ),
+                    cuentas_cxp=_cuentas(
+                        variable_cuentas_cxp(codigo), CUENTAS_CXP_POR_DEFECTO[codigo], invalidos
+                    ),
+                    cxp_excluir_asientos=_cuentas(
+                        variable_cxp_excluir_asientos(codigo), CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[codigo],
+                        invalidos, admite_ninguno=True,
+                    ),
+                    cxp_prefijos=_prefijos(
+                        variable_cxp_prefijos(codigo), CXP_PREFIJOS_POR_DEFECTO[codigo], prefijos_invalidos
+                    ),
                 )
                 for codigo in EMPRESAS
             },
@@ -386,7 +483,9 @@ def cargar_config(env_path: Path | None = None) -> Config:
             smtp_password=os.getenv("ALERTA_SMTP_PASSWORD", ""),
             destinatarios=destinatarios,
         ),
+        conjuntos_encendidos=_encendidos(),
         numeros_invalidos=tuple(invalidos),
+        prefijos_invalidos=tuple(prefijos_invalidos),
         vigilante=VigilanteConfig(
             panel_url=_texto("VIGILANTE_PANEL_URL").rstrip("/"),
             reiniciar_vpn=_bool(os.getenv("VIGILANTE_REINICIAR_VPN"), False),

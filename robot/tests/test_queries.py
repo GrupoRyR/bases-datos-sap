@@ -17,6 +17,13 @@ QUERIES = Path(__file__).resolve().parent.parent / "queries"
 ARCHIVOS = sorted(QUERIES.rglob("*.sql"))
 ESQUEMAS = ("SEGUREX", "HBT_SDERIVADOS")
 VALIDAR = "VALIDAR CON DATOS REALES"
+# Las únicas consultas que leen las cuentas bancarias de los socios (OCRB): diagnósticos de
+# solo conteos (orden 20261204-bases-sap-030). Ningún valor de OCRB sale de HANA; lo revisa
+# test_diagnostico.py.
+CONSULTAS_CON_OCRB = frozenset({
+    "diagnostico/cuentas_bancarias.sql",
+    "diagnostico/cuentas_bancarias_cifradas.sql",
+})
 
 
 def _id(ruta: Path) -> str:
@@ -46,7 +53,8 @@ def test_reglas_de_cada_archivo(ruta: Path):
     assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", sql, re.IGNORECASE), "SELECT *"
     assert not re.search(r"\.\s*\*", sql), "columna.* en vez de columnas listadas"
     assert "?" not in sql, "sin parámetros: debe correr tal cual en el Query Manager"
-    assert not re.search(r"\bOCRB\b", sql, re.IGNORECASE)
+    if _id(ruta) not in CONSULTAS_CON_OCRB:
+        assert not re.search(r"\bOCRB\b", sql, re.IGNORECASE)
     assert not re.search(r"password", sql, re.IGNORECASE)
     for esquema in ESQUEMAS:
         assert f'"{esquema}".' not in codigo and f"{esquema}." not in codigo, (
@@ -69,16 +77,18 @@ def test_alias_de_maestros_son_las_columnas_del_contrato(ruta: Path):
     assert set(alias) == set(parte.nombres)
 
 
-@pytest.mark.parametrize("parte, origen, alias", [
-    ("clientes", 'T0."CntctPrsn"', "contacto_principal"),
-    ("proveedores", 'T0."CntctPrsn"', "contacto_principal"),
-    ("contactos", 'T0."Tel2"', "telefono_2"),
+@pytest.mark.parametrize("parte, nuevas", [
+    ("clientes", [('T0."CntctPrsn"', "contacto_principal"), ('T0."U_HBT_TipDoc"', "tipo_documento")]),
+    ("proveedores", [('T0."CntctPrsn"', "contacto_principal"), ('T0."U_HBT_TipDoc"', "tipo_documento")]),
+    ("contactos", [('T0."Tel2"', "telefono_2")]),
 ])
-def test_columnas_nuevas_de_maestros_van_al_final(parte, origen, alias):
-    # Contrato §5.2: van al final, para no correr las posiciones de las demás.
+def test_columnas_nuevas_de_maestros_van_al_final(parte, nuevas):
+    # Contrato §5.2: van al final, en el orden en que llegaron, para no correr
+    # las posiciones de las demás.
     sql = _sin_comentarios(_texto(QUERIES / "maestros" / f"{parte}.sql"))
-    assert _alias(sql)[-1] == alias
-    assert re.search(rf'{re.escape(origen)}\s+AS\s+"{alias}"', sql)
+    assert _alias(sql)[-len(nuevas):] == [alias for _, alias in nuevas]
+    for origen, alias in nuevas:
+        assert re.search(rf'{re.escape(origen)}\s+AS\s+"{alias}"', sql)
 
 
 def test_cada_parte_de_maestros_tiene_consulta_en_cada_esquema(monkeypatch):
@@ -230,17 +240,80 @@ COLUMNA_GANANCIA = (
     '    ROUND(X."GrssProfit", 2) * X."Signo"                       AS "Ganancia bruta",\n'
 )
 SUBCONSULTA_GANANCIA = 'T1."VatSum", T1."GrssProfit",\n'
+# Los kilos (orden 016): después de "Comentarios", con su coma antes y su nota. La expresión
+# es «Tot KG» de «AnálisisVentas-1» (Derivados); en Segurex va un NULL.
+COLUMNA_KILOS = (
+    '    CAST(X."Quantity" * T4."NumInSale" * X."Signo" AS DECIMAL(19, 6)) AS "Kilos", -- @kilos'
+)
+ADICION_KILOS = (
+    ",\n"
+    "    -- Kilos: «Tot KG» de la consulta guardada «AnálisisVentas-1» de Derivados\n"
+    '    -- (Quantity * OITM.NumInSale), con el signo de "Cantidad". Sin articulo o sin\n'
+    "    -- NumInSale sale NULL. Solo Derivados: en Segurex el robot cambia la expresion\n"
+    "    -- marcada por un NULL, porque alli no esta confirmado que NumInSale sean kilos.\n"
+    + COLUMNA_KILOS
+)
+# El código de envío (contrato §10): la última columna, con su nota, y ShipToCode en las dos
+# subconsultas.
+COLUMNA_ENVIO = '    X."ShipToCode"                                             AS "Código envío"'
+ADICION_ENVIO = (
+    "\n"
+    "    -- Codigo de la direccion de envio del documento (ShipToCode de OINV/ORIN); en\n"
+    "    -- Derivados es el CEDI. Lo tienen las dos empresas.\n"
+    + COLUMNA_ENVIO
+)
+SUBCONSULTA_ENVIO = 'T0."Comments", T0."ShipToCode",\n'
+# La ciudad de envío (orden 20261204-bases-sap-037): el nombre del municipio de envío del
+# documento y, si falta, CityS. Reemplaza el NULL del gestor, con la dirección del documento
+# (INV12/RIN12) unida en cada subconsulta y @HBT_MUNICIPIO afuera.
+CIUDAD_GESTOR = (
+    "    -- VALIDAR CON DATOS REALES: la ciudad de envio no esta separada en el\n"
+    "    -- encabezado (Address2 es la direccion completa). Candidata: INV12/RIN12\n"
+    '    -- columna "CityS". Va en NULL hasta confirmarla.\n'
+    '    CAST(NULL AS NVARCHAR(100))                                AS "Ciudad envío",\n'
+)
+COLUMNA_CIUDAD = (
+    '    CAST(COALESCE(T8."Name", NULLIF(TRIM(X."CiudadEnvio"), \'\')) AS NVARCHAR(100)) AS "Ciudad envío",\n'
+)
+CIUDAD = (
+    "    -- Ciudad de envio (orden 20261204-bases-sap-037): el nombre del municipio de\n"
+    '    -- envio del documento (INV12/RIN12."U_HBT_MunMedS" en @HBT_MUNICIPIO), el que\n'
+    "    -- muestra el reporte VENTAS_DETALLADAS de gerencia, y si falta, la ciudad de\n"
+    '    -- envio estandar de SAP ("CityS", texto libre). Las dos empresas.\n'
+    + COLUMNA_CIUDAD
+)
+SUBCONSULTA_CIUDAD = '        T12."CityS" AS "CiudadEnvio", T12."U_HBT_MunMedS" AS "MunicipioEnvio",\n'
+UNION_DIRECCION = {
+    "INV1": '    LEFT JOIN "INV12" T12 ON T12."DocEntry" = T0."DocEntry"\n',
+    "RIN1": '    LEFT JOIN "RIN12" T12 ON T12."DocEntry" = T0."DocEntry"\n',
+}
+UNION_MUNICIPIO = 'LEFT JOIN "@HBT_MUNICIPIO" T8 ON T8."Code" = X."MunicipioEnvio"\n'
 
 
-def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta():
+def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta_los_kilos_y_el_envio():
     texto = _texto(VENTAS)
-    # Cada adición aparece donde debe y una sola vez (la columna, la nota y las dos subconsultas).
+    # Cada adición aparece donde debe y una sola vez (la columna, la nota y las dos subconsultas;
+    # los kilos y el código de envío, en ese orden, después de "Comentarios" y antes del FROM).
     assert texto.count(NOTA_GANANCIA) == 1
     assert texto.count(COLUMNA_GANANCIA) == 1
     assert texto.count(SUBCONSULTA_GANANCIA) == 2
+    assert texto.count(SUBCONSULTA_ENVIO) == 2
+    assert texto.count('AS "Comentarios"' + ADICION_KILOS + ADICION_ENVIO + "\nFROM (\n") == 1
+    assert texto.count(CIUDAD) == 1
+    assert texto.count(SUBCONSULTA_CIUDAD) == 2
+    for union in UNION_DIRECCION.values():
+        assert texto.count(union) == 1
+    assert texto.count(UNION_MUNICIPIO) == 1
     # Quitadas esas adiciones, queda exactamente la consulta del gestor.
     gestor = (
-        texto.replace(NOTA_GANANCIA, "")
+        texto.replace(CIUDAD, CIUDAD_GESTOR)
+        .replace(SUBCONSULTA_CIUDAD, "")
+        .replace(UNION_DIRECCION["INV1"], "")
+        .replace(UNION_DIRECCION["RIN1"], "")
+        .replace(UNION_MUNICIPIO, "")
+        .replace(NOTA_GANANCIA, "")
+        .replace(ADICION_KILOS + ADICION_ENVIO, "")
+        .replace(SUBCONSULTA_ENVIO, 'T0."Comments",\n')
         .replace(COLUMNA_GANANCIA, "")
         .replace(SUBCONSULTA_GANANCIA, 'T1."VatSum",\n')
         .encode("utf-8")
@@ -270,6 +343,43 @@ def test_ventas_trae_las_etiquetas_del_esquema_y_un_solo_marcador():
     assert 'CAST(T0."U_SGX_IdPedidoApp" AS NVARCHAR(254)) AS "IdPedidoApp" -- @id_pedido_app' in sql
 
 
+def test_ventas_kilos_va_antes_del_envio_con_el_signo_de_la_cantidad():
+    sql = _texto(VENTAS)
+    assert _alias(sql[:sql.index("\nFROM (\n")])[-2:] == ["Kilos", "Código envío"]  # SELECT de afuera
+    assert sql.count("@kilos") == 1
+    assert sql.count(COLUMNA_KILOS + "\n") == 1
+    # OITM ya está unida una vez como T4 (LEFT JOIN, después del UNION: no se pierde ninguna
+    # línea) y el signo es el de "Cantidad". Sin IFNULL: sin artículo o sin NumInSale, NULL.
+    codigo = _sin_comentarios(sql)
+    assert codigo.count('LEFT JOIN "OITM" T4 ON T4."ItemCode"   = X."ItemCode"') == 1
+    assert codigo.count('"OITM"') == 1
+    assert 'IFNULL(X."Quantity", 0) * X."Signo"' in codigo
+    assert codigo.count('T4."NumInSale"') == 1
+    # Sin filtro de series: la consulta no mira la serie del documento.
+    assert '"Series"' not in codigo
+
+
+def test_ventas_codigo_envio_es_el_ship_to_code_del_documento_en_las_dos_empresas():
+    sql = _texto(VENTAS)
+    codigo = _sin_comentarios(sql)
+    # Una columna del encabezado (T0), tal cual, en facturas y notas crédito; sin marcador:
+    # no cambia por empresa.
+    assert codigo.count('T0."ShipToCode"') == 2
+    assert codigo.count('X."ShipToCode"') == 1
+    assert sql.count(COLUMNA_ENVIO + "\nFROM (\n") == 1
+
+
+def test_ventas_ciudad_envio_une_la_direccion_de_cada_documento_y_el_municipio():
+    codigo = _sin_comentarios(_texto(VENTAS))
+    # Cada subconsulta une la dirección de su propio documento (una fila por DocEntry), con
+    # LEFT JOIN para no perder líneas; el municipio se une una sola vez, afuera del UNION.
+    assert codigo.count('INNER JOIN "INV1" T1 ON T1."DocEntry" = T0."DocEntry"\n' + UNION_DIRECCION["INV1"]) == 1
+    assert codigo.count('INNER JOIN "RIN1" T1 ON T1."DocEntry" = T0."DocEntry"\n' + UNION_DIRECCION["RIN1"]) == 1
+    assert codigo.count('"@HBT_MUNICIPIO"') == 1
+    # Sin marcador: la misma expresión en las dos empresas (las dos tienen el campo y la tabla).
+    assert "--" not in COLUMNA_CIUDAD
+
+
 def test_ventas_filtra_la_ventana_con_la_expresion_que_usa_el_robot():
     codigo = _sin_comentarios(_texto(VENTAS))
     expresion = consultas.SQL_VENTANA.removeprefix("SELECT ").removesuffix(" FROM DUMMY")
@@ -286,8 +396,11 @@ def test_ventas_filtra_la_ventana_con_la_expresion_que_usa_el_robot():
     "maestros/clientes.sql",
     "maestros/proveedores.sql",
     "cartera/cartera.sql",
+    "cuentas_por_pagar/cuentas_por_pagar.sql",
+    "cuentas_por_pagar/saldos_favor.sql",
     "pedidos/pedidos.sql",
     "diagnostico/listas_precios.sql",
+    "diagnostico/produccion_fechas.sql",
 ])
 def test_lo_no_confirmado_esta_marcado(archivo: str):
     assert VALIDAR in _texto(QUERIES / archivo)
@@ -296,7 +409,7 @@ def test_lo_no_confirmado_esta_marcado(archivo: str):
 def test_catalogo_y_diagnostico_existen():
     for archivo in ("catalogo/tablas.sql", "catalogo/campos_usuario.sql",
                     "catalogo/tablas_usuario.sql", "catalogo/columnas.sql",
-                    "diagnostico/listas_precios.sql"):
+                    "diagnostico/listas_precios.sql", "diagnostico/produccion_fechas.sql"):
         assert (QUERIES / archivo).is_file(), archivo
 
 
@@ -473,12 +586,19 @@ CABECERA_ARCHIVO = (
 # Consultas ya confirmadas con el catálogo de Segurex (17/11/2026): llevan esa nota en
 # vez de la cabecera de «VALIDAR CON DATOS REALES». Columnas exactas, en minúscula
 # o mayúscula tal como las guarda HANA.
-CONFIRMADAS_CON_CATALOGO = r"Columnas confirmadas con _CATALOGO\SEGUREX\columnas el 17/11/2026"
+CONFIRMADAS_CON_CATALOGO = "Columnas confirmadas con _CATALOGO\\"
 COLUMNAS_CONFIRMADAS = {
     "OSUL": ["ID", "RealName", "LogReason", "LogDetail", "Mac", "Machine",
              "StartDate", "StartTime", "EndDate", "EndTime"],
     "AUSR": ["logInstanc", "USERID", "USER_CODE", "U_NAME", "E_Mail", "SUPERUSER",
              "Locked", "updateDate"],
+    # From the 2026-11-29 catalog, the same in SGX and SDC: the names taken from the
+    # SAP B1 docs (GroupId, Father, AbsId in UPT1, IndCode) failed with error 260.
+    "UGR1": ["GroupLink", "PermId", "Permission"],
+    "OUPT": ["AbsId", "Name", "Options", "FathId", "VisOrder", "Levels", "IsItem", "Action",
+             "UserSign"],
+    "UPT1": ["PermId", "FormId", "VisOrder"],
+    "OIND": ["Code", "Name", "UserSign"],
 }
 OHEM_PERMITIDAS = {"empID", "firstName", "middleName", "lastName", "jobTitle", "position", "dept", "email"}
 RE_CLAVE = re.compile(r"PASS|PWD|CLAVE", re.IGNORECASE)
@@ -520,7 +640,7 @@ def test_usuarios_sin_columnas_de_claves(tabla: str):
 
 
 @pytest.mark.parametrize("tabla", list(COLUMNAS_CONFIRMADAS))
-def test_osul_y_ausr_traen_solo_las_columnas_confirmadas(tabla: str):
+def test_las_tablas_confirmadas_traen_solo_las_columnas_del_catalogo(tabla: str):
     [ruta] = [r for r in TABLAS_ARCHIVO if r.stem == tabla]
     # Lista cerrada: una columna nueva (contraseñas, llaves, hashes como ChkHash) falla aquí.
     assert _columnas(_texto(ruta)) == COLUMNAS_CONFIRMADAS[tabla]
@@ -549,11 +669,27 @@ def test_ohem_solo_nombre_cargo_area_y_correo():
 OHEM_PROHIBIDAS = (
     "govID", "passportNo", "salary", "salaryUnit", "bankCode", "bankBranch",
     "bankAcount", "homeTel", "homeStreet", "birthDate",
+    # Las versiones cifradas de esos datos (catálogo del 2026-12-04) y su vector de cifrado.
+    "EnGovID", "EnPassport", "EnInsurNum", "EnBnkAcct", "EnRligion", "EnRligionP", "EncryptIV",
 )
+# Bancos propios (orden 20261204-bases-sap-037, pedido 20261204-tesoreria-008): el número de
+# cuenta bancaria de la empresa (DSC1."Account", y el de la cuenta por defecto del banco en
+# ODSC), en claro o cifrado, su IBAN y el vector de cifrado. "GLAccount" (la cuenta de mayor)
+# no es el número de cuenta y sí se permite.
+DSC1_PROHIBIDAS = ("Account", "EnAccount", "IBAN", "EncryptIV")
+ODSC_PROHIBIDAS = ("DfltAcct", "EnDfltAcct", "IBAN", "EncryptIV")
+
+
+def _una_de(nombres: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile(r"\b(?:" + "|".join(nombres) + r")\b", re.IGNORECASE)
+
+
 PROHIBIDAS_POR_TABLA: dict[str, re.Pattern[str]] = {
-    "OHEM": re.compile(r"\b(?:" + "|".join(OHEM_PROHIBIDAS) + r")\b", re.IGNORECASE),
+    "OHEM": _una_de(OHEM_PROHIBIDAS),
     "OUSR": re.compile(r"\w*PASSWORD\w*", re.IGNORECASE),
     "AUSR": re.compile(r"\w*PASSWORD\w*", re.IGNORECASE),
+    "DSC1": _una_de(DSC1_PROHIBIDAS),
+    "ODSC": _una_de(ODSC_PROHIBIDAS),
 }
 
 
@@ -577,9 +713,62 @@ def columnas_sensibles(sql: str) -> list[str]:
     return encontradas
 
 
+# Dos excepciones, cada una con sus columnas:
+# - el diagnóstico de cuentas de empleados (orden 20261204-bases-sap-031) mide dentro de HANA
+#   si el banco y la cuenta (en claro o cifrada) de OHEM están llenos; solo conteos salen.
+#   Cédula, salario y lo demás siguen prohibidos ahí también (y test_diagnostico.py revisa que
+#   no nombre govID ni EnGovID);
+# - el archivo de cuentas bancarias propias (carpeta BANCOS, plan §5), que ya guardaba el número
+#   de cuenta de la empresa en BASES_SAP_CSV_DIR antes de la regla de DSC1; nunca va a la API.
+CUENTA_DE_EMPLEADOS = frozenset({"bankCode", "bankAcount", "EnBnkAcct"})
+CUENTA_PROPIA_DEL_ARCHIVO = frozenset({"Account"})
+PERMITIDAS_POR_CONSULTA: dict[str, frozenset[str]] = {
+    "diagnostico/cuentas_empleados.sql": CUENTA_DE_EMPLEADOS,
+    "archivo/BANCOS/DSC1.sql": CUENTA_PROPIA_DEL_ARCHIVO,
+}
+
+
 @pytest.mark.parametrize("ruta", ARCHIVOS, ids=_id)
-def test_ninguna_consulta_trae_columnas_sensibles_de_empleados_o_usuarios(ruta: Path):
-    assert columnas_sensibles(_texto(ruta)) == []
+def test_ninguna_consulta_trae_columnas_sensibles_de_empleados_usuarios_o_bancos(ruta: Path):
+    permitidas = PERMITIDAS_POR_CONSULTA.get(_id(ruta), frozenset())
+    assert [c for c in columnas_sensibles(_texto(ruta)) if c not in permitidas] == []
+
+
+@pytest.mark.parametrize("consulta, permitidas", [
+    ("diagnostico/cuentas_empleados.sql", CUENTA_DE_EMPLEADOS),
+    ("archivo/BANCOS/DSC1.sql", CUENTA_PROPIA_DEL_ARCHIVO),
+])
+def test_cada_excepcion_solo_permite_sus_columnas(consulta: str, permitidas: frozenset[str]):
+    assert PERMITIDAS_POR_CONSULTA[consulta] == permitidas
+    # Sin la excepción, el guardián sí las ve en esa consulta.
+    assert set(columnas_sensibles(_texto(QUERIES / consulta))) == permitidas
+
+
+def test_solo_hay_dos_excepciones():
+    assert list(PERMITIDAS_POR_CONSULTA) == ["diagnostico/cuentas_empleados.sql", "archivo/BANCOS/DSC1.sql"]
+
+
+def test_el_numero_de_cuenta_propia_esta_prohibido_fuera_del_archivo():
+    # DSC1."Account" (y su versión cifrada, el IBAN y los de ODSC) no pasan en ninguna otra
+    # consulta (lo revisa el guardián de arriba sobre cada archivo); la cuenta de mayor
+    # ("GLAccount") sí.
+    assert columnas_sensibles('SELECT T0."BankCode", T0."Account"\nFROM "DSC1" T0') == ["Account"]
+    assert columnas_sensibles('SELECT T0."GLAccount"\nFROM "DSC1" T0') == []
+    for columna in DSC1_PROHIBIDAS:
+        assert columnas_sensibles(f'SELECT T0."{columna}"\nFROM "DSC1" T0') == [columna]
+    for columna in ODSC_PROHIBIDAS:
+        assert columnas_sensibles(f'SELECT T0."{columna}"\nFROM "ODSC" T0') == [columna]
+
+
+def test_la_cuenta_cifrada_de_empleados_sigue_prohibida_en_las_demas_consultas():
+    # La misma lectura que hace cuentas_empleados.sql, en cualquier otro archivo, no pasa.
+    sql = 'SELECT CASE WHEN LENGTH(T0."EnBnkAcct") > 0 THEN 1 ELSE 0 END AS "n"\nFROM "OHEM" T0'
+    assert columnas_sensibles(sql) == ["EnBnkAcct"]
+    for ruta in ARCHIVOS:
+        if _id(ruta) not in PERMITIDAS_POR_CONSULTA:
+            assert "EnBnkAcct" not in columnas_sensibles(_texto(ruta)), _id(ruta)
+    for cifrada in ("EnGovID", "EnPassport", "EnInsurNum", "EnRligion", "EnRligionP", "EncryptIV"):
+        assert columnas_sensibles(f'SELECT T0."{cifrada}"\nFROM "OHEM" T0') == [cifrada]
 
 
 @pytest.mark.parametrize("sql, esperadas", [
@@ -604,3 +793,200 @@ def test_hbt_descubre_tablas_y_columnas_sin_parametros():
         assert "CURRENT_SCHEMA" in codigo
         assert "LIKE '@HBT%'" in codigo
     assert '"POSITION"' in _texto(QUERIES / "archivo" / "hbt_columnas.sql")
+
+
+# --- Cuentas por pagar: la consulta de CxPWeb con dos cambios (contrato §14.1) -----------------
+#
+# Cada archivo es la consulta de CxPWeb (etl/queries/cxp.sql y saldos_favor.sql) con una
+# cabecera, sin el filtro de cuentas ni el del asiento excluido (los pone el robot afuera,
+# consultas.sql_cxp) y con trans_id al final. Quitando esos cambios queda el archivo de CxPWeb
+# byte por byte: se compara su blob de git (git hash-object, 2026-11-30).
+
+CXP = QUERIES / "cuentas_por_pagar"
+BLOBS_CXPWEB = {
+    "cuentas_por_pagar": "36961225bc288d2d927c0ba1c25f8818c6a1c721",  # etl/queries/cxp.sql
+    "saldos_favor": "065c581d2661fdd233a8a7b0b903c771128a4095",       # etl/queries/saldos_favor.sql
+}
+SEPARADOR_CABECERA = "-- " + "=" * 76 + "\n"
+_TRANS_ID_AFUERA = ('    X."Documento original",\n    X."trans_id"\nFROM (', '    X."Documento original"\nFROM (')
+_TRANS_ID_ADENTRO = (
+    'AS "Documento original",\n        T0."TransId"'
+    '                                      AS "trans_id"\n    FROM "JDT1" T0',
+    'AS "Documento original"\n    FROM "JDT1" T0',
+)
+_SOCIOS = "      AND (T1.\"CardCode\" LIKE 'PN%' OR T1.\"CardCode\" LIKE 'PI%')\n"
+_SALDO = {"cuentas_por_pagar": '      AND (T0."BalDueDeb" - T0."BalDueCred") < 0\n',
+          "saldos_favor": '      AND (T0."BalDueDeb" - T0."BalDueCred") > 0\n'}
+CUENTAS_CXP = {"SGX": ("22050505", "22100505"), "SDC": ("22050550", "22100505")}
+EXCLUIDOS_CXP = {"SGX": ("143851",), "SDC": ()}
+CAMPOS_BANCARIOS = ("OCRB", "IBAN", "DflAccount", "TrsfrAcct", "TrsfrRef", "BankCode", "DflBankCode")
+
+
+def _cuerpo_cxp(parte: str) -> str:
+    """El archivo sin su cabecera: la consulta tal como la corre el robot."""
+    cabecera_y_cuerpo = _texto(CXP / f"{parte}.sql").split(SEPARADOR_CABECERA, 2)
+    assert len(cabecera_y_cuerpo) == 3, "la cabecera va entre dos líneas de ===="
+    return cabecera_y_cuerpo[2]
+
+
+def _como_cxpweb(parte: str, cuentas=CUENTAS_CXP["SGX"], excluidos=EXCLUIDOS_CXP["SGX"]) -> str:
+    """La consulta de CxPWeb: sin trans_id y con los dos filtros dentro del WHERE."""
+    sql = _cuerpo_cxp(parte)
+    for ahora, antes in (_TRANS_ID_AFUERA, _TRANS_ID_ADENTRO):
+        assert sql.count(ahora) == 1
+        sql = sql.replace(ahora, antes)
+    lista = ", ".join(f"'{c}'" for c in cuentas)
+    assert sql.count(_SOCIOS) == 1 and sql.count(_SALDO[parte]) == 1
+    sql = sql.replace(_SOCIOS, f'{_SOCIOS}      AND T0."Account" IN ({lista})\n')
+    excluir = "".join(f'      AND T0."TransId" <> {t}\n' for t in excluidos)
+    return sql.replace(_SALDO[parte], _SALDO[parte] + excluir)
+
+
+def _blob(texto: str) -> str:
+    datos = texto.encode("utf-8")
+    return hashlib.sha1(b"blob %d\0" % len(datos) + datos).hexdigest()
+
+
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_es_la_consulta_de_cxpweb_sin_sus_filtros_y_con_trans_id(parte: str):
+    assert _blob(_como_cxpweb(parte)) == BLOBS_CXPWEB[parte]
+
+
+def test_cxp_son_dos_archivos_iguales_salvo_el_signo_del_saldo(monkeypatch):
+    monkeypatch.setattr(config, "QUERIES_DIR", QUERIES)
+    assert sorted(p.name for p in CXP.iterdir()) == ["cuentas_por_pagar.sql", "saldos_favor.sql"]
+    for parte in BLOBS_CXPWEB:
+        for esquema in ESQUEMAS:
+            assert consultas.ruta_consulta(PARTES[parte].consulta, esquema) == CXP / f"{parte}.sql"
+    def codigo(sql: str) -> list[str]:  # sin comentarios ni líneas vacías: los comentarios cambian
+        return [linea.rstrip() for linea in _sin_comentarios(sql).splitlines() if linea.strip()]
+
+    cxp, sf = (_cuerpo_cxp(p) for p in BLOBS_CXPWEB)
+    assert codigo(cxp.replace(_SALDO["cuentas_por_pagar"], _SALDO["saldos_favor"])) == codigo(sf)
+    assert codigo(cxp) != codigo(sf)
+
+
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_trae_las_etiquetas_del_esquema_con_trans_id_al_final(parte: str):
+    sql = _texto(CXP / f"{parte}.sql")
+    for columna in PARTES[parte].columnas:
+        assert f'"{columna.hana}"' in sql, columna.hana
+    assert PARTES[parte].columnas[-1].hana == "trans_id"
+    assert _alias(sql)[-1] == "trans_id"  # la última columna de la subconsulta
+    assert re.search(r'X\."Documento original",\s*X\."trans_id"\s*FROM \(', sql)
+    assert "CUENTAS_POR_PAGAR_WEB/etl/queries/" in sql
+
+
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_no_trae_datos_bancarios_ni_filtra_cuentas_o_asientos_adentro(parte: str):
+    sql = _texto(CXP / f"{parte}.sql")
+    codigo = _sin_comentarios(sql)
+    for campo in CAMPOS_BANCARIOS:
+        assert campo.lower() not in sql.lower(), campo
+    assert not re.search(r'"Account"\s+(IN|=)', codigo), "el filtro por cuenta lo pone el robot"
+    assert not re.search(r'"TransId"\s*(<>|NOT\s+IN|!=)', codigo), "los asientos excluidos los pone el robot"
+    assert "143851" not in codigo
+
+
+def _sqlite_con_cxp() -> sqlite3.Connection:
+    con = sqlite3.connect(":memory:")
+    con.create_function(
+        "DAYS_BETWEEN", 2, lambda a, b: (date.fromisoformat(b) - date.fromisoformat(a)).days
+    )
+    con.executescript("""
+        CREATE TABLE "JDT1" ("TransId" INT, "Line_ID" INT, "Account" TEXT, "ShortName" TEXT,
+            "TransType" INT, "BaseRef" TEXT, "Ref1" TEXT, "Ref2" TEXT, "RefDate" TEXT,
+            "DueDate" TEXT, "TaxDate" TEXT, "Debit" REAL, "Credit" REAL,
+            "BalDueDeb" REAL, "BalDueCred" REAL);
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "LicTradNum" TEXT, "CardType" TEXT,
+            "GroupCode" INT, "SlpCode" INT, "City" TEXT, "CreditLine" REAL, "GroupNum" INT);
+        CREATE TABLE "OCRG" ("GroupCode" INT, "GroupName" TEXT);
+        CREATE TABLE "OSLP" ("SlpCode" INT, "SlpName" TEXT);
+        CREATE TABLE "OCTG" ("GroupNum" INT, "PymntGroup" TEXT);
+        CREATE TABLE "OPCH" ("TransId" INT, "NumAtCard" TEXT, "Series" INT, "GroupNum" INT);
+        CREATE TABLE "ORPC" ("TransId" INT, "NumAtCard" TEXT, "Series" INT, "GroupNum" INT);
+        CREATE TABLE "OVPM" ("TransId" INT, "Series" INT);
+        CREATE TABLE "OJDT" ("TransId" INT, "Series" INT);
+        CREATE TABLE "NNM1" ("Series" INT, "SeriesName" TEXT);
+        INSERT INTO "OCRG" VALUES (1, 'Nacionales');
+        INSERT INTO "OSLP" VALUES (7, 'Compras');
+        INSERT INTO "OCTG" VALUES (1, 'Neto 30');
+        INSERT INTO "NNM1" VALUES (10, 'FactProv'), (11, 'AsieCont');
+        INSERT INTO "OCRD" VALUES ('PN1', 'Proveedor uno', '900', 'S', 1, 7, 'Bogotá', 0, 1);
+        INSERT INTO "OCRD" VALUES ('PI2', 'Proveedor dos', '901', 'S', 1, NULL, 'Miami', 0, 1);
+        INSERT INTO "OCRD" VALUES ('EM3', 'Empleado', '902', 'S', 1, NULL, 'Cali', 0, 1);
+        INSERT INTO "OCRD" VALUES ('C4', 'Cliente', '903', 'C', 1, NULL, 'Cali', 0, 1);
+        INSERT INTO "OCRD" VALUES ('PE5', 'Proveedor extranjero', '904', 'S', 1, NULL, 'Houston', 0, 1);
+        INSERT INTO "OPCH" VALUES (200, 'F-200', 10, 1);
+        INSERT INTO "OJDT" VALUES (203, 11);
+    """)
+    # (TransId, cuenta, socio, debe, haber, saldo debe, saldo haber)
+    asientos = [
+        (200, "22050505", "PN1", 0, 100, 0, 100),   # factura de Segurex
+        (201, "22100505", "PI2", 0, 80, 0, 30),     # Segurex y Derivados, abonada
+        (202, "22050550", "PN1", 0, 70, 0, 70),     # factura de Derivados
+        (203, "22050505", "PN1", 40, 0, 40, 0),     # anticipo: saldo a favor
+        (204, "22100505", "PI2", 25, 0, 25, 0),     # nota crédito sin cruzar: saldo a favor
+        (143851, "22100505", "PI2", 0, 9, 0, 9),    # el asiento que Segurex excluye
+        (206, "22050505", "EM3", 0, 50, 0, 50),     # no es PN ni PI: no sale
+        (207, "22050505", "C4", 0, 50, 0, 50),      # cliente: no sale
+        (208, "22059999", "PN1", 0, 10, 0, 10),     # otra cuenta 22: no sale
+        (209, "22050505", "PN1", 0, 60, 0, 0),      # pagada: no sale
+        (210, "22050550", "PE5", 0, 500, 0, 500),   # factura en USD de un extranjero de Derivados
+        (211, "22100505", "PE5", 0, 300, 0, 300),   # otra, en la cuenta del exterior
+        (212, "22100505", "PE5", 120, 0, 120, 0),   # pago a cuenta del extranjero: saldo a favor
+        (213, "13300504", "PN1", 200, 0, 200, 0),   # anticipo a proveedor (pago efectuado)
+        (214, "13301505", "PI2", 90, 0, 90, 0),     # anticipo por asiento
+        (215, "23700505", "PN1", 0, 45, 0, 45),     # aporte de nómina: nunca sale
+    ]
+    for linea, (trans, cuenta, socio, debe, haber, saldo_debe, saldo_haber) in enumerate(asientos):
+        con.execute(
+            'INSERT INTO "JDT1" VALUES (?, ?, ?, ?, 18, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (trans, linea, cuenta, socio, f"B{trans}", f"R{trans}", f"X{trans}", "2026-05-01",
+             "2026-06-01", "2026-05-01", debe, haber, saldo_debe, saldo_haber),
+        )
+    return con
+
+
+@pytest.mark.parametrize("empresa", CUENTAS_CXP)
+@pytest.mark.parametrize("parte", BLOBS_CXPWEB)
+def test_cxp_filtrar_afuera_da_lo_mismo_que_la_consulta_de_cxpweb(parte: str, empresa: str):
+    con = _sqlite_con_cxp()
+    robot = consultas.sql_cxp(_cuerpo_cxp(parte).rstrip(), CUENTAS_CXP[empresa], EXCLUIDOS_CXP[empresa])
+    cxpweb = _como_cxpweb(parte, CUENTAS_CXP[empresa], EXCLUIDOS_CXP[empresa])
+
+    de_ahora = _filas(con, robot)
+
+    assert sorted((fila[:-1] for fila in de_ahora), key=repr) == _filas(con, cxpweb)  # CxPWeb no trae trans_id
+    assert de_ahora, "la prueba necesita filas"
+
+
+def test_cxp_cada_empresa_ve_sus_cuentas_y_sus_asientos():
+    con = _sqlite_con_cxp()
+
+    def trans_ids(parte: str, empresa: str) -> list[int]:
+        sql = consultas.sql_cxp(_cuerpo_cxp(parte).rstrip(), CUENTAS_CXP[empresa], EXCLUIDOS_CXP[empresa])
+        return sorted(fila[-1] for fila in con.execute(sql).fetchall())
+
+    assert trans_ids("cuentas_por_pagar", "SGX") == [200, 201]
+    assert trans_ids("cuentas_por_pagar", "SDC") == [201, 202, 143851]
+    assert trans_ids("saldos_favor", "SGX") == [203, 204]
+    assert trans_ids("saldos_favor", "SDC") == [204]
+
+
+def test_cxp_con_la_configuracion_por_defecto_derivados_trae_sus_pe_y_sus_anticipos():
+    # Decision of 2026-12-02: SDC adds the PE prefix and the advance accounts 13300504 and
+    # 13301505; the sign split sends the advances to saldos_favor. 2370xxxx never enters.
+    con = _sqlite_con_cxp()
+
+    def trans_ids(parte: str, empresa: str) -> list[int]:
+        sql = consultas.sql_cxp(
+            _cuerpo_cxp(parte).rstrip(), config.CUENTAS_CXP_POR_DEFECTO[empresa],
+            config.CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[empresa], config.CXP_PREFIJOS_POR_DEFECTO[empresa],
+        )
+        return sorted(fila[-1] for fila in con.execute(sql).fetchall())
+
+    assert trans_ids("cuentas_por_pagar", "SGX") == [200, 201]  # as before: PE5 is not SGX's
+    assert trans_ids("saldos_favor", "SGX") == [203, 204]
+    assert trans_ids("cuentas_por_pagar", "SDC") == [201, 202, 210, 211, 143851]
+    assert trans_ids("saldos_favor", "SDC") == [204, 212, 213, 214]
