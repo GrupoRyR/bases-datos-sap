@@ -151,7 +151,7 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
         'nit', 'ciudad', 'pedido', 'id_pedido_app', 'oc_cliente', 'ciudad_envio', 'direccion_envio', 'marca',
         'familia', 'codigo_articulo', 'descripcion', 'cantidad', 'costo_unitario', 'costo_total', 'precio_lista',
         'precio_unitario', 'total', 'iva', 'ganancia_bruta', 'moneda', 'trm', 'comentarios', 'kilos', 'codigo_envio',
-        'familia_gsp',
+        'familia_gsp', 'entrega', 'unidad_medida',
     ]],
     'pedidos' => [Part::Orders, [
         'doc_entry', 'numero_pedido', 'linea', 'fecha_pedido', 'fecha_compromiso', 'fecha_entrega_linea', 'dias',
@@ -257,10 +257,12 @@ it('types the VENTAS columns as contract section 10 says', function () {
         ->and($of(ColumnType::Date))->toBe(['fecha_documento', 'fecha_contabilizacion'])
         ->and($of(ColumnType::Quantity))->toBe(['cantidad', 'trm', 'kilos'])
         ->and($of(ColumnType::Decimal))->toBe(['costo_unitario', 'costo_total', 'precio_lista', 'precio_unitario', 'total', 'iva', 'ganancia_bruta'])
-        ->and($of(ColumnType::Text))->toHaveCount(21)
+        ->and($of(ColumnType::Text))->toHaveCount(23)
         ->and(Part::Sales->columns()['codigo_envio']->length)->toBe(50)
         ->and(Part::Sales->columns()['familia_gsp']->length)->toBe(255)
-        ->and(Part::Sales->columns()['familia_gsp']->required)->toBeFalse();
+        ->and(Part::Sales->columns()['familia_gsp']->required)->toBeFalse()
+        ->and(Part::Sales->columns()['entrega']->length)->toBe(50)
+        ->and(Part::Sales->columns()['unidad_medida']->length)->toBe(100);
 });
 
 it('types the PEDIDOS columns as contract section 11 says', function () {

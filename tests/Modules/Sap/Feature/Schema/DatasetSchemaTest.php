@@ -367,85 +367,55 @@ it('rolls fecha_corte of v_cartera back, leaving the table and view as they were
     expect($listing('v_cartera'))->toBe($before);
 });
 
-it('adds kilos, codigo_envio and then familia_gsp at the end of v_ventas, after every older column', function () {
+/** The migrations that added columns at the end of v_ventas, oldest first, with the columns each added. */
+const VENTAS_ADDED_COLUMNS = [
+    '2026_11_02_000017_add_kilos_to_ventas' => ['kilos'],
+    '2026_11_02_000018_add_codigo_envio_to_ventas' => ['codigo_envio'],
+    '2026_11_02_000022_add_familia_gsp_to_ventas' => ['familia_gsp'],
+    '2026_11_02_000023_add_entrega_and_unidad_medida_to_ventas' => ['entrega', 'unidad_medida'],
+];
+
+it('adds every new column at the end of v_ventas, after every older column', function () {
     $columns = Schema::connection('ventas')->getColumnListing('v_ventas');
 
-    expect(array_slice($columns, -4))->toBe(['sincronizado_en', 'kilos', 'codigo_envio', 'familia_gsp']);
+    expect(array_slice($columns, -6))->toBe(['sincronizado_en', 'kilos', 'codigo_envio', 'familia_gsp', 'entrega', 'unidad_medida']);
 });
 
-it('rolls familia_gsp back, leaving ventas and v_ventas as they were', function () {
-    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000022_add_familia_gsp_to_ventas.php');
-    $listing = fn (string $name): array => Schema::connection('ventas')->getColumnListing($name);
-    $before = $listing('v_ventas');
-
-    DB::usingConnection('ventas', fn () => $migration->down());
-
-    expect($listing('ventas'))->not->toContain('familia_gsp')
-        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -1));
-
-    DB::usingConnection('ventas', fn () => $migration->up());
-
-    expect($listing('v_ventas'))->toBe($before);
-});
-
-it('rolls codigo_envio back, leaving ventas and v_ventas as they were', function () {
-    $later = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000022_add_familia_gsp_to_ventas.php');
-    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000018_add_codigo_envio_to_ventas.php');
-    $listing = fn (string $name): array => Schema::connection('ventas')->getColumnListing($name);
-
-    // First query outside usingConnection: it migrates the test databases.
-    $full = $listing('v_ventas');
-
-    // Roll back in order: familia_gsp goes first, as migrate:rollback would.
-    DB::usingConnection('ventas', fn () => $later->down());
-    $before = $listing('v_ventas');
-
-    DB::usingConnection('ventas', fn () => $migration->down());
-
-    expect($listing('ventas'))->not->toContain('codigo_envio')
-        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -1));
-
-    DB::usingConnection('ventas', fn () => $migration->up());
-
-    expect($listing('v_ventas'))->toBe($before);
-
-    // Leave the schema as the migrations left it: DDL commits on MySQL.
-    DB::usingConnection('ventas', fn () => $later->up());
-
-    expect($listing('v_ventas'))->toBe($full);
-});
-
-it('rolls kilos back, leaving ventas and v_ventas as they were', function () {
-    $latest = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000022_add_familia_gsp_to_ventas.php');
-    $later = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000018_add_codigo_envio_to_ventas.php');
-    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000017_add_kilos_to_ventas.php');
-    $listing = fn (string $name): array => Schema::connection('ventas')->getColumnListing($name);
+it('rolls a v_ventas migration back, leaving ventas and v_ventas as they were', function (string $name) {
+    $load = fn (string $file): object => require base_path("app/Modules/Sap/database/migrations/{$file}.php");
+    $migration = $load($name);
+    $later = array_map($load, array_slice(array_keys(VENTAS_ADDED_COLUMNS), array_search($name, array_keys(VENTAS_ADDED_COLUMNS), true) + 1));
+    $listing = fn (string $table): array => Schema::connection('ventas')->getColumnListing($table);
 
     // The first query of a test migrates the test databases (LazilyRefreshDatabase),
     // so it must run here and not inside usingConnection, which would migrate
     // with ventas as the default connection (on MySQL it then finds its tables).
     $full = $listing('v_ventas');
 
-    // Roll back in order: familia_gsp and codigo_envio go first, as migrate:rollback would.
-    DB::usingConnection('ventas', fn () => $latest->down());
-    DB::usingConnection('ventas', fn () => $later->down());
+    // Roll back in order: the later migrations go first, as migrate:rollback would.
+    foreach (array_reverse($later) as $step) {
+        DB::usingConnection('ventas', fn () => $step->down());
+    }
+
     $before = $listing('v_ventas');
+    $added = VENTAS_ADDED_COLUMNS[$name];
 
     DB::usingConnection('ventas', fn () => $migration->down());
 
-    expect($listing('ventas'))->not->toContain('kilos')
-        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -1));
+    expect(array_intersect($listing('ventas'), $added))->toBe([])
+        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -count($added)));
 
     DB::usingConnection('ventas', fn () => $migration->up());
 
     expect($listing('v_ventas'))->toBe($before);
 
     // Leave the schema as the migrations left it: DDL commits on MySQL.
-    DB::usingConnection('ventas', fn () => $later->up());
-    DB::usingConnection('ventas', fn () => $latest->up());
+    foreach ($later as $step) {
+        DB::usingConnection('ventas', fn () => $step->up());
+    }
 
     expect($listing('v_ventas'))->toBe($full);
-});
+})->with(array_keys(VENTAS_ADDED_COLUMNS));
 
 it('keeps one row per company, part, entry and line in CUENTAS_POR_PAGAR', function (Part $part) {
     $table = DB::connection('cartera')->table($part->table());

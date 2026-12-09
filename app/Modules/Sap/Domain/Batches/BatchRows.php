@@ -11,7 +11,8 @@ use App\Modules\Sap\Domain\Values\SapTime;
  * Checks and normalizes the rows of a batch (docs/contrato-robot.md,
  * section 4.2). Columns may come in any order but must be exactly the
  * part's, without repeats, except an omittable column (ganancia_bruta of
- * VENTAS, kilos, codigo_envio and familia_gsp of VENTAS, contacto_principal and
+ * VENTAS, kilos, codigo_envio, familia_gsp, entrega and unidad_medida of
+ * VENTAS, contacto_principal and
  * tipo_documento of partners, telefono_2 of contacts), which
  * the header may leave out; rows come back as lists in the
  * part's column order, with text trimmed, times in the app timezone and
