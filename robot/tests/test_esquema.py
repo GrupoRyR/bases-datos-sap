@@ -18,6 +18,7 @@ from esquema import (
     MONTO,
     PARTES,
     TEXTO,
+    Columna,
     ColumnasInesperadas,
     LlaveRepetida,
     ValorInvalido,
@@ -31,7 +32,7 @@ SOCIO = [
     "codigo", "nombre", "nombre_extranjero", "nit", "grupo_codigo", "vendedor_codigo",
     "condicion_pago_codigo", "lista_precios_codigo", "telefono", "telefono_2", "celular",
     "correo", "ciudad", "limite_credito", "socio_vinculado", "activo",
-    "actualizado_en_sap", "creado_en_sap", "contacto_principal",
+    "actualizado_en_sap", "creado_en_sap", "contacto_principal", "tipo_documento",
 ]
 COLUMNAS = {
     "clientes": SOCIO,
@@ -72,6 +73,7 @@ COLUMNAS = {
         "oc_cliente", "ciudad_envio", "direccion_envio", "marca", "familia", "codigo_articulo",
         "descripcion", "cantidad", "costo_unitario", "costo_total", "precio_lista",
         "precio_unitario", "total", "iva", "ganancia_bruta", "moneda", "trm", "comentarios",
+        "kilos", "codigo_envio",
     ],
     # Contrato §11.2, en ese orden.
     "pedidos": [
@@ -164,13 +166,15 @@ MODOS = {
 CONJUNTOS = {"cartera": "CARTERA", "ventas": "VENTAS", "pedidos": "PEDIDOS",
              **{p: "PRODUCCION" for p in PRODUCCION}}
 MAESTROS = [p for p in COLUMNAS if p not in CONJUNTOS]
+CUENTAS_POR_PAGAR = ("cuentas_por_pagar", "saldos_favor")
 
 
 def test_estan_todas_las_partes_del_contrato():
-    assert list(PARTES) == list(COLUMNAS)
+    # CUENTAS_POR_PAGAR (§14) va al final; sus columnas las revisa test_cuentas_por_pagar.py.
+    assert list(PARTES) == [*COLUMNAS, *CUENTAS_POR_PAGAR]
     assert esquema.PARTES_POR_CONJUNTO == {
         "MAESTROS": tuple(MAESTROS), "CARTERA": ("cartera",), "VENTAS": ("ventas",),
-        "PEDIDOS": ("pedidos",), "PRODUCCION": PRODUCCION,
+        "PEDIDOS": ("pedidos",), "PRODUCCION": PRODUCCION, "CUENTAS_POR_PAGAR": CUENTAS_POR_PAGAR,
     }
     assert esquema.SOCIOS == ("clientes", "proveedores")
     assert esquema.HIJAS_DE_SOCIO == ("direcciones", "contactos")
@@ -221,6 +225,7 @@ def test_ventas_usa_las_etiquetas_del_gestor():
         "cantidad": "Cantidad", "costo_unitario": "Costo unitario", "costo_total": "Costo total",
         "precio_lista": "Precio lista", "precio_unitario": "Precio unitario", "total": "Total",
         "iva": "IVA", "ganancia_bruta": "Ganancia bruta", "moneda": "Moneda", "trm": "TRM", "comentarios": "Comentarios",
+        "kilos": "Kilos", "codigo_envio": "Código envío",
     }
 
 
@@ -291,7 +296,7 @@ def test_tipos_de_ventas():
     tipos = _tipos("ventas")
     enteros = {"tipo_objeto", "doc_entry", "numero_documento", "linea", "slp_code"}
     fechas = {"fecha_documento", "fecha_contabilizacion"}
-    cantidades = {"cantidad", "trm"}
+    cantidades = {"cantidad", "trm", "kilos"}
     montos = {"costo_unitario", "costo_total", "precio_lista", "precio_unitario", "total", "iva",
               "ganancia_bruta"}
     for nombre, tipo in tipos.items():
@@ -381,6 +386,7 @@ def test_partes_por_solicitud_segun_contrato_7_1():
         ("VENTAS", None): ("ventas",),
         ("PEDIDOS", None): ("pedidos",),
         ("PRODUCCION", None): PRODUCCION,
+        ("CUENTAS_POR_PAGAR", None): CUENTAS_POR_PAGAR,
         ("MAESTROS", None): tuple(MAESTROS),
         ("MAESTROS", "clientes"): ("clientes", "direcciones", "contactos"),
         ("MAESTROS", "proveedores"): ("proveedores", "direcciones", "contactos"),
@@ -446,6 +452,33 @@ def test_ventas_ganancia_bruta_es_un_monto_con_signo_de_nota_credito():
     posicion = PARTES["ventas"].nombres.index("ganancia_bruta")
     assert [f[posicion] for f in listas] == ["1234.50", "-1234.50", None]
     assert posicion == PARTES["ventas"].nombres.index("iva") + 1
+
+
+def test_ventas_kilos_es_la_penultima_columna_una_cantidad_opcional_con_signo():
+    # Contrato §10: kilos va antes de codigo_envio, con hasta 6 decimales y el signo de
+    # cantidad; puede llegar null (Segurex, o una línea sin artículo o sin NumInSale).
+    ventas = PARTES["ventas"]
+    assert ventas.columnas[-2] == Columna("Kilos", "kilos", CANTIDAD)
+    assert len(ventas.columnas) == 37
+    alias = [c.hana for c in ventas.columnas]
+    filas = [
+        fila("ventas", 1, kilos=Decimal("3")),
+        fila("ventas", 2, kilos=Decimal("-1.2345675")),  # nota crédito
+        fila("ventas", 3, kilos=None),
+    ]
+    listas = preparar_filas(ventas, alias, [[f[a] for a in alias] for f in filas])
+    assert [f[-2] for f in listas] == ["3.000000", "-1.234568", None]
+
+
+def test_ventas_codigo_envio_es_la_ultima_columna_un_texto_opcional():
+    # Contrato §10: codigo_envio (ShipToCode) va de último, en las dos empresas; puede llegar
+    # null si el documento no tiene dirección de envío. La API lo corta a 50 caracteres.
+    ventas = PARTES["ventas"]
+    assert ventas.columnas[-1] == Columna("Código envío", "codigo_envio", TEXTO)
+    alias = [c.hana for c in ventas.columnas]
+    filas = [fila("ventas", 1, codigo_envio="  CEDI NORTE "), fila("ventas", 2, codigo_envio=None)]
+    listas = preparar_filas(ventas, alias, [[f[a] for a in alias] for f in filas])
+    assert [f[-1] for f in listas] == ["CEDI NORTE", None]
 
 
 def test_ventas_con_llave_repetida_falla():

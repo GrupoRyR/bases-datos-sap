@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import csv
+import logging
+import re
+import sqlite3
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import diagnostico
 import esquema
 import extraccion
+import fake_hana
 from fake_hana import fila, revisar_fases
 
 
@@ -34,8 +39,11 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert fallos == []
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
-    partes = [*esquema.PARTES, "listas_precios"]
-    # PRODUCCION es solo de SGX (contrato §12): Derivados no la consulta.
+    partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
+              "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
+              "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
+              "produccion_fechas", "produccion_fecha_real"]
+    # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
         if emp == "SGX" or not p.startswith("produccion_")
@@ -183,3 +191,1153 @@ def test_retencion_de_90_dias(escenario):
     vieja.write_text("x", encoding="utf-8")
     _correr(e, ("SGX",))
     assert not vieja.exists()
+
+
+FECHAS = "diagnostico/produccion_fechas"
+
+
+def _textos_del_log(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_fechas_de_produccion_solo_en_segurex_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    assert [x.tipo for x in e.hana.de("SGX", parte=FECHAS)] == ["todo"]
+    assert not e.hana.de("SDC", parte=FECHAS)
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fechas" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+        "relacion;documentos", "igual;4", "un_dia_antes;21",
+    ]
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "produccion_fechas").exists()
+    fechas = _fila(_resumen(e), "SGX", "produccion_fechas")
+    assert (fechas["conjunto"], fechas["filas"], fechas["conteo_sap"], fechas["error"]) == (
+        "DIAGNOSTICO", "2", "", "")
+    # El caso sin documentos sale en 0; solo conteos, nunca cantidades ni artículos.
+    assert ("Fechas de producción SGX (entradas de producto terminado creadas en los últimos 30 días): "
+            "igual=4, un_dia_antes=21, otra=0.") in _textos_del_log(caplog)
+    assert not [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SDC")]
+    revisar_fases(e.linea)
+
+
+def test_fechas_de_produccion_que_fallan_quedan_en_el_resumen_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", FECHAS))
+    e.hana.texto_de_falla = "invalid column name 'CreateDate'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX produccion_fechas: Error ejecutando la consulta "
+                                      "'SGX produccion_fechas'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    fechas = _fila(resumen, "SGX", "produccion_fechas")
+    assert fechas["filas"] == "" and fechas["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fechas").exists()
+    assert _fila(resumen, "SGX", "listas_precios")["error"] == ""
+    assert _fila(resumen, "SGX", "produccion_terminado")["error"] == ""
+    assert not [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SGX (")]
+
+
+# --- produccion_fecha_real: ¿BEAS guarda la fecha real del trabajo? (ticket 20261201-panel-001)
+
+FECHA_REAL = "diagnostico/produccion_fecha_real"
+CONSULTAS = Path(__file__).resolve().parent.parent / "queries" / "diagnostico"
+SQL_FECHA_REAL = CONSULTAS / "produccion_fecha_real.sql"
+CONTEXTO_FECHA_REAL = "frente al DocDate de las entradas de producto terminado creadas en los últimos 30 días"
+
+
+def _lineas_fecha_real(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Fecha real de producción")]
+
+
+def test_fecha_real_de_produccion_solo_en_segurex_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    assert [x.tipo for x in e.hana.de("SGX", parte=FECHA_REAL)] == ["todo"]
+    assert not e.hana.de("SDC", parte=FECHA_REAL)
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fecha_real" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+        "fuente;relacion;documentos",
+        "arbzeit_docdate;igual;23", "arbzeit_docdate;sin_dato;2",
+        "arbzeit_fin;despues;5", "arbzeit_fin;igual;18", "arbzeit_fin;sin_dato;2",
+        "arbzeit_inicio;antes_mas;3", "arbzeit_inicio;sin_dato;2", "arbzeit_inicio;un_dia_antes;20",
+        "oign_taxdate;igual;25",
+    ]
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "produccion_fecha_real").exists()
+    real = _fila(_resumen(e), "SGX", "produccion_fecha_real")
+    assert (real["conjunto"], real["filas"], real["conteo_sap"], real["error"]) == ("DIAGNOSTICO", "9", "", "")
+    # Una línea por fuente, en orden fijo; la combinación sin documentos sale en 0.
+    assert _lineas_fecha_real(caplog) == [
+        f"Fecha real de producción SGX, oign_taxdate ({CONTEXTO_FECHA_REAL}): "
+        "igual=25, un_dia_antes=0, antes_mas=0, despues=0, sin_dato=0.",
+        f"Fecha real de producción SGX, arbzeit_inicio ({CONTEXTO_FECHA_REAL}): "
+        "igual=0, un_dia_antes=20, antes_mas=3, despues=0, sin_dato=2.",
+        f"Fecha real de producción SGX, arbzeit_fin ({CONTEXTO_FECHA_REAL}): "
+        "igual=18, un_dia_antes=0, antes_mas=0, despues=5, sin_dato=2.",
+        f"Fecha real de producción SGX, arbzeit_docdate ({CONTEXTO_FECHA_REAL}): "
+        "igual=23, un_dia_antes=0, antes_mas=0, despues=0, sin_dato=2.",
+    ]
+    revisar_fases(e.linea)
+
+
+def test_fecha_real_que_falla_queda_en_el_resumen_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", FECHA_REAL))
+    e.hana.texto_de_falla = "invalid column name 'PostInDocEntry'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX produccion_fecha_real: Error ejecutando la consulta "
+                                      "'SGX produccion_fecha_real'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    real = _fila(resumen, "SGX", "produccion_fecha_real")
+    assert real["filas"] == "" and real["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "produccion_fecha_real").exists()
+    assert _fila(resumen, "SGX", "produccion_fechas")["error"] == ""
+    assert _fila(resumen, "SGX", "produccion_terminado")["error"] == ""
+    assert not _lineas_fecha_real(caplog)
+    assert [t for t in _textos_del_log(caplog) if t.startswith("Fechas de producción SGX (")]
+
+
+def _sin_comentarios(sql: str) -> str:
+    return re.sub(r"--[^\n]*", "", sql)
+
+
+def _lineas_sql(codigo: str) -> list[str]:
+    return [re.sub(r"\s+", " ", x).strip() for x in codigo.splitlines() if x.strip()]
+
+
+def test_fecha_real_trae_solo_fuente_relacion_y_conteo_de_documentos():
+    texto = SQL_FECHA_REAL.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and "PostInDocEntry" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == ["fuente", "relacion", "documentos"]
+    assert 'COUNT(DISTINCT R."doc_entry")' in codigo
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in ("Quantity", "LineTotal", "Dscription", "ItemName", "U_GSP_FAMILIA", "DocTotal",
+                      "MENGE", "KOSTEN", "DisplayName"):
+        assert prohibida not in codigo, prohibida
+    for valor in ("'oign_taxdate'", "'arbzeit_inicio'", "'arbzeit_fin'", "'arbzeit_docdate'",
+                  "'igual'", "'un_dia_antes'", "'antes_mas'", "'despues'", "'sin_dato'"):
+        assert valor in codigo, valor
+    lineas = _lineas_sql(codigo)
+    assert 'LEFT JOIN "BEAS_ARBZEIT" Z ON Z."PostInDocEntry" = E."doc_entry"' in lineas
+    assert 'AND Z."CANCEL" = 0' in lineas
+
+
+def test_fecha_real_usa_las_mismas_entradas_de_produccion_fechas():
+    fechas = _lineas_sql(_sin_comentarios((CONSULTAS / "produccion_fechas.sql").read_text(encoding="utf-8")))
+    desde = fechas.index('FROM "OIGN" G0')
+    hasta = next(i for i in range(desde, len(fechas)) if fechas[i].startswith(")"))
+    filtros = fechas[desde:hasta]
+    assert len(filtros) == 8  # FROM, tres JOIN, WHERE, el grupo y la ventana de CreateDate
+    real = _lineas_sql(_sin_comentarios(SQL_FECHA_REAL.read_text(encoding="utf-8")))
+    for linea in filtros:
+        assert linea in real, linea
+
+
+def _a_sqlite(sql: str) -> str:
+    return re.sub(r"CAST\(([^()]*) AS DATE\)", r"DATE(\1)", sql)
+
+
+def _dias_entre(desde: str | None, hasta: str | None) -> int | None:
+    if desde is None or hasta is None:
+        return None
+    return (date.fromisoformat(hasta) - date.fromisoformat(desde)).days
+
+
+def test_fecha_real_en_sqlite_compara_cada_fuente_con_el_docdate():
+    con = sqlite3.connect(":memory:")
+    con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
+    con.create_function("DAYS_BETWEEN", 2, _dias_entre)
+    hoy = date.fromisoformat(con.execute("SELECT CURRENT_DATE").fetchone()[0])
+
+    def dia(n: int, hora: str = "") -> str:
+        return (hoy - timedelta(days=n)).isoformat() + (f" {hora}" if hora else "")
+
+    con.executescript("""
+        CREATE TABLE "DUMMY" ("X" TEXT); INSERT INTO "DUMMY" VALUES ('X');
+        CREATE TABLE "OITM" ("ItemCode" TEXT, "ItmsGrpCod" INT);
+        CREATE TABLE "OITB" ("ItmsGrpCod" INT, "ItmsGrpNam" TEXT);
+        CREATE TABLE "OIGN" ("DocEntry" INT, "DocDate" TEXT, "TaxDate" TEXT, "CreateDate" TEXT);
+        CREATE TABLE "IGN1" ("DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "U_beas_belnrid" INT);
+        CREATE TABLE "BEAS_ARBZEIT" ("DocDate" TEXT, "ANFZEIT" TEXT, "ENDZEIT" TEXT,
+            "PostInDocEntry" INT, "CANCEL" INT);
+        INSERT INTO "OITB" VALUES (1, 'PRODUCTO TERMINADO SEGUREX'), (2, 'PIEZAS');
+        INSERT INTO "OITM" VALUES ('PT1', 1), ('PZ1', 2);
+    """)
+    con.executemany('INSERT INTO "OIGN" VALUES (?, ?, ?, ?)', [
+        (1, dia(1), dia(1), dia(1)),
+        (2, dia(2), dia(3), dia(2)),
+        (3, dia(5), dia(5), dia(5)),     # sin reportes de tiempo
+        (4, dia(31), dia(31), dia(31)),  # creada antes de la ventana: no cuenta
+        (5, dia(4), dia(4), dia(4)),     # solo piezas: no es producto terminado
+        (6, dia(4), dia(4), dia(4)),     # producto terminado sin OT: no cuenta
+        (7, dia(5), dia(4), dia(5)),     # TaxDate después del DocDate; solo un reporte anulado
+    ])
+    con.executemany('INSERT INTO "IGN1" VALUES (?, ?, ?, ?)', [
+        (1, 0, "PT1", 20), (2, 0, "PT1", 20), (2, 1, "PT1", 21),  # dos líneas: cuenta una vez
+        (3, 0, "PT1", 20), (4, 0, "PT1", 20), (5, 0, "PZ1", 10), (6, 0, "PT1", 0), (7, 0, "PT1", 20),
+    ])
+    con.executemany('INSERT INTO "BEAS_ARBZEIT" VALUES (?, ?, ?, ?, ?)', [
+        (dia(1), dia(2, "07:00:00"), dia(2, "15:00:00"), 1, 0),
+        (dia(1), dia(3, "08:00:00"), dia(2, "10:00:00"), 1, 0),  # empezó dos días antes
+        (dia(0), dia(9, "08:00:00"), dia(0, "10:00:00"), 1, 1),  # anulado: no cuenta
+        (dia(2), dia(3, "22:00:00"), dia(1, "06:00:00"), 2, 0),  # terminó después del DocDate
+        (dia(31), dia(32, "08:00:00"), dia(31, "10:00:00"), 4, 0),
+        (dia(5), dia(5, "08:00:00"), dia(5, "10:00:00"), 7, 1),
+    ])
+    filas = con.execute(_a_sqlite(SQL_FECHA_REAL.read_text(encoding="utf-8"))).fetchall()
+    assert filas == [
+        ("arbzeit_docdate", "igual", 2), ("arbzeit_docdate", "sin_dato", 2),
+        ("arbzeit_fin", "despues", 1), ("arbzeit_fin", "sin_dato", 2), ("arbzeit_fin", "un_dia_antes", 1),
+        ("arbzeit_inicio", "antes_mas", 1), ("arbzeit_inicio", "sin_dato", 2),
+        ("arbzeit_inicio", "un_dia_antes", 1),
+        ("oign_taxdate", "despues", 1), ("oign_taxdate", "igual", 2), ("oign_taxdate", "un_dia_antes", 1),
+    ]
+
+
+# --- cxp_por_cuenta: en qué cuentas están los saldos abiertos de proveedores (las dos empresas)
+
+CXP_POR_CUENTA = "diagnostico/cxp_por_cuenta"
+SQL_CXP_POR_CUENTA = CONSULTAS / "cxp_por_cuenta.sql"
+CONTEXTO_CXP = "líneas abiertas de proveedores, sin filtro de cuentas ni de asientos"
+
+
+def _lineas_cxp(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas por pagar por cuenta")]
+
+
+def test_cxp_por_cuenta_en_las_dos_empresas_con_su_csv_resumen_y_lineas_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CXP_POR_CUENTA)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "cxp_por_cuenta" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            "cuenta;tipo_transaccion;moneda;prefijo;lineas;proveedores;saldo",
+            "22050550;18;LOCAL;PN;40;12;-1500000.00",
+            "22050550;46;LOCAL;PN;31;9;2500000.00",
+            "22050595;30;LOCAL;PN;17;5;-300.00",
+            "22100505;18;USD;PI;3;2;-900.50",
+        ]
+        fila_resumen = _fila(_resumen(e), empresa, "cxp_por_cuenta")
+        assert (fila_resumen["conjunto"], fila_resumen["filas"], fila_resumen["conteo_sap"],
+                fila_resumen["error"]) == ("DIAGNOSTICO", "4", "", "")
+    # Una línea por empresa con cuentas y líneas, en el orden de las cuentas; nunca montos.
+    assert _lineas_cxp(caplog) == [
+        f"Cuentas por pagar por cuenta {empresa} ({CONTEXTO_CXP}): 3 cuentas, 91 líneas "
+        "(22050550=71, 22050595=17, 22100505=3)."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_cxp_por_cuenta_que_falla_queda_en_el_resumen_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SDC", CXP_POR_CUENTA))
+    e.hana.texto_de_falla = "invalid column name 'FCCurrency'"
+    _, fallos = _correr(e)
+    assert fallos == [("DIAGNOSTICO", "SDC cxp_por_cuenta: Error ejecutando la consulta "
+                                      "'SDC cxp_por_cuenta'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    cxp = _fila(resumen, "SDC", "cxp_por_cuenta")
+    assert cxp["filas"] == "" and cxp["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "cxp_por_cuenta").exists()
+    assert _fila(resumen, "SGX", "cxp_por_cuenta")["error"] == ""
+    assert _fila(resumen, "SDC", "listas_precios")["error"] == ""
+    assert _fila(resumen, "SDC", "cuentas_por_pagar")["error"] == ""
+    assert [t.split(" (")[0] for t in _lineas_cxp(caplog)] == ["Cuentas por pagar por cuenta SGX"]
+
+
+def test_cxp_por_cuenta_agrupa_sin_datos_que_identifiquen_y_sin_filtro_de_cuentas():
+    texto = SQL_CXP_POR_CUENTA.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and "FCCurrency" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == [
+        "cuenta", "tipo_transaccion", "moneda", "prefijo", "lineas", "proveedores", "saldo",
+    ]
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in ("CardName", "LicTradNum", "BaseRef", "Ref1", "Ref2", "NumAtCard", "LineMemo"):
+        assert prohibida not in codigo, prohibida
+    # Sin filtro de cuentas ni de asientos: se ven todas las cuentas donde hay saldo abierto.
+    assert not re.search(r'"Account"\s+(NOT\s+)?IN\b', codigo)
+    assert not re.search(r'"TransId"\s*(<>|NOT\s+IN|IN\b)', codigo)
+    lineas = _lineas_sql(codigo)
+    assert "WHERE T1.\"CardType\" = 'S'" in lineas
+    assert 'AND (T0."BalDueDeb" - T0."BalDueCred") <> 0' in lineas
+
+
+def test_cxp_por_cuenta_en_sqlite_agrupa_las_lineas_abiertas_de_proveedores():
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "CardType" TEXT);
+        CREATE TABLE "JDT1" ("TransId" INT, "Line_ID" INT, "ShortName" TEXT, "Account" TEXT,
+            "TransType" TEXT, "FCCurrency" TEXT, "BalDueDeb" REAL, "BalDueCred" REAL);
+        INSERT INTO "OCRD" VALUES ('PN1', 'Uno', 'S'), ('PN2', 'Dos', 'S'), ('PI1', 'Exterior', 'S'),
+            ('EM1', 'Empleado', 'S'), ('C1', 'Cliente', 'C');
+    """)
+    con.executemany('INSERT INTO "JDT1" VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 0, "PN1", "22050550", "18", None, 0, 100.004),
+        (2, 0, "PN2", "22050550", "18", "", 0, 50),          # FCCurrency vacío: moneda local
+        (3, 0, "PN1", "22050550", "18", None, 0, 25),
+        (4, 0, "PN1", "22050550", "46", None, 30, 0),        # pago a cuenta: saldo a favor
+        (5, 0, "PI1", "22100505", "18", "USD", 0, 4000),
+        (6, 0, "PI1", "22050595", "18", "USD", 0, 4000),     # otra cuenta, fuera de las por defecto
+        (7, 0, "EM1", "22050595", "30", None, 0, 10),        # prefijo que la consulta CXP no trae
+        (8, 0, "PN1", "22050550", "18", None, 70, 70),       # cruzada: saldo 0, no cuenta
+        (9, 0, "C1", "13050505", "13", None, 500, 0),        # cliente: no cuenta
+        (10, 0, "PN9", "22050550", "18", None, 0, 5),        # sin socio en OCRD: no cuenta
+    ])
+    filas = con.execute(SQL_CXP_POR_CUENTA.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        ("22050550", "18", "LOCAL", "PN", 3, 2, -175.0),
+        ("22050550", "46", "LOCAL", "PN", 1, 1, 30.0),
+        ("22050595", "18", "USD", "PI", 1, 1, -4000.0),
+        ("22050595", "30", "LOCAL", "EM", 1, 1, -10.0),
+        ("22100505", "18", "USD", "PI", 1, 1, -4000.0),
+    ]
+
+
+# --- cuentas_bancarias: cómo guarda SAP las cuentas de los socios (OCRB), solo conteos
+# (pedido 20261203-tesoreria-008, orden 20261204-bases-sap-030). Las dos empresas.
+
+CUENTAS_BANCARIAS = "diagnostico/cuentas_bancarias"
+CUENTAS_CIFRADAS = "diagnostico/cuentas_bancarias_cifradas"
+SQL_CUENTAS_BANCARIAS = CONSULTAS / "cuentas_bancarias.sql"
+SQL_CUENTAS_CIFRADAS = CONSULTAS / "cuentas_bancarias_cifradas.sql"
+CONTEXTO_CUENTAS = "filas de OCRB por grupo del socio; proveedores activos por prefijo"
+CONTEXTO_CIFRADAS = "filas de OCRB con la columna cifrada no vacía"
+COLUMNAS_CUENTAS = [
+    "grupo", "socios", "socios_con_cuenta", "socios_varias_cuentas", "cuentas", "cuentas_con_numero",
+    "socios_con_defecto", "socios_con_defecto_cifrada",
+]
+# Datos del socio o de la cuenta que nunca salen ni se nombran en el código de las consultas.
+PROHIBIDAS_CUENTAS = ("CardName", "LicTradNum", "BankCode", "BankName", "AcctName", "IBAN", "BIC",
+                      "SwiftNum", "Branch", "UsrNumber")
+
+
+def _lineas_cuentas(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas bancarias")]
+
+
+def test_cuentas_bancarias_en_las_dos_empresas_con_sus_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_BANCARIAS)] == ["todo"]
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_CIFRADAS)] == ["todo"]
+        base = e.csv_dir / "_DIAGNOSTICO" / empresa
+        assert (base / "cuentas_bancarias" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_CUENTAS),
+            "EM;50;45;3;48;48;40;0",
+            "NO_PROVEEDOR;2;2;0;2;2;1;0",
+            "PN;200;150;20;172;170;130;0",
+        ]
+        assert (base / "cuentas_bancarias_cifradas" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            "grupo;cuentas;cuentas_cifradas", "EM;48;0", "NO_PROVEEDOR;2;0", "PN;172;0",
+        ]
+        resumen = _resumen(e)
+        for parte in ("cuentas_bancarias", "cuentas_bancarias_cifradas"):
+            f = _fila(resumen, empresa, parte)
+            assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "3", "", "")
+    # Por empresa: las cuentas por grupo y cuántas tienen la columna cifrada; solo conteos.
+    assert _lineas_cuentas(caplog) == [
+        texto for empresa in ("SGX", "SDC") for texto in (
+            f"Cuentas bancarias {empresa} ({CONTEXTO_CUENTAS}): 222 cuentas (EM=48, NO_PROVEEDOR=2, PN=172).",
+            f"Cuentas bancarias cifradas {empresa} ({CONTEXTO_CIFRADAS}): 0 de 222 cuentas.",
+        )
+    ]
+    revisar_fases(e.linea)
+
+
+def test_columna_cifrada_que_no_existe_no_tumba_los_demas_conteos_de_cuentas(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CUENTAS_CIFRADAS))
+    e.hana.texto_de_falla = "invalid column name 'EnAccount'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX cuentas_bancarias_cifradas: Error ejecutando la consulta "
+                                      "'SGX cuentas_bancarias_cifradas'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    cifradas = _fila(resumen, "SGX", "cuentas_bancarias_cifradas")
+    assert cifradas["filas"] == "" and cifradas["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "cuentas_bancarias_cifradas").exists()
+    assert _fila(resumen, "SGX", "cuentas_bancarias")["error"] == ""
+    assert _fila(resumen, "SGX", "cxp_por_cuenta")["error"] == ""
+    assert [t.split(" (")[0] for t in _lineas_cuentas(caplog)] == ["Cuentas bancarias SGX"]
+
+
+def _revisar_solo_conteos(ruta: Path, columnas: list[str]) -> str:
+    texto = ruta.read_text(encoding="utf-8")
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == columnas
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in PROHIBIDAS_CUENTAS:
+        assert prohibida not in codigo, prohibida
+    # El código del socio y el número solo se usan adentro; afuera, solo el grupo y conteos.
+    assert '"CardCode"' not in afuera.group(1) and '"Account"' not in afuera.group(1)
+    return texto
+
+
+def test_cuentas_bancarias_solo_cuentan_y_no_tocan_la_columna_cifrada_de_ocrb():
+    texto = _revisar_solo_conteos(SQL_CUENTAS_BANCARIAS, COLUMNAS_CUENTAS)
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and '"Account"' in encabezado
+    # La columna cifrada de OCRB va aparte: si su nombre no es ese, esta consulta igual sale.
+    assert "EnAccount" not in _sin_comentarios(texto)
+    lineas = _lineas_sql(_sin_comentarios(texto))
+    assert "WHERE T0.\"CardType\" = 'S'" in lineas
+
+
+def test_cuentas_bancarias_cifradas_solo_cuentan():
+    texto = _revisar_solo_conteos(SQL_CUENTAS_CIFRADAS, ["grupo", "cuentas", "cuentas_cifradas"])
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and '"EnAccount"' in encabezado
+
+
+def _sap_de_cuentas_en_sqlite() -> sqlite3.Connection:
+    """Socios y cuentas inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "CardType" TEXT, "validFor" TEXT,
+            "frozenFor" TEXT, "DflAccount" TEXT, "EnDflAccnt" TEXT);
+        CREATE TABLE "OCRB" ("AbsEntry" INT, "CardCode" TEXT, "BankCode" TEXT, "Account" TEXT,
+            "EnAccount" TEXT);
+    """)
+    con.executemany('INSERT INTO "OCRD" VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        ("EM1", "Empleado uno", "S", "Y", "N", "cta-em1", None),
+        ("EM2", "Empleado dos", "S", "Y", "N", None, None),        # sin cuentas
+        ("PN1", "Nacional", "S", "Y", "N", "", "cifrado-pn1"),     # por defecto solo cifrada
+        ("PE1", "Exterior", "S", "Y", "N", None, None),
+        ("PI1", "Otro prefijo", "S", "Y", "N", None, None),
+        ("PN2", "Inactivo", "S", "N", "N", "cta-pn2", None),       # validFor = 'N'
+        ("PN3", "Congelado", "S", "Y", "Y", None, None),           # frozenFor = 'Y'
+        ("C1", "Cliente", "C", "Y", "N", "cta-c1", None),
+    ])
+    con.executemany('INSERT INTO "OCRB" VALUES (?, ?, ?, ?, ?)', [
+        (1, "EM1", "B1", "cta-em1", None),
+        (2, "EM1", "B2", "cta-em1-b", None),                       # EM1 tiene dos
+        (3, "PN1", "B1", "", "cifrado-pn1"),                        # número vacío, cifrado lleno
+        (4, "PE1", "B3", "   ", None),                              # número en blanco
+        (5, "PI1", "B1", "cta-pi1", None),
+        (6, "PN2", "B1", "cta-pn2", None),
+        (7, "C1", "B2", "cta-c1", None),                            # cliente
+        (8, "ZZ9", "B2", "cta-zz9", None),                          # código sin socio en OCRD
+    ])
+    return con
+
+
+def test_cuentas_bancarias_en_sqlite_cuentan_por_grupo_del_socio():
+    con = _sap_de_cuentas_en_sqlite()
+    filas = con.execute(SQL_CUENTAS_BANCARIAS.read_text(encoding="utf-8")).fetchall()
+    # grupo, socios, con cuenta, varias cuentas, cuentas, con número, con defecto, defecto cifrada
+    assert filas == [
+        ("EM", 2, 1, 1, 2, 2, 1, 0),
+        ("INACTIVO", 2, 1, 0, 1, 1, 1, 0),
+        ("NO_PROVEEDOR", 2, 2, 0, 2, 2, 1, 0),
+        ("OTRO", 1, 1, 0, 1, 1, 0, 0),
+        ("PE", 1, 1, 0, 1, 0, 0, 0),
+        ("PN", 1, 1, 0, 1, 0, 0, 1),
+    ]
+    # Todas las filas de OCRB caen en algún grupo.
+    assert sum(f[4] for f in filas) == 8
+
+
+def test_cuentas_bancarias_cifradas_en_sqlite_cuentan_por_grupo_del_socio():
+    con = _sap_de_cuentas_en_sqlite()
+    filas = con.execute(SQL_CUENTAS_CIFRADAS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        ("EM", 2, 0), ("INACTIVO", 1, 0), ("NO_PROVEEDOR", 2, 0), ("OTRO", 1, 0), ("PE", 1, 0), ("PN", 1, 1),
+    ]
+
+
+def test_respuesta_inesperada_de_cuentas_queda_en_su_parte_y_produccion_sigue(escenario, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    # cuentas_bancarias responde con otro nombre de columna; la cifrada, con un conteo que no es número.
+    columnas_reales = fake_hana.columnas_select
+    texto_cuentas = e.hana.otras[CUENTAS_BANCARIAS]
+
+    def columnas_cambiadas(sql: str) -> list[str]:
+        columnas = columnas_reales(sql)
+        return ["filas_ocrb" if c == "cuentas" else c for c in columnas] if sql == texto_cuentas else columnas
+
+    monkeypatch.setattr(fake_hana, "columnas_select", columnas_cambiadas)
+    for f in e.hana.archivo["SGX"][CUENTAS_CIFRADAS]:
+        f["cuentas_cifradas"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [
+        ("DIAGNOSTICO", "SGX cuentas_bancarias"), ("DIAGNOSTICO", "SGX cuentas_bancarias_cifradas"),
+    ]
+    resumen = _resumen(e)
+    for parte in ("cuentas_bancarias", "cuentas_bancarias_cifradas"):
+        assert _fila(resumen, "SGX", parte)["error"] != ""
+    # Lo que viene después en la misma empresa igual corre y sale bien.
+    for parte in ("produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert e.hana.de("SGX", parte=FECHAS) and e.hana.de("SGX", parte=FECHA_REAL)
+    assert not _lineas_cuentas(caplog)
+
+
+# --- cuentas_empleados: cómo están las cuentas de los empleados en OHEM, solo conteos
+# (pedido 20261203-tesoreria-008, orden 20261204-bases-sap-031). Las dos empresas.
+
+CUENTAS_EMPLEADOS = "diagnostico/cuentas_empleados"
+SQL_CUENTAS_EMPLEADOS = CONSULTAS / "cuentas_empleados.sql"
+COLUMNAS_EMPLEADOS = [
+    "empleados", "activos", "retirados", "con_cuenta", "con_cuenta_cifrada", "con_banco",
+    "con_bplink", "bplink_proveedor_em", "bplink_otro_socio", "bplink_sin_socio",
+    "con_codigo_hbt", "codigo_hbt_proveedor_em", "codigo_hbt_otro_socio", "codigo_hbt_sin_socio",
+    "proveedores_em_activos", "proveedores_em_sin_empleado",
+]
+# Datos personales de OHEM que la consulta no nombra ni para unir.
+PROHIBIDAS_EMPLEADOS = ("govID", "EnGovID", "passportNo", "salary", "firstName", "middleName", "lastName",
+                        "homeTel", "mobile", "email", "birthDate", "homeStreet", "CardName")
+
+
+def _lineas_empleados(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith("Cuentas de empleados")]
+
+
+def test_cuentas_empleados_en_las_dos_empresas_con_su_csv_resumen_y_conteos_en_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CUENTAS_EMPLEADOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "cuentas_empleados" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_EMPLEADOS), "120;95;25;90;0;88;30;28;1;1;40;35;3;2;60;20",
+        ]
+        f = _fila(_resumen(e), empresa, "cuentas_empleados")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "1", "", "")
+    assert _lineas_empleados(caplog) == [
+        f"Cuentas de empleados {empresa} (OHEM, solo conteos): empleados=120, activos=95, retirados=25, "
+        "con_cuenta=90, con_cuenta_cifrada=0, con_banco=88, con_bplink=30, bplink_proveedor_em=28, "
+        "bplink_otro_socio=1, bplink_sin_socio=1, con_codigo_hbt=40, codigo_hbt_proveedor_em=35, "
+        "codigo_hbt_otro_socio=3, codigo_hbt_sin_socio=2, proveedores_em_activos=60, "
+        "proveedores_em_sin_empleado=20."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_cuentas_empleados_que_fallan_quedan_en_el_resumen_y_produccion_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CUENTAS_EMPLEADOS))
+    e.hana.texto_de_falla = "invalid column name 'EnBnkAcct'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX cuentas_empleados: Error ejecutando la consulta "
+                                      "'SGX cuentas_empleados'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "cuentas_empleados")["error"].startswith("Error ejecutando la consulta")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "cuentas_empleados").exists()
+    for parte in ("cuentas_bancarias", "produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_empleados(caplog)
+
+
+def test_cuentas_empleados_inesperada_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][CUENTAS_EMPLEADOS][0]["empleados"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX cuentas_empleados")]
+    assert _fila(_resumen(e), "SGX", "produccion_fecha_real")["error"] == ""
+    assert not _lineas_empleados(caplog)
+
+
+def test_cuentas_empleados_solo_cuentan_y_no_nombran_datos_personales():
+    texto = SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == COLUMNAS_EMPLEADOS
+    assert not re.search(r"SELECT\s+\*", codigo)
+    # Ni para unir: la cédula y su versión cifrada no aparecen en ninguna parte del archivo.
+    assert not re.search(r"govID", texto, re.IGNORECASE)
+    for prohibida in PROHIBIDAS_EMPLEADOS:
+        assert not re.search(rf"\b{prohibida}\b", codigo), prohibida
+    for columna in ('"bankAcount"', '"bankCode"', '"EnBnkAcct"', '"BPLink"', '"U_HBT_CardCode"', '"CardCode"'):
+        assert columna not in afuera.group(1), columna
+
+
+def test_cuentas_empleados_en_sqlite_cuentan_sin_sacar_valores():
+    """Empleados y socios inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT);
+        CREATE TABLE "OHEM" ("empID" INT, "Active" TEXT, "termDate" TEXT, "bankCode" TEXT,
+            "bankBranch" TEXT, "bankAcount" TEXT, "EnBnkAcct" TEXT, "BPLink" TEXT, "U_HBT_CardCode" TEXT);
+    """)
+    con.executemany('INSERT INTO "OCRD" VALUES (?, ?, ?, ?)', [
+        ("EM1", "S", "Y", "N"), ("EM2", "S", "Y", "N"), ("EM3", "S", "Y", "N"),  # EM3: sin empleado
+        ("EM4", "S", "N", "N"),                                                  # inactivo: no cuenta
+        ("PN1", "S", "Y", "N"), ("EMC", "C", "Y", "N"),                          # otro socio
+    ])
+    con.executemany('INSERT INTO "OHEM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, "Y", None, "B1", "S1", "cta-1", None, "EM1", "EM1"),
+        (2, "Y", None, "", None, "  ", "cifrado-2", "PN1", None),     # cuenta en blanco, cifrada llena
+        (3, "N", "2026-01-31", "B2", None, "cta-3", None, None, "EM2"),
+        (4, "Y", None, None, None, None, None, "ZZ9", "EMC"),          # BPLink sin socio; código a un cliente
+        (5, "N", None, "B1", None, "cta-5", None, "", "  "),           # inactivo sin fecha de retiro
+    ])
+    filas = con.execute(SQL_CUENTAS_EMPLEADOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [(5, 3, 1, 3, 1, 3, 3, 1, 1, 1, 3, 2, 1, 0, 3, 1)]
+
+
+# --- ventas_vs_reporte y ciudad_envio (orden 20261204-bases-sap-036, pedidos panel-004 y 005)
+
+VENTAS_VS_REPORTE = "diagnostico/ventas_vs_reporte"
+CIUDAD_ENVIO = "diagnostico/ciudad_envio"
+SQL_VENTAS_VS_REPORTE = CONSULTAS / "ventas_vs_reporte.sql"
+SQL_CIUDAD_ENVIO = CONSULTAS / "ciudad_envio.sql"
+COLUMNAS_VENTAS_VS_REPORTE = [
+    "mes", "canal", "lineas", "total_robot", "lineas_sin_fila_en_reporte", "total_robot_sin_fila_en_reporte",
+    "lineas_repetidas_en_reporte", "total_extra_por_repeticion", "total_formula_reporte", "filas_reporte",
+    "total_reporte", "lineas_solo_impuesto", "total_formula_solo_impuesto", "lineas_sin_fila_servicio",
+    "total_robot_sin_fila_servicio",
+]
+COLUMNAS_CIUDAD_ENVIO = [
+    "tipo", "documentos", "con_fila_direccion", "con_citys", "con_municipio", "municipio_con_nombre",
+    "citys_igual_municipio",
+]
+# Datos de clientes, documentos o artículos que nunca salen de estas dos consultas.
+PROHIBIDAS_VENTAS = ('"CardName"', '"LicTradNum"', '"DocNum"', '"NumAtCard"', '"Address2"', '"Comments"',
+                     '"Dscription"')
+
+
+def _lineas_con(caplog, inicio: str) -> list[str]:
+    return [t for t in _textos_del_log(caplog) if t.startswith(inicio)]
+
+
+def test_ventas_vs_reporte_y_ciudad_envio_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        for clave in (VENTAS_VS_REPORTE, CIUDAD_ENVIO):
+            assert [x.tipo for x in e.hana.de(empresa, parte=clave)] == ["todo"]
+        base = e.csv_dir / "_DIAGNOSTICO" / empresa
+        assert (base / "ventas_vs_reporte" / "2026-10-26_0200.csv").read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_VENTAS_VS_REPORTE),
+            "2026-10;CONS. INSTITUCIONAL;120;887000.00;3;1000.00;15;460000.00;887000.00;132;1346000.00;"
+            "2;300.00;1;-800.00",
+            "2026-10;DISTRIBUCION;900;1626000.00;10;500.00;40;136500.00;1626000.00;930;1762000.00;"
+            "0;0.00;4;-200.00",
+        ]
+        assert (base / "ciudad_envio" / "2026-10-26_0200.csv").read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_CIUDAD_ENVIO), "factura;500;480;0;470;465;0", "nota_credito;40;38;0;30;30;0",
+        ]
+        resumen = _resumen(e)
+        for parte in ("ventas_vs_reporte", "ciudad_envio"):
+            f = _fila(resumen, empresa, parte)
+            assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "2", "", "")
+    assert _lineas_con(caplog, "Ventas frente al reporte") == [
+        f"Ventas frente al reporte VENTAS_DETALLADAS {empresa} (por mes de DocDate y canal): 1 meses; "
+        "robot=2513000.00; reporte=3108000.00; fuera del reporte=1500.00; extra por filas repetidas=596500.00; "
+        "solo impuesto (fórmula del reporte)=300.00; fuera del reporte de documentos de servicio=-1000.00."
+        for empresa in ("SGX", "SDC")
+    ]
+    assert _lineas_con(caplog, "Ciudad de envío") == [
+        texto for empresa in ("SGX", "SDC") for texto in (
+            f"Ciudad de envío {empresa}, factura: documentos=500, con_fila_direccion=480, con_citys=0, "
+            "con_municipio=470, municipio_con_nombre=465, citys_igual_municipio=0.",
+            f"Ciudad de envío {empresa}, nota_credito: documentos=40, con_fila_direccion=38, con_citys=0, "
+            "con_municipio=30, municipio_con_nombre=30, citys_igual_municipio=0.",
+        )
+    ]
+    revisar_fases(e.linea)
+
+
+def test_ventas_vs_reporte_que_falla_queda_en_su_parte_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", VENTAS_VS_REPORTE))
+    e.hana.archivo["SGX"][CIUDAD_ENVIO][0]["documentos"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [
+        ("DIAGNOSTICO", "SGX ventas_vs_reporte"), ("DIAGNOSTICO", "SGX ciudad_envio"),
+    ]
+    resumen = _resumen(e)
+    for parte in ("produccion_fechas", "produccion_fecha_real", "cuentas_empleados"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Ventas frente al reporte")
+    assert not _lineas_con(caplog, "Ciudad de envío")
+
+
+def _afuera(ruta: Path) -> tuple[str, str]:
+    texto = ruta.read_text(encoding="utf-8")
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    return codigo, afuera.group(1)
+
+
+def test_ventas_vs_reporte_solo_suma_por_mes_y_canal():
+    texto = SQL_VENTAS_VS_REPORTE.read_text(encoding="utf-8")
+    assert "VALIDAR CON DATOS REALES" in texto.split("SELECT")[0]
+    assert "VENTAS_DETALLADAS" in texto.split("SELECT")[0]
+    codigo, afuera = _afuera(SQL_VENTAS_VS_REPORTE)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_VENTAS_VS_REPORTE
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in PROHIBIDAS_VENTAS:
+        assert prohibida not in codigo, prohibida
+    # Fuera del mes y el canal, cada columna es una suma o un conteo.
+    elementos = _elementos(afuera)
+    assert elementos[:2] == ['R."mes" AS "mes"', 'R."canal" AS "canal"']
+    assert all(e.startswith(("COUNT(", "SUM(", "ROUND(SUM(")) for e in elementos[2:])
+    # Las mismas uniones que repiten o quitan filas en el reporte: direcciones de envío y lista pública.
+    lineas = _lineas_sql(codigo)
+    assert "WHERE C.\"AdresType\" = 'S'" in lineas
+    assert "WHERE O.\"ListName\" = 'LISTA PUBLICO'" in lineas
+    assert 'GROUP BY R."mes", R."canal"' in lineas
+
+
+def test_ciudad_envio_solo_cuenta_por_tipo_de_documento():
+    texto = SQL_CIUDAD_ENVIO.read_text(encoding="utf-8")
+    assert "VALIDAR CON DATOS REALES" in texto.split("SELECT")[0]
+    codigo, afuera = _afuera(SQL_CIUDAD_ENVIO)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_CIUDAD_ENVIO
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in PROHIBIDAS_VENTAS:
+        assert prohibida not in codigo, prohibida
+    # Fuera del tipo de documento, cada columna es un conteo: ninguna ciudad sale como valor.
+    assert all(e.startswith(("COUNT(", "SUM(")) for e in _elementos(afuera)[1:])
+    assert _elementos(afuera)[0] == 'D."tipo" AS "tipo"'
+
+
+def _elementos(select: str) -> list[str]:
+    """Los elementos de un SELECT, separados por las comas de afuera de los paréntesis."""
+    elementos, actual, nivel = [], "", 0
+    for caracter in select:
+        nivel += {"(": 1, ")": -1}.get(caracter, 0)
+        if caracter == "," and nivel == 0:
+            elementos.append(re.sub(r"\s+", " ", actual).strip())
+            actual = ""
+        else:
+            actual += caracter
+    return [*elementos, re.sub(r"\s+", " ", actual).strip()]
+
+
+def _sqlite_con_fechas() -> tuple[sqlite3.Connection, date]:
+    con = sqlite3.connect(":memory:")
+    con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
+    con.create_function("DAYOFMONTH", 1, lambda d: date.fromisoformat(d).day)
+
+    def mas_meses(d: str, n: int) -> str:
+        dia = date.fromisoformat(d)
+        meses = dia.year * 12 + dia.month - 1 + n
+        return date(meses // 12, meses % 12 + 1, 1).isoformat() if dia.day == 1 else dia.isoformat()
+
+    con.create_function("ADD_MONTHS", 2, mas_meses)
+    con.create_function("TO_VARCHAR", 2, lambda d, formato: d[:7])
+    hoy = date.fromisoformat(con.execute("SELECT CURRENT_DATE").fetchone()[0])
+    return con, hoy
+
+
+def test_ventas_vs_reporte_en_sqlite_explica_la_diferencia_por_filas_repetidas_y_excluidas():
+    """Clientes, artículos y documentos inventados: ningún valor viene de SAP."""
+    con, hoy = _sqlite_con_fechas()
+    viejo = (hoy - timedelta(days=500)).isoformat()
+    con.executescript("""
+        CREATE TABLE "OCRG" ("GroupCode" INT, "GroupName" TEXT);
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardName" TEXT, "GroupCode" INT);
+        CREATE TABLE "CRD1" ("CardCode" TEXT, "Address" TEXT, "AdresType" TEXT);
+        CREATE TABLE "OSLP" ("SlpCode" INT, "SlpName" TEXT);
+        CREATE TABLE "OITM" ("ItemCode" TEXT);
+        CREATE TABLE "OPLN" ("ListNum" INT, "ListName" TEXT);
+        CREATE TABLE "ITM1" ("ItemCode" TEXT, "PriceList" INT, "Price" REAL);
+        INSERT INTO "OCRG" VALUES (1, 'INSTITUCIONAL'), (2, 'DISTRIBUCION');
+        INSERT INTO "OCRD" VALUES ('C1', 'Obra', 1), ('C2', 'Dist', 2), ('C3', 'Sin envio', 2);
+        INSERT INTO "CRD1" VALUES ('C1', 'Obra 1', 'S'), ('C1', 'Obra 2', 'S'), ('C1', 'Fact', 'B'),
+            ('C2', 'Bodega', 'S'), ('C3', 'Fact', 'B');
+        INSERT INTO "OSLP" VALUES (1, 'V1');
+        INSERT INTO "OITM" VALUES ('A1'), ('A2');
+        INSERT INTO "OPLN" VALUES (1, 'LISTA PUBLICO'), (2, 'OTRA');
+        INSERT INTO "ITM1" VALUES ('A1', 1, 100), ('A1', 2, 90), ('A2', 2, 30);
+    """)
+    for doc, lin in (("OINV", "INV1"), ("ORIN", "RIN1")):
+        con.execute(f'CREATE TABLE "{doc}" ("DocEntry" INT, "DocNum" INT, "DocDate" TEXT, "CardCode" TEXT, '
+                    '"SlpCode" INT, "DiscPrcnt" REAL, "DocCur" TEXT, "DocRate" REAL, "DocType" TEXT)')
+        con.execute(f'CREATE TABLE "{lin}" ("DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "Quantity" REAL, '
+                    '"Price" REAL, "PriceBefDi" REAL, "DiscPrcnt" REAL, "LineTotal" REAL, "TaxOnly" TEXT)')
+    h = hoy.isoformat()
+    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 101, h, "C1", 1, 10, "COP", 1, "I"),    # cliente con dos direcciones de envío: sale dos veces
+        (2, 102, h, "C2", 1, 0, "COP", 1, "I"),
+        (3, 103, h, "C3", 1, 0, "COP", 1, "I"),     # cliente sin dirección de envío: no sale
+        (4, 104, viejo, "C2", 1, 0, "COP", 1, "I"),  # fuera de la ventana
+    ])
+    con.executemany('INSERT INTO "INV1" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 0, "A1", 2, 90, 100, 10, 180, "N"),
+        (2, 0, "A1", 1, 50, 50, 0, 50, "N"),
+        (2, 1, "A2", 1, 30, 30, 0, 30, "N"),    # artículo sin precio en la lista pública: no sale
+        (2, 2, None, 1, 20, 20, 0, 20, "N"),    # sin artículo: no sale
+        (2, 3, "A1", 1, 5, 5, 0, 5, "Y"),       # solo impuesto: VENTAS 0, el reporte 5
+        (3, 0, "A1", 1, 40, 40, 0, 40, "N"),
+        (4, 0, "A1", 1, 999, 999, 0, 999, "N"),
+    ])
+    con.executemany('INSERT INTO "ORIN" VALUES (?, ?, ?, \'C2\', 1, 0, \'COP\', 1, ?)', [
+        (1, 201, h, "I"),
+        (2, 202, h, "S"),  # nota crédito de servicio: sin artículo ni cantidad, no sale en el reporte
+    ])
+    con.executemany('INSERT INTO "RIN1" VALUES (?, 0, ?, ?, ?, ?, 0, ?, \'N\')', [
+        (1, "A1", 1, 10, 10, 10),
+        (2, None, 0, 50, 50, 50),
+    ])
+    filas = con.execute(SQL_VENTAS_VS_REPORTE.read_text(encoding="utf-8")).fetchall()
+    mes = h[:7]
+    assert filas == [
+        (mes, "DISTRIBUCION", 7, 80.0, 4, 40.0, 0, 0.0, 135.0, 3, 45.0, 1, 5.0, 1, -50.0),
+        (mes, "INSTITUCIONAL", 1, 162.0, 0, 0.0, 1, 162.0, 162.0, 2, 324.0, 0, 0.0, 0, 0.0),
+    ]
+    # Aquí las líneas de artículo sin fila valen lo mismo con las dos fórmulas y las de servicio
+    # valen 0 en el reporte: total_reporte = fórmula - (fuera del reporte - fuera de servicio)
+    # + extra por repetición.
+    for f in filas:
+        assert f[10] == f[8] - (f[5] - f[14]) + f[7]
+
+
+def test_ciudad_envio_en_sqlite_cuenta_citys_y_municipio():
+    con, hoy = _sqlite_con_fechas()
+    h, viejo = hoy.isoformat(), (hoy - timedelta(days=500)).isoformat()
+    con.executescript("""
+        CREATE TABLE "OINV" ("DocEntry" INT, "DocDate" TEXT, "CardCode" TEXT);
+        CREATE TABLE "ORIN" ("DocEntry" INT, "DocDate" TEXT, "CardCode" TEXT);
+        CREATE TABLE "INV12" ("DocEntry" INT, "CityS" TEXT, "U_HBT_MunMedS" TEXT);
+        CREATE TABLE "RIN12" ("DocEntry" INT, "CityS" TEXT, "U_HBT_MunMedS" TEXT);
+        CREATE TABLE "@HBT_MUNICIPIO" ("Code" TEXT, "Name" TEXT);
+        INSERT INTO "@HBT_MUNICIPIO" VALUES ('05001', 'MEDELLIN'), ('11001', 'BOGOTA');
+        INSERT INTO "INV12" VALUES (1, 'Medellin ', '05001'), (2, '', '05001');
+        INSERT INTO "RIN12" VALUES (1, 'Bogota', 'XX');
+    """)
+    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?)', [(1, h, "C1"), (2, h, "C2"), (3, h, "C3"), (4, viejo, "C1")])
+    con.execute('INSERT INTO "ORIN" VALUES (1, ?, \'C1\')', (h,))
+    filas = con.execute(SQL_CIUDAD_ENVIO.read_text(encoding="utf-8")).fetchall()
+    assert filas == [("factura", 3, 2, 1, 2, 2, 1), ("nota_credito", 1, 1, 1, 1, 0, 0)]
+
+
+# --- Configuración de pagos para el DTW de Tesorería (pedido 20261204-tesoreria-008, orden
+# 20261204-bases-sap-037): series del pago efectuado (NNM1 y su serie por defecto en ONNM) y
+# bancos propios con su cuenta de mayor (DSC1), sin el número de cuenta. Las dos empresas.
+
+SERIES_PAGO = "diagnostico/series_pago_efectuado"
+SERIES_DEFECTO = "diagnostico/series_pago_efectuado_defecto"
+BANCOS_PROPIOS = "diagnostico/bancos_propios"
+SQL_SERIES_PAGO = CONSULTAS / "series_pago_efectuado.sql"
+SQL_SERIES_DEFECTO = CONSULTAS / "series_pago_efectuado_defecto.sql"
+SQL_BANCOS_PROPIOS = CONSULTAS / "bancos_propios.sql"
+COLUMNAS_SERIES_PAGO = ["serie", "nombre_serie", "indicador", "bloqueada"]
+COLUMNAS_SERIES_DEFECTO = ["serie_por_defecto"]
+COLUMNAS_BANCOS_PROPIOS = ["banco", "nombre_banco", "cuenta_mayor", "nombre_cuenta_mayor", "cuentas"]
+# Números de cuenta (en claro, cifrados o IBAN) que no se nombran en ninguna parte del archivo.
+PROHIBIDAS_BANCOS = ("Account", "EnAccount", "IBAN", "DfltAcct", "EnDfltAcct", "EncryptIV", "SwiftNum",
+                     "Branch", "UsrNumber1")
+
+
+def _lineas_pagos(caplog) -> list[str]:
+    return [t for t in _textos_del_log(caplog)
+            if t.startswith(("Series de pago efectuado", "Serie por defecto", "Bancos propios"))]
+
+
+def test_configuracion_de_pagos_en_las_dos_empresas_con_sus_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        for parte in (SERIES_PAGO, SERIES_DEFECTO, BANCOS_PROPIOS):
+            assert [x.tipo for x in e.hana.de(empresa, parte=parte)] == ["todo"]
+        base = e.csv_dir / "_DIAGNOSTICO" / empresa
+        assert (base / "series_pago_efectuado" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_SERIES_PAGO), "101;Primaria;2026;N", "102;Manual;Default;Y",
+        ]
+        assert (base / "series_pago_efectuado_defecto" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == ["serie_por_defecto", "101"]
+        assert (base / "bancos_propios" / "2026-10-26_0200.csv").read_text(
+            encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_BANCOS_PROPIOS),
+            "BCO1;Banco Uno;11100501;Banco Uno corriente;1",
+            "BCO2;Banco Dos;11100502;Banco Dos ahorros;2",
+        ]
+        resumen = _resumen(e)
+        for parte, filas in (("series_pago_efectuado", "2"), ("series_pago_efectuado_defecto", "1"),
+                             ("bancos_propios", "2")):
+            f = _fila(resumen, empresa, parte)
+            assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", filas, "", "")
+    assert _lineas_pagos(caplog) == [
+        texto for empresa in ("SGX", "SDC") for texto in (
+            f"Series de pago efectuado {empresa} (NNM1, objeto 46): 101 Primaria (indicador 2026, "
+            "bloqueada N), 102 Manual (indicador Default, bloqueada Y).",
+            f"Serie por defecto de pago efectuado {empresa} (ONNM, objeto 46): 101.",
+            f"Bancos propios {empresa} (DSC1, sin número de cuenta): 3 cuentas; banco y cuenta de mayor: "
+            "BCO1=11100501, BCO2=11100502.",
+        )
+    ]
+    revisar_fases(e.linea)
+
+
+def test_serie_por_defecto_que_falla_no_tumba_las_series_ni_los_bancos(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", SERIES_DEFECTO))
+    e.hana.texto_de_falla = "invalid column name 'DfltSeries'"
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == [("DIAGNOSTICO", "SGX series_pago_efectuado_defecto: Error ejecutando la consulta "
+                                      "'SGX series_pago_efectuado_defecto'; revisa robot/logs/robot.log.")]
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "series_pago_efectuado_defecto")["error"].startswith("Error ejecutando")
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "series_pago_efectuado_defecto").exists()
+    for parte in ("series_pago_efectuado", "bancos_propios", "produccion_fechas", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert [t.split(" (")[0] for t in _lineas_pagos(caplog)] == [
+        "Series de pago efectuado SGX", "Bancos propios SGX",
+    ]
+
+
+def test_bancos_propios_inesperados_quedan_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][BANCOS_PROPIOS][0]["cuentas"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX bancos_propios")]
+    assert _fila(_resumen(e), "SGX", "produccion_fecha_real")["error"] == ""
+    assert not [t for t in _lineas_pagos(caplog) if t.startswith("Bancos propios")]
+
+
+def _revisar_columnas(ruta: Path, columnas: list[str]) -> tuple[str, str]:
+    texto = ruta.read_text(encoding="utf-8")
+    codigo = _sin_comentarios(texto)
+    afuera = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.DOTALL)
+    assert afuera
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera.group(1)) == columnas
+    assert not re.search(r"SELECT\s+\*", codigo)
+    return texto, codigo
+
+
+def test_series_de_pago_solo_traen_serie_nombre_indicador_y_bloqueo_del_objeto_46():
+    _, codigo = _revisar_columnas(SQL_SERIES_PAGO, COLUMNAS_SERIES_PAGO)
+    assert re.search(r'"ObjectCode"\s*=\s*\'46\'', codigo)
+    assert re.findall(r'\bFROM\s+"(\w+)"', codigo) == ["NNM1"]
+    texto, codigo = _revisar_columnas(SQL_SERIES_DEFECTO, COLUMNAS_SERIES_DEFECTO)
+    assert re.search(r'"ObjectCode"\s*=\s*\'46\'', codigo)
+    assert re.findall(r'\bFROM\s+"(\w+)"', codigo) == ["ONNM"]
+    # ONNM no está en el catálogo de columnas (el robot no la leía): su columna se valida.
+    assert "VALIDAR CON DATOS REALES" in texto.split("SELECT")[0]
+
+
+def test_bancos_propios_no_nombran_el_numero_de_cuenta():
+    texto, codigo = _revisar_columnas(SQL_BANCOS_PROPIOS, COLUMNAS_BANCOS_PROPIOS)
+    for prohibida in PROHIBIDAS_BANCOS:
+        assert not re.search(rf"\b{prohibida}\b", codigo), prohibida
+    # Ni en los comentarios se nombra la columna del número, salvo para decir que no se lee.
+    assert not re.search(r'"Account"', texto)
+
+
+def test_series_de_pago_en_sqlite():
+    """Series inventadas: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "NNM1" ("ObjectCode" TEXT, "Series" INT, "SeriesName" TEXT, "Indicator" TEXT,
+            "Locked" TEXT, "NextNumber" INT);
+        CREATE TABLE "ONNM" ("ObjectCode" TEXT, "DfltSeries" INT, "AutoKey" INT);
+    """)
+    con.executemany('INSERT INTO "NNM1" VALUES (?, ?, ?, ?, ?, ?)', [
+        ("46", 202, "Manual", "Default", "Y", 1), ("13", 7, "Factura", "2026", "N", 900),
+        ("46", 201, "Primaria", "2026", "N", 55), ("24", 9, "PagoRec", "2026", "N", 10),
+    ])
+    con.executemany('INSERT INTO "ONNM" VALUES (?, ?, ?)', [("46", 201, 56), ("13", 7, 901)])
+    assert con.execute(SQL_SERIES_PAGO.read_text(encoding="utf-8")).fetchall() == [
+        (201, "Primaria", "2026", "N"), (202, "Manual", "Default", "Y"),
+    ]
+    assert con.execute(SQL_SERIES_DEFECTO.read_text(encoding="utf-8")).fetchall() == [(201,)]
+
+
+def test_bancos_propios_en_sqlite_agrupan_sin_sacar_el_numero():
+    """Bancos y cuentas inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "DSC1" ("BankCode" TEXT, "Account" TEXT, "GLAccount" TEXT, "Country" TEXT);
+        CREATE TABLE "ODSC" ("BankCode" TEXT, "BankName" TEXT, "CountryCod" TEXT);
+        CREATE TABLE "OACT" ("AcctCode" TEXT, "AcctName" TEXT);
+    """)
+    con.executemany('INSERT INTO "DSC1" VALUES (?, ?, ?, ?)', [
+        ("B1", "num-1", "1110", "CO"), ("B1", "num-2", "1110", "CO"),   # dos cuentas, una de mayor
+        ("B2", "num-3", "1120", "CO"),
+        ("B3", "num-4", None, "CO"),                                     # sin cuenta de mayor
+    ])
+    con.executemany('INSERT INTO "ODSC" VALUES (?, ?, ?)', [
+        ("B1", "Banco Uno", "CO"), ("B1", "Banco Uno de afuera", "US"),  # mismo código, otro país
+        ("B2", "Banco Dos", "CO"),                                       # B3 sin fila en ODSC
+    ])
+    con.executemany('INSERT INTO "OACT" VALUES (?, ?)', [("1110", "Bancos uno"), ("1120", "Bancos dos")])
+    filas = con.execute(SQL_BANCOS_PROPIOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        ("B1", "Banco Uno", "1110", "Bancos uno", 2),
+        ("B2", "Banco Dos", "1120", "Bancos dos", 1),
+        ("B3", None, None, None, 1),
+    ]
+    assert not any(str(v).startswith("num-") for f in filas for v in f)
+
+
+
+# --- ventas_vs_contabilidad: VENTAS neta frente al libro mayor (orden 20261204-bases-sap-037,
+# punto A.5). Las dos empresas, solo sumas por mes y cuenta de ingreso.
+
+VENTAS_VS_CONTABILIDAD = "diagnostico/ventas_vs_contabilidad"
+SQL_VENTAS_VS_CONTABILIDAD = CONSULTAS / "ventas_vs_contabilidad.sql"
+COLUMNAS_VENTAS_VS_CONTABILIDAD = [
+    "mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
+    "neto_asiento_manual", "neto_otros", "neto_por_fecha_documento", "ventas_neta_mes",
+]
+CONTEXTO_CONTABILIDAD = (
+    "Crédito - Débito por RefDate de las cuentas de venta, devoluciones y otros ingresos operacionales; "
+    "VENTAS neta por DocDate"
+)
+# Socios, documentos y terceros: ni se nombran en el código de la consulta.
+PROHIBIDAS_CONTABILIDAD = ('"CardCode"', '"CardName"', '"LicTradNum"', '"DocNum"', '"ShortName"',
+                           '"ContraAct"', '"LineMemo"', '"Ref1"', '"Ref2"', '"BaseRef"', '"Comments"')
+
+
+def test_ventas_vs_contabilidad_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=VENTAS_VS_CONTABILIDAD)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "ventas_vs_contabilidad" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_VENTAS_VS_CONTABILIDAD),
+            "2026-09;41350501;VENTAS;venta;1000.00;1000.00;0.00;0.00;0.00;1000.00;1000.00",
+            "2026-10;41350501;VENTAS;venta;2000.00;2000.00;0.00;0.00;0.00;2000.00;1950.00",
+            "2026-10;41750501;DEVOLUCIONES;devolucion;-100.00;0.00;-100.00;0.00;0.00;-100.00;1950.00",
+            "2026-10;42100501;FINANCIEROS;no_operacional;7.00;0.00;0.00;0.00;7.00;7.00;1950.00",
+        ]
+        f = _fila(_resumen(e), empresa, "ventas_vs_contabilidad")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "4", "", "")
+    # Por empresa: totales de la ventana y los meses que se apartan más de 0,5 %; la cuenta
+    # no operacional no entra en la comparación.
+    assert _lineas_con(caplog, "Ventas frente a contabilidad") == [
+        f"Ventas frente a contabilidad {empresa} ({CONTEXTO_CONTABILIDAD}): 2 meses; contabilidad=2900.00; "
+        "ventas=2950.00; meses con más de 0,5 % de diferencia: 2026-10 (+2.63 %)."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_ventas_vs_contabilidad_que_falla_queda_en_su_parte_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", VENTAS_VS_CONTABILIDAD))
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [
+        ("DIAGNOSTICO", "SGX ventas_vs_contabilidad"),
+    ]
+    resumen = _resumen(e)
+    for parte in ("ventas_vs_reporte", "ciudad_envio", "bancos_propios", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Ventas frente a contabilidad")
+
+
+def test_ventas_vs_contabilidad_sin_diferencias_lo_dice(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    for fila in e.hana.archivo["SGX"][VENTAS_VS_CONTABILIDAD]:
+        if fila["mes"] == "2026-10":
+            fila["ventas_neta_mes"] = Decimal("1902.00")  # +0,11 %: dentro del margen
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == []
+    [linea] = _lineas_con(caplog, "Ventas frente a contabilidad")
+    assert linea.endswith("contabilidad=2900.00; ventas=2902.00; meses con más de 0,5 % de diferencia: ninguno.")
+
+
+def test_ventas_vs_contabilidad_solo_suma_por_mes_y_cuenta():
+    texto = SQL_VENTAS_VS_CONTABILIDAD.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    for cuenta in ("4120", "4135", "4175", "4195", "4150"):
+        assert cuenta in encabezado, cuenta
+    codigo, afuera = _afuera(SQL_VENTAS_VS_CONTABILIDAD)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_VENTAS_VS_CONTABILIDAD
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in PROHIBIDAS_CONTABILIDAD:
+        assert prohibida not in codigo, prohibida
+    # Fuera del mes y la cuenta (código, nombre y clase), cada columna es una suma.
+    elementos = _elementos(afuera)
+    assert all(e.startswith(("ROUND(SUM(", "ROUND(MAX(")) for e in elementos[4:]), elementos[4:]
+    # Solo cuentas de ingreso (clase 4 del PUC) y el Total de ventas.sql para VENTAS neta.
+    assert "LIKE '4%'" in codigo
+    assert 'CASE WHEN X."TaxOnly" = \'Y\' THEN 0' in codigo
+
+
+def test_ventas_vs_contabilidad_en_sqlite_suma_el_mayor_por_mes_cuenta_y_tipo():
+    """Cuentas, documentos y asientos inventados: ningún valor viene de SAP."""
+    con, hoy = _sqlite_con_fechas()
+    h = hoy.isoformat()
+    antes = (hoy.replace(day=1) - timedelta(days=1)).isoformat()  # último día del mes anterior
+    viejo = (hoy - timedelta(days=500)).isoformat()
+    con.executescript("""
+        CREATE TABLE "OACT" ("AcctCode" TEXT, "AcctName" TEXT);
+        CREATE TABLE "OINV" ("DocEntry" INT, "DocDate" TEXT, "DiscPrcnt" REAL);
+        CREATE TABLE "ORIN" ("DocEntry" INT, "DocDate" TEXT, "DiscPrcnt" REAL);
+        CREATE TABLE "INV1" ("DocEntry" INT, "LineTotal" REAL, "TaxOnly" TEXT);
+        CREATE TABLE "RIN1" ("DocEntry" INT, "LineTotal" REAL, "TaxOnly" TEXT);
+        CREATE TABLE "JDT1" ("TransId" INT, "Line_ID" INT, "Account" TEXT, "Debit" REAL, "Credit" REAL,
+            "TransType" TEXT, "RefDate" TEXT, "CreatedBy" INT);
+        INSERT INTO "OACT" VALUES ('41350501', 'VENTAS'), ('41750501', 'DEVOLUCIONES'),
+            ('41950501', 'OTROS'), ('42100501', 'FINANCIEROS'), ('11050501', 'CAJA');
+    """)
+    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?)', [(1, h, 10), (2, antes, 0), (3, viejo, 0)])
+    con.executemany('INSERT INTO "INV1" VALUES (?, ?, ?)', [
+        (1, 1000, "N"), (1, 50, "Y"),  # la de solo impuesto vale 0 en VENTAS
+        (2, 200, "N"), (3, 999, "N"),
+    ])
+    con.execute('INSERT INTO "ORIN" VALUES (1, ?, 0)', (antes,))  # mismo DocEntry que la factura 1
+    con.execute('INSERT INTO "RIN1" VALUES (1, 100, \'N\')')
+    con.executemany('INSERT INTO "JDT1" VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 0, "41350501", 0, 900, "13", h, 1),
+        (1, 1, "11050501", 900, 0, "13", h, 1),        # no es de ingreso: no sale
+        (2, 0, "41350501", 0, 200, "13", h, 2),        # factura del mes anterior contabilizada este mes
+        (3, 0, "41750501", 100, 0, "14", h, 1),        # nota crédito: su DocDate sale de ORIN, no de OINV
+        (4, 0, "41950501", 0, 30, "30", h, None),      # asiento manual
+        (5, 0, "42100501", 0, 5, "24", h, None),       # otro tipo
+        (6, 0, "41350501", 0, 999, "13", viejo, 3),    # fuera de la ventana
+    ])
+    filas = con.execute(SQL_VENTAS_VS_CONTABILIDAD.read_text(encoding="utf-8")).fetchall()
+    mes, mes_antes = h[:7], antes[:7]
+    # mes, cuenta, nombre, clase, neto, factura, nota crédito, manual, otros, por fecha del documento,
+    # VENTAS neta del mes
+    assert filas == [
+        (mes_antes, "41350501", "VENTAS", "venta", 0.0, 0.0, 0.0, 0.0, 0.0, 200.0, 100.0),
+        (mes_antes, "41750501", "DEVOLUCIONES", "devolucion", 0.0, 0.0, 0.0, 0.0, 0.0, -100.0, 100.0),
+        (mes, "41350501", "VENTAS", "venta", 1100.0, 1100.0, 0.0, 0.0, 0.0, 900.0, 900.0),
+        (mes, "41750501", "DEVOLUCIONES", "devolucion", -100.0, 0.0, -100.0, 0.0, 0.0, 0.0, 900.0),
+        (mes, "41950501", "OTROS", "otro_operacional", 30.0, 0.0, 0.0, 30.0, 0.0, 30.0, 900.0),
+        (mes, "42100501", "FINANCIEROS", "no_operacional", 5.0, 0.0, 0.0, 0.0, 5.0, 5.0, 900.0),
+    ]
