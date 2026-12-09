@@ -229,6 +229,21 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                       "municipio_con_nombre", "citys_igual_municipio"), f))
             for f in (("factura", 500, 480, 0, 470, 465, 0), ("nota_credito", 40, 38, 0, 30, 30, 0))
         ],
+        # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
+        "diagnostico/ventas_vs_contabilidad": [
+            dict(zip(("mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
+                      "neto_asiento_manual", "neto_otros", "neto_por_fecha_documento", "ventas_neta_mes"), f))
+            for f in (
+                ("2026-09", "41350501", "VENTAS", "venta", Decimal("1000.00"), Decimal("1000.00"),
+                 Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("1000.00"), Decimal("1000.00")),
+                ("2026-10", "41350501", "VENTAS", "venta", Decimal("2000.00"), Decimal("2000.00"),
+                 Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("2000.00"), Decimal("1950.00")),
+                ("2026-10", "41750501", "DEVOLUCIONES", "devolucion", Decimal("-100.00"), Decimal("0.00"),
+                 Decimal("-100.00"), Decimal("0.00"), Decimal("0.00"), Decimal("-100.00"), Decimal("1950.00")),
+                ("2026-10", "42100501", "FINANCIEROS", "no_operacional", Decimal("7.00"), Decimal("0.00"),
+                 Decimal("0.00"), Decimal("0.00"), Decimal("7.00"), Decimal("7.00"), Decimal("1950.00")),
+            )
+        ],
         # Configuración de pagos (pedido de Tesorería 20261204-tesoreria-008), inventada.
         "diagnostico/series_pago_efectuado": [
             {"serie": 101, "nombre_serie": "Primaria", "indicador": "2026", "bloqueada": "N"},

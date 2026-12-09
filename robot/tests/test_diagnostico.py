@@ -6,6 +6,7 @@ import re
 import sqlite3
 from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import diagnostico
@@ -40,7 +41,7 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
-              "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
+              "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
               "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
@@ -1202,3 +1203,141 @@ def test_bancos_propios_en_sqlite_agrupan_sin_sacar_el_numero():
         ("B3", None, None, None, 1),
     ]
     assert not any(str(v).startswith("num-") for f in filas for v in f)
+
+
+
+# --- ventas_vs_contabilidad: VENTAS neta frente al libro mayor (orden 20261204-bases-sap-037,
+# punto A.5). Las dos empresas, solo sumas por mes y cuenta de ingreso.
+
+VENTAS_VS_CONTABILIDAD = "diagnostico/ventas_vs_contabilidad"
+SQL_VENTAS_VS_CONTABILIDAD = CONSULTAS / "ventas_vs_contabilidad.sql"
+COLUMNAS_VENTAS_VS_CONTABILIDAD = [
+    "mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
+    "neto_asiento_manual", "neto_otros", "neto_por_fecha_documento", "ventas_neta_mes",
+]
+CONTEXTO_CONTABILIDAD = (
+    "Crédito - Débito por RefDate de las cuentas de venta, devoluciones y otros ingresos operacionales; "
+    "VENTAS neta por DocDate"
+)
+# Socios, documentos y terceros: ni se nombran en el código de la consulta.
+PROHIBIDAS_CONTABILIDAD = ('"CardCode"', '"CardName"', '"LicTradNum"', '"DocNum"', '"ShortName"',
+                           '"ContraAct"', '"LineMemo"', '"Ref1"', '"Ref2"', '"BaseRef"', '"Comments"')
+
+
+def test_ventas_vs_contabilidad_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=VENTAS_VS_CONTABILIDAD)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "ventas_vs_contabilidad" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_VENTAS_VS_CONTABILIDAD),
+            "2026-09;41350501;VENTAS;venta;1000.00;1000.00;0.00;0.00;0.00;1000.00;1000.00",
+            "2026-10;41350501;VENTAS;venta;2000.00;2000.00;0.00;0.00;0.00;2000.00;1950.00",
+            "2026-10;41750501;DEVOLUCIONES;devolucion;-100.00;0.00;-100.00;0.00;0.00;-100.00;1950.00",
+            "2026-10;42100501;FINANCIEROS;no_operacional;7.00;0.00;0.00;0.00;7.00;7.00;1950.00",
+        ]
+        f = _fila(_resumen(e), empresa, "ventas_vs_contabilidad")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "4", "", "")
+    # Por empresa: totales de la ventana y los meses que se apartan más de 0,5 %; la cuenta
+    # no operacional no entra en la comparación.
+    assert _lineas_con(caplog, "Ventas frente a contabilidad") == [
+        f"Ventas frente a contabilidad {empresa} ({CONTEXTO_CONTABILIDAD}): 2 meses; contabilidad=2900.00; "
+        "ventas=2950.00; meses con más de 0,5 % de diferencia: 2026-10 (+2.63 %)."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_ventas_vs_contabilidad_que_falla_queda_en_su_parte_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", VENTAS_VS_CONTABILIDAD))
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [
+        ("DIAGNOSTICO", "SGX ventas_vs_contabilidad"),
+    ]
+    resumen = _resumen(e)
+    for parte in ("ventas_vs_reporte", "ciudad_envio", "bancos_propios", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Ventas frente a contabilidad")
+
+
+def test_ventas_vs_contabilidad_sin_diferencias_lo_dice(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    for fila in e.hana.archivo["SGX"][VENTAS_VS_CONTABILIDAD]:
+        if fila["mes"] == "2026-10":
+            fila["ventas_neta_mes"] = Decimal("1902.00")  # +0,11 %: dentro del margen
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == []
+    [linea] = _lineas_con(caplog, "Ventas frente a contabilidad")
+    assert linea.endswith("contabilidad=2900.00; ventas=2902.00; meses con más de 0,5 % de diferencia: ninguno.")
+
+
+def test_ventas_vs_contabilidad_solo_suma_por_mes_y_cuenta():
+    texto = SQL_VENTAS_VS_CONTABILIDAD.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    for cuenta in ("4120", "4135", "4175", "4195", "4150"):
+        assert cuenta in encabezado, cuenta
+    codigo, afuera = _afuera(SQL_VENTAS_VS_CONTABILIDAD)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_VENTAS_VS_CONTABILIDAD
+    assert not re.search(r"SELECT\s+\*", codigo)
+    for prohibida in PROHIBIDAS_CONTABILIDAD:
+        assert prohibida not in codigo, prohibida
+    # Fuera del mes y la cuenta (código, nombre y clase), cada columna es una suma.
+    elementos = _elementos(afuera)
+    assert all(e.startswith(("ROUND(SUM(", "ROUND(MAX(")) for e in elementos[4:]), elementos[4:]
+    # Solo cuentas de ingreso (clase 4 del PUC) y el Total de ventas.sql para VENTAS neta.
+    assert "LIKE '4%'" in codigo
+    assert 'CASE WHEN X."TaxOnly" = \'Y\' THEN 0' in codigo
+
+
+def test_ventas_vs_contabilidad_en_sqlite_suma_el_mayor_por_mes_cuenta_y_tipo():
+    """Cuentas, documentos y asientos inventados: ningún valor viene de SAP."""
+    con, hoy = _sqlite_con_fechas()
+    h = hoy.isoformat()
+    antes = (hoy.replace(day=1) - timedelta(days=1)).isoformat()  # último día del mes anterior
+    viejo = (hoy - timedelta(days=500)).isoformat()
+    con.executescript("""
+        CREATE TABLE "OACT" ("AcctCode" TEXT, "AcctName" TEXT);
+        CREATE TABLE "OINV" ("DocEntry" INT, "DocDate" TEXT, "DiscPrcnt" REAL);
+        CREATE TABLE "ORIN" ("DocEntry" INT, "DocDate" TEXT, "DiscPrcnt" REAL);
+        CREATE TABLE "INV1" ("DocEntry" INT, "LineTotal" REAL, "TaxOnly" TEXT);
+        CREATE TABLE "RIN1" ("DocEntry" INT, "LineTotal" REAL, "TaxOnly" TEXT);
+        CREATE TABLE "JDT1" ("TransId" INT, "Line_ID" INT, "Account" TEXT, "Debit" REAL, "Credit" REAL,
+            "TransType" TEXT, "RefDate" TEXT, "CreatedBy" INT);
+        INSERT INTO "OACT" VALUES ('41350501', 'VENTAS'), ('41750501', 'DEVOLUCIONES'),
+            ('41950501', 'OTROS'), ('42100501', 'FINANCIEROS'), ('11050501', 'CAJA');
+    """)
+    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?)', [(1, h, 10), (2, antes, 0), (3, viejo, 0)])
+    con.executemany('INSERT INTO "INV1" VALUES (?, ?, ?)', [
+        (1, 1000, "N"), (1, 50, "Y"),  # la de solo impuesto vale 0 en VENTAS
+        (2, 200, "N"), (3, 999, "N"),
+    ])
+    con.execute('INSERT INTO "ORIN" VALUES (1, ?, 0)', (antes,))  # mismo DocEntry que la factura 1
+    con.execute('INSERT INTO "RIN1" VALUES (1, 100, \'N\')')
+    con.executemany('INSERT INTO "JDT1" VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 0, "41350501", 0, 900, "13", h, 1),
+        (1, 1, "11050501", 900, 0, "13", h, 1),        # no es de ingreso: no sale
+        (2, 0, "41350501", 0, 200, "13", h, 2),        # factura del mes anterior contabilizada este mes
+        (3, 0, "41750501", 100, 0, "14", h, 1),        # nota crédito: su DocDate sale de ORIN, no de OINV
+        (4, 0, "41950501", 0, 30, "30", h, None),      # asiento manual
+        (5, 0, "42100501", 0, 5, "24", h, None),       # otro tipo
+        (6, 0, "41350501", 0, 999, "13", viejo, 3),    # fuera de la ventana
+    ])
+    filas = con.execute(SQL_VENTAS_VS_CONTABILIDAD.read_text(encoding="utf-8")).fetchall()
+    mes, mes_antes = h[:7], antes[:7]
+    # mes, cuenta, nombre, clase, neto, factura, nota crédito, manual, otros, por fecha del documento,
+    # VENTAS neta del mes
+    assert filas == [
+        (mes_antes, "41350501", "VENTAS", "venta", 0.0, 0.0, 0.0, 0.0, 0.0, 200.0, 100.0),
+        (mes_antes, "41750501", "DEVOLUCIONES", "devolucion", 0.0, 0.0, 0.0, 0.0, 0.0, -100.0, 100.0),
+        (mes, "41350501", "VENTAS", "venta", 1100.0, 1100.0, 0.0, 0.0, 0.0, 900.0, 900.0),
+        (mes, "41750501", "DEVOLUCIONES", "devolucion", -100.0, 0.0, -100.0, 0.0, 0.0, 0.0, 900.0),
+        (mes, "41950501", "OTROS", "otro_operacional", 30.0, 0.0, 0.0, 30.0, 0.0, 30.0, 900.0),
+        (mes, "42100501", "FINANCIEROS", "no_operacional", 5.0, 0.0, 0.0, 0.0, 5.0, 5.0, 900.0),
+    ]
