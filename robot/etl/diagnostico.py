@@ -95,6 +95,7 @@ CONSULTA_VENTAS_VS_REPORTE = "diagnostico/ventas_vs_reporte.sql"
 # Sumas de ventas_vs_reporte que el log muestra para toda la ventana.
 SUMAS_VENTAS_VS_REPORTE = (
     "total_robot", "total_reporte", "total_robot_sin_fila_en_reporte", "total_extra_por_repeticion",
+    "total_formula_solo_impuesto", "total_robot_sin_fila_servicio",
 )
 CIUDAD_ENVIO = "ciudad_envio"
 CONSULTA_CIUDAD_ENVIO = "diagnostico/ciudad_envio.sql"
@@ -454,9 +455,11 @@ class Diagnostico:
                 v = self.ventas_vs_reporte[empresa]
                 log.info(
                     "Ventas frente al reporte VENTAS_DETALLADAS %s (por mes de DocDate y canal): %d meses; "
-                    "robot=%.2f; reporte=%.2f; fuera del reporte=%.2f; extra por filas repetidas=%.2f.",
+                    "robot=%.2f; reporte=%.2f; fuera del reporte=%.2f; extra por filas repetidas=%.2f; "
+                    "solo impuesto (fórmula del reporte)=%.2f; fuera del reporte de documentos de servicio=%.2f.",
                     empresa, v["meses"], v["total_robot"], v["total_reporte"],
                     v["total_robot_sin_fila_en_reporte"], v["total_extra_por_repeticion"],
+                    v["total_formula_solo_impuesto"], v["total_robot_sin_fila_servicio"],
                 )
             for tipo, conteos in self.ciudad_envio.get(empresa, {}).items():
                 log.info(

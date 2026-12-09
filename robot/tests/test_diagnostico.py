@@ -816,7 +816,8 @@ SQL_CIUDAD_ENVIO = CONSULTAS / "ciudad_envio.sql"
 COLUMNAS_VENTAS_VS_REPORTE = [
     "mes", "canal", "lineas", "total_robot", "lineas_sin_fila_en_reporte", "total_robot_sin_fila_en_reporte",
     "lineas_repetidas_en_reporte", "total_extra_por_repeticion", "total_formula_reporte", "filas_reporte",
-    "total_reporte",
+    "total_reporte", "lineas_solo_impuesto", "total_formula_solo_impuesto", "lineas_sin_fila_servicio",
+    "total_robot_sin_fila_servicio",
 ]
 COLUMNAS_CIUDAD_ENVIO = [
     "tipo", "documentos", "con_fila_direccion", "con_citys", "con_municipio", "municipio_con_nombre",
@@ -842,8 +843,10 @@ def test_ventas_vs_reporte_y_ciudad_envio_en_las_dos_empresas_con_csv_resumen_y_
         base = e.csv_dir / "_DIAGNOSTICO" / empresa
         assert (base / "ventas_vs_reporte" / "2026-10-26_0200.csv").read_text(encoding="utf-8-sig").splitlines() == [
             ";".join(COLUMNAS_VENTAS_VS_REPORTE),
-            "2026-10;CONS. INSTITUCIONAL;120;887000.00;3;1000.00;15;460000.00;887000.00;132;1346000.00",
-            "2026-10;DISTRIBUCION;900;1626000.00;10;500.00;40;136500.00;1626000.00;930;1762000.00",
+            "2026-10;CONS. INSTITUCIONAL;120;887000.00;3;1000.00;15;460000.00;887000.00;132;1346000.00;"
+            "2;300.00;1;-800.00",
+            "2026-10;DISTRIBUCION;900;1626000.00;10;500.00;40;136500.00;1626000.00;930;1762000.00;"
+            "0;0.00;4;-200.00",
         ]
         assert (base / "ciudad_envio" / "2026-10-26_0200.csv").read_text(encoding="utf-8-sig").splitlines() == [
             ";".join(COLUMNAS_CIUDAD_ENVIO), "factura;500;480;0;470;465;0", "nota_credito;40;38;0;30;30;0",
@@ -854,7 +857,8 @@ def test_ventas_vs_reporte_y_ciudad_envio_en_las_dos_empresas_con_csv_resumen_y_
             assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "2", "", "")
     assert _lineas_con(caplog, "Ventas frente al reporte") == [
         f"Ventas frente al reporte VENTAS_DETALLADAS {empresa} (por mes de DocDate y canal): 1 meses; "
-        "robot=2513000.00; reporte=3108000.00; fuera del reporte=1500.00; extra por filas repetidas=596500.00."
+        "robot=2513000.00; reporte=3108000.00; fuera del reporte=1500.00; extra por filas repetidas=596500.00; "
+        "solo impuesto (fórmula del reporte)=300.00; fuera del reporte de documentos de servicio=-1000.00."
         for empresa in ("SGX", "SDC")
     ]
     assert _lineas_con(caplog, "Ciudad de envío") == [
@@ -977,35 +981,44 @@ def test_ventas_vs_reporte_en_sqlite_explica_la_diferencia_por_filas_repetidas_y
     """)
     for doc, lin in (("OINV", "INV1"), ("ORIN", "RIN1")):
         con.execute(f'CREATE TABLE "{doc}" ("DocEntry" INT, "DocNum" INT, "DocDate" TEXT, "CardCode" TEXT, '
-                    '"SlpCode" INT, "DiscPrcnt" REAL, "DocCur" TEXT, "DocRate" REAL)')
+                    '"SlpCode" INT, "DiscPrcnt" REAL, "DocCur" TEXT, "DocRate" REAL, "DocType" TEXT)')
         con.execute(f'CREATE TABLE "{lin}" ("DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "Quantity" REAL, '
                     '"Price" REAL, "PriceBefDi" REAL, "DiscPrcnt" REAL, "LineTotal" REAL, "TaxOnly" TEXT)')
     h = hoy.isoformat()
-    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
-        (1, 101, h, "C1", 1, 10, "COP", 1),    # cliente con dos direcciones de envío: sale dos veces
-        (2, 102, h, "C2", 1, 0, "COP", 1),
-        (3, 103, h, "C3", 1, 0, "COP", 1),     # cliente sin dirección de envío: no sale
-        (4, 104, viejo, "C2", 1, 0, "COP", 1),  # fuera de la ventana
+    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (1, 101, h, "C1", 1, 10, "COP", 1, "I"),    # cliente con dos direcciones de envío: sale dos veces
+        (2, 102, h, "C2", 1, 0, "COP", 1, "I"),
+        (3, 103, h, "C3", 1, 0, "COP", 1, "I"),     # cliente sin dirección de envío: no sale
+        (4, 104, viejo, "C2", 1, 0, "COP", 1, "I"),  # fuera de la ventana
     ])
     con.executemany('INSERT INTO "INV1" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
         (1, 0, "A1", 2, 90, 100, 10, 180, "N"),
         (2, 0, "A1", 1, 50, 50, 0, 50, "N"),
         (2, 1, "A2", 1, 30, 30, 0, 30, "N"),    # artículo sin precio en la lista pública: no sale
         (2, 2, None, 1, 20, 20, 0, 20, "N"),    # sin artículo: no sale
+        (2, 3, "A1", 1, 5, 5, 0, 5, "Y"),       # solo impuesto: VENTAS 0, el reporte 5
         (3, 0, "A1", 1, 40, 40, 0, 40, "N"),
         (4, 0, "A1", 1, 999, 999, 0, 999, "N"),
     ])
-    con.execute('INSERT INTO "ORIN" VALUES (1, 201, ?, \'C2\', 1, 0, \'COP\', 1)', (h,))
-    con.execute('INSERT INTO "RIN1" VALUES (1, 0, \'A1\', 1, 10, 10, 0, 10, \'N\')')
+    con.executemany('INSERT INTO "ORIN" VALUES (?, ?, ?, \'C2\', 1, 0, \'COP\', 1, ?)', [
+        (1, 201, h, "I"),
+        (2, 202, h, "S"),  # nota crédito de servicio: sin artículo ni cantidad, no sale en el reporte
+    ])
+    con.executemany('INSERT INTO "RIN1" VALUES (?, 0, ?, ?, ?, ?, 0, ?, \'N\')', [
+        (1, "A1", 1, 10, 10, 10),
+        (2, None, 0, 50, 50, 50),
+    ])
     filas = con.execute(SQL_VENTAS_VS_REPORTE.read_text(encoding="utf-8")).fetchall()
     mes = h[:7]
     assert filas == [
-        (mes, "DISTRIBUCION", 5, 130.0, 3, 90.0, 0, 0.0, 130.0, 2, 40.0),
-        (mes, "INSTITUCIONAL", 1, 162.0, 0, 0.0, 1, 162.0, 162.0, 2, 324.0),
+        (mes, "DISTRIBUCION", 7, 80.0, 4, 40.0, 0, 0.0, 135.0, 3, 45.0, 1, 5.0, 1, -50.0),
+        (mes, "INSTITUCIONAL", 1, 162.0, 0, 0.0, 1, 162.0, 162.0, 2, 324.0, 0, 0.0, 0, 0.0),
     ]
-    # total_reporte = total_robot - fuera del reporte + extra por repetición (+ diferencia de fórmula).
+    # Aquí las líneas de artículo sin fila valen lo mismo con las dos fórmulas y las de servicio
+    # valen 0 en el reporte: total_reporte = fórmula - (fuera del reporte - fuera de servicio)
+    # + extra por repetición.
     for f in filas:
-        assert f[10] == f[3] - f[5] + f[7] + (f[8] - f[3])
+        assert f[10] == f[8] - (f[5] - f[14]) + f[7]
 
 
 def test_ciudad_envio_en_sqlite_cuenta_citys_y_municipio():

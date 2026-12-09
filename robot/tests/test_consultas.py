@@ -433,6 +433,9 @@ def _sqlite_con_ventas() -> sqlite3.Connection:
         CREATE TABLE "OITB" ("ItmsGrpCod" INT, "ItmsGrpNam" TEXT);
         CREATE TABLE "OMRC" ("FirmCode" INT, "FirmName" TEXT);
         CREATE TABLE "OCRG" ("GroupCode" INT, "GroupName" TEXT);
+        CREATE TABLE "INV12" ("DocEntry" INT, "CityS" TEXT, "U_HBT_MunMedS" TEXT);
+        CREATE TABLE "RIN12" ("DocEntry" INT, "CityS" TEXT, "U_HBT_MunMedS" TEXT);
+        CREATE TABLE "@HBT_MUNICIPIO" ("Code" TEXT, "Name" TEXT);
     """)
     return con
 
@@ -609,6 +612,34 @@ def test_ventas_en_sqlite_trae_el_codigo_de_envio_del_documento_en_las_dos_empre
     nombres = [d[0] for d in cursor.description]
     assert nombres[-2:] == ["Kilos", "Código envío"]
     assert [f[-1] for f in cursor.fetchall()] == ["CEDI NORTE", "CEDI SUR", None]
+
+
+@pytest.mark.parametrize("empresa", ["SGX", "SDC"])
+def test_ventas_en_sqlite_trae_la_ciudad_de_envio_del_municipio_y_si_falta_city_s(empresa: str):
+    """Direcciones y municipios inventados: ningún valor viene de SAP."""
+    con = _sqlite_con_ventas()
+    con.executemany('INSERT INTO "@HBT_MUNICIPIO" VALUES (?, ?)',
+                    [("05001", "MEDELLÍN"), ("11001", "BOGOTÁ, D.C.")])
+    direcciones = [
+        ("OINV", "INV12", ("Medellin ", "05001")),  # municipio con nombre: gana sobre CityS
+        ("OINV", "INV12", ("Envigado", "99999")),   # código que no está en @HBT_MUNICIPIO: CityS
+        ("OINV", "INV12", ("  Itagui  ", None)),    # sin municipio: CityS sin espacios
+        ("OINV", "INV12", ("   ", "")),             # nada: NULL
+        ("OINV", "INV12", None),                    # sin fila en INV12: NULL, la línea igual sale
+        ("ORIN", "RIN12", (None, "11001")),         # nota crédito: su propia dirección (RIN12)
+    ]
+    for entrada, (tabla, direccion, valores) in enumerate(direcciones, start=1):
+        _documento(con, tabla, entrada, date(2025, 1, 10))
+        if valores is not None:
+            con.execute(f'INSERT INTO "{direccion}" VALUES (?, ?, ?)', (entrada, *valores))
+    cursor = con.execute(consultas.sql_rango(consultas.sql_ventas(_ventas(), empresa), *ENERO))
+    nombres = [d[0] for d in cursor.description]
+    filas = [dict(zip(nombres, f)) for f in cursor.fetchall()]
+    assert [(f["DocEntry"], f["Ciudad envío"]) for f in filas] == [
+        (1, "MEDELLÍN"), (2, "Envigado"), (3, "Itagui"), (4, None), (5, None), (6, "BOGOTÁ, D.C."),
+    ]
+    # Una línea por línea de documento, con el «Total» de siempre: la dirección no la repite.
+    assert [f["Total"] for f in filas] == [10.0, 10.0, 10.0, 10.0, 10.0, -10.0]
 
 
 def test_ventas_de_segurex_en_sqlite_trae_las_mismas_lineas_con_kilos_null():
