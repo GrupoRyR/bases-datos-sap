@@ -339,6 +339,7 @@ it('takes only the reduced header in a complemento batch', function (array $colu
     'without kilos' => [['tipo_objeto', 'doc_entry', 'linea', 'fecha_contabilizacion', 'codigo_envio']],
     'without codigo_envio' => [['tipo_objeto', 'doc_entry', 'linea', 'fecha_contabilizacion', 'kilos']],
     'with another sales column' => [[...COMPLEMENTO_COLUMNS, 'total']],
+    'with the optional columns but without kilos' => [['tipo_objeto', 'doc_entry', 'linea', 'fecha_contabilizacion', 'codigo_envio', 'ciudad_envio', 'familia_gsp', 'entrega', 'unidad_medida']],
 ]);
 
 it('takes the reduced header in any order, null values, and refuses a line outside the range', function () {
@@ -380,4 +381,79 @@ it('refuses a key repeated across the batches of a complemento run', function ()
     RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", complementoBatch(2, [complementoLine(1, '2026-08-01', '2.000000')]))
         ->assertUnprocessable()
         ->assertJsonValidationErrorFor('rows.0.tipo_objeto');
+});
+
+/** The columns a complemento header may also bring (section 10.5); each one it leaves out is not touched. */
+const COMPLEMENTO_OPTIONAL = ['ciudad_envio', 'familia_gsp', 'entrega', 'unidad_medida'];
+
+/** @return array<string, array<string, string|null>> The four optional columns of every stored line by "<empresa>/<doc_entry>/<linea>". */
+function storedOptional(): array
+{
+    return DB::connection('ventas')->table('ventas')->orderBy('empresa')->orderBy('doc_entry')->orderBy('linea')->get()
+        ->mapWithKeys(fn (object $row): array => [
+            "{$row->empresa}/{$row->doc_entry}/{$row->linea}" => array_intersect_key((array) $row, array_flip(COMPLEMENTO_OPTIONAL)),
+        ])
+        ->all();
+}
+
+/**
+ * The optional columns of a stored line as complementoStoredLine() leaves them.
+ *
+ * @return array<string, string>
+ */
+function storedOptionalDefaults(): array
+{
+    return array_intersect_key(RobotClient::row(Part::Sales), array_flip(COMPLEMENTO_OPTIONAL));
+}
+
+it('also fills ciudad_envio, familia_gsp, entrega and unidad_medida when the header brings them, null included', function () {
+    DB::connection('ventas')->table('ventas')->insert(complementoMonth());
+    $before = complementoSnapshot();
+    $run = (int) RobotClient::post($this, '/api/robot/v1/corridas', complementoRun())->assertCreated()->json('run_id');
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", complementoBatch(1, [
+        [...complementoLine(1, '2026-08-01', '12.500000'), 'ciudad_envio' => ' Cali ', 'familia_gsp' => 'CANDADOS', 'entrega' => '4521', 'unidad_medida' => 'Und'],
+        [...complementoLine(1, '2026-08-01', '-3.250000', 1), 'ciudad_envio' => null, 'familia_gsp' => null, 'entrega' => null, 'unidad_medida' => 'Kg'],
+        [...complementoLine(2, '2026-08-31', null), 'ciudad_envio' => 'Bogotá', 'familia_gsp' => 'CERRADURAS', 'entrega' => str_repeat('E', 55), 'unidad_medida' => 'Galón'],
+    ], [...COMPLEMENTO_OPTIONAL, ...array_reverse(COMPLEMENTO_COLUMNS)]))->assertCreated();
+
+    closeComplemento($this, $run, 3)->assertOk();
+
+    $filled = array_flip(['kilos', 'codigo_envio', ...COMPLEMENTO_OPTIONAL]);
+    $untouched = fn (array $rows): array => array_map(fn (array $row): array => array_diff_key($row, $filled), $rows);
+
+    expect(storedOptional())->toBe([
+        'SDC/1/0' => storedOptionalDefaults(),
+        'SGX/1/0' => ['ciudad_envio' => 'Cali', 'familia_gsp' => 'CANDADOS', 'entrega' => '4521', 'unidad_medida' => 'Und'],
+        'SGX/1/1' => ['ciudad_envio' => null, 'familia_gsp' => null, 'entrega' => null, 'unidad_medida' => 'Kg'],
+        'SGX/2/0' => ['ciudad_envio' => 'Bogotá', 'familia_gsp' => 'CERRADURAS', 'entrega' => str_repeat('E', 50), 'unidad_medida' => 'Galón'],
+        'SGX/9/0' => storedOptionalDefaults(),
+        'SGX/10/0' => storedOptionalDefaults(),
+    ])
+        ->and(storedComplemento()['SGX/1/0'])->toBe(['kilos' => 12.5, 'codigo_envio' => 'CEDI-01'])
+        ->and($untouched(complementoSnapshot()))->toBe($untouched($before));
+});
+
+it('leaves an optional column untouched on the lines of a batch whose header leaves it out', function () {
+    DB::connection('ventas')->table('ventas')->insert(complementoMonth());
+    $run = (int) RobotClient::post($this, '/api/robot/v1/corridas', complementoRun())->assertCreated()->json('run_id');
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", complementoBatch(1, [
+        [...complementoLine(1, '2026-08-01', '1.000000'), 'familia_gsp' => null],
+    ], [...COMPLEMENTO_COLUMNS, 'familia_gsp']))->assertCreated();
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", complementoBatch(2, [
+        [...complementoLine(1, '2026-08-01', '2.000000', 1), 'entrega' => '77'],
+        [...complementoLine(2, '2026-08-31', '3.000000'), 'entrega' => null],
+    ], [...COMPLEMENTO_COLUMNS, 'entrega']))->assertCreated();
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", [
+        'batches' => 2, 'filas' => ['ventas' => 3], 'conteo_sap' => ['ventas' => 3],
+    ])->assertOk();
+
+    expect(storedOptional())->toMatchArray([
+        'SGX/1/0' => [...storedOptionalDefaults(), 'familia_gsp' => null],
+        'SGX/1/1' => [...storedOptionalDefaults(), 'entrega' => '77'],
+        'SGX/2/0' => [...storedOptionalDefaults(), 'entrega' => null],
+    ])
+        ->and(array_column(storedComplemento(), 'kilos'))->toBe([null, 1.0, 2.0, 3.0, null, null]);
 });

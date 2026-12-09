@@ -24,7 +24,8 @@ use Illuminate\Support\Facades\DB;
  * that every declared batch and row arrived, then writes the dataset in
  * one transaction and records what was applied. Until this commits the
  * apps keep seeing the previous data; if anything fails, nothing changes.
- * A complemento run (section 10.5) only writes kilos and codigo_envio, and
+ * A complemento run (section 10.5) only writes kilos, codigo_envio and the
+ * optional columns each batch header brought, and
  * only when its lines are exactly the company's stored lines of the range.
  */
 final class CloseRun

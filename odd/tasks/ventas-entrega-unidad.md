@@ -17,7 +17,7 @@ Add `entrega` and `unidad_medida` to VENTAS and let the `complemento` run (contr
 | ID | Task | Route | Status |
 |---|---|---|---|
 | T1 | `entrega` (50) and `unidad_medida` (100) at the end of the part and `v_ventas`; migration `2026_11_02_000023`; rollback tests for every `v_ventas` migration; contract §4.2 and §10; guide | inline | done |
-| T2 | Wider `complemento`: optional columns in its header, `robot_batches.omitidas` keeps what each batch left out, close writes per batch only what it brought; contract §10.5; guide; module README | inline | in progress |
+| T2 | Wider `complemento`: optional columns in its header, `robot_batches.omitted` (migration `2026_11_02_000024`) keeps what each batch left out, close writes per batch only what it brought; contract §10.5; guide; module README | inline | done |
 
 ## Acceptance
 
@@ -25,4 +25,5 @@ Add `entrega` and `unidad_medida` to VENTAS and let the `complemento` run (contr
 
 ## Progress
 
-- T1: tests first (9 failing), then green.
+- T1: tests first (9 failing), then green. Commit cd93c10.
+- T2: tests first (2 failing), then green.
