@@ -5,8 +5,10 @@ con las consultas de robot/queries/catalogo. Fotos de 52 semanas. Nunca va a la
 API: este módulo no importa el cliente de la API.
 
 `columnas` se queda solo con las tablas que el robot lee (las de MAESTROS,
-CARTERA, el archivo y las @HBT_*), para confirmar los nombres marcados
-VALIDAR CON DATOS REALES en las consultas.
+CARTERA, el diagnóstico, el archivo y las @HBT_*), para confirmar los nombres
+marcados VALIDAR CON DATOS REALES en las consultas. Son solo metadatos (nombre,
+tipo y largo de cada columna), nunca valores; así entra OCRB, que lee
+diagnostico/cuentas_bancarias.sql.
 
 Dos fases: `Catalogo.__call__(conn, empresa)` lee con la VPN arriba y
 `Catalogo.escribir()` guarda con la VPN abajo.

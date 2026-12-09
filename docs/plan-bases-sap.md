@@ -32,7 +32,7 @@ Cada conjunto tiene su carpeta en `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_D
 | CARTERA | Facturas abiertas y saldos, y una foto por día | `cartera_sap` | Primera versión |
 | VENTAS | Líneas de facturas y notas crédito de clientes, la base de Comisiones en el gestor de cartera | `ventas_sap` | Primera versión (decidido el 29/10/2026) |
 | RECAUDOS, CRUCES | El resto de lo que usa Comisiones en el gestor de cartera | Se define al moverlos | Cuando sus consultas estén verificadas contra SAP |
-| CUENTAS_POR_PAGAR | Lo que hoy trae CxPWeb-ETL | Se define al moverlo | Cuando esa app se mude a GoDaddy |
+| CUENTAS_POR_PAGAR | Lo que hoy trae CxPWeb-ETL, de las dos empresas (contrato §14) | `cartera_sap` | Aprobado el 2026-11-30 |
 | EXISTENCIAS | Inventario disponible, para el gestor de clientes que incluirá Toma de pedidos | Se define al planearlo | Segunda versión |
 
 ## 2. Cómo funciona

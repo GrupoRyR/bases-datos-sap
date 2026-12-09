@@ -1,7 +1,37 @@
 """Diagnóstico (--diagnostico): lo corre el usuario para ver cifras antes de cargar.
 
 Por empresa extrae cada parte de MAESTROS (completa), CARTERA, VENTAS y PEDIDOS con su
-COUNT(*), y la lista de listas de precios (OPLN). Nunca envía nada a la API:
+COUNT(*), la lista de listas de precios (OPLN) y en qué cuentas están las líneas abiertas
+de los proveedores, sin filtro de cuentas (cxp_por_cuenta: líneas, proveedores y saldo por
+cuenta, tipo de transacción, moneda y prefijo; en el log, solo cuentas y líneas) y cómo guarda
+SAP las cuentas bancarias de los socios (OCRB, pedido de Tesorería 20261203-tesoreria-008):
+por grupo del socio (proveedores activos por prefijo EM, PN, PE u OTRO; INACTIVO; NO_PROVEEDOR),
+cuántos socios y cuentas hay, cuántas con número, cuántos con varias o con cuenta por defecto
+(cuentas_bancarias) y cuántas con la columna cifrada llena (cuentas_bancarias_cifradas, aparte
+porque el nombre de esa columna no está confirmado). Solo conteos: ningún número, banco ni
+código de socio. También cuenta cómo están las cuentas de los empleados en OHEM
+(cuentas_empleados, orden 20261204-bases-sap-031): empleados, activos y retirados, cuántos
+con cuenta en claro o cifrada y con banco, cuántos ligados a un socio por BPLink o
+U_HBT_CardCode (a un proveedor EM, a otro socio o a un código sin socio) y cuántos
+proveedores EM activos no tienen empleado. Solo conteos: ni cuenta, ni cédula, ni nombre,
+ni código. Para el Panel (orden 20261204-bases-sap-036) suma por mes y canal las ventas del
+robot frente al reporte VENTAS_DETALLADAS de SAP, con lo que ese reporte deja fuera y lo que
+repite por sus uniones (ventas_vs_reporte), y cuenta por tipo de documento si las facturas y
+notas crédito traen la ciudad de envío (ciudad_envio). Para comprobar VENTAS neta contra
+contabilidad (orden 20261204-bases-sap-037, punto A.5) suma por mes y cuenta de ingreso el
+Crédito - Débito del libro mayor, por tipo de transacción y por fecha del documento, junto a
+VENTAS neta del mes (ventas_vs_contabilidad). Para la plantilla DTW de pago efectuado
+de Tesorería (pedido 20261204-tesoreria-008, orden 20261204-bases-sap-037) trae la
+configuración de pagos: las series del objeto 46 en NNM1 (series_pago_efectuado: serie, nombre,
+indicador y bloqueo), su serie por defecto en ONNM (series_pago_efectuado_defecto, aparte porque
+ONNM no está confirmada en el catálogo) y los bancos propios de DSC1 con su cuenta de mayor
+(bancos_propios: banco, nombre, cuenta de mayor, su nombre y cuántas cuentas), sin el número de
+cuenta bancaria. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+entradas de producto terminado de los últimos 30 días
+(produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
+las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
+guarda el día real del trabajo frente al DocDate (produccion_fecha_real); solo conteos,
+que también quedan en el log. Nunca envía nada a la API:
 este módulo no importa el cliente de la API y no necesita su configuración.
 
 VENTAS pide su ventana a HANA antes y después de la consulta, como la corrida
@@ -11,6 +41,26 @@ se repite la consulta, basta con volver a correr el diagnóstico.
 
     _DIAGNOSTICO\\<EMPRESA>\\<parte>\\aaaa-mm-dd_hhmm.csv
     _DIAGNOSTICO\\<EMPRESA>\\listas_precios\\aaaa-mm-dd_hhmm.csv
+    _DIAGNOSTICO\\<EMPRESA>\\cxp_por_cuenta\\aaaa-mm-dd_hhmm.csv
+        cuenta;tipo_transaccion;moneda;prefijo;lineas;proveedores;saldo
+    _DIAGNOSTICO\\<EMPRESA>\\cuentas_bancarias\\aaaa-mm-dd_hhmm.csv
+        grupo;socios;socios_con_cuenta;socios_varias_cuentas;cuentas;cuentas_con_numero;
+        socios_con_defecto;socios_con_defecto_cifrada
+    _DIAGNOSTICO\\<EMPRESA>\\cuentas_bancarias_cifradas\\aaaa-mm-dd_hhmm.csv  grupo;cuentas;cuentas_cifradas
+    _DIAGNOSTICO\\<EMPRESA>\\cuentas_empleados\\aaaa-mm-dd_hhmm.csv
+        una fila con los conteos de queries/diagnostico/cuentas_empleados.sql
+    _DIAGNOSTICO\\<EMPRESA>\\ventas_vs_reporte\\aaaa-mm-dd_hhmm.csv
+        mes;canal y las sumas de queries/diagnostico/ventas_vs_reporte.sql
+    _DIAGNOSTICO\\<EMPRESA>\\ciudad_envio\\aaaa-mm-dd_hhmm.csv
+        tipo y los conteos de queries/diagnostico/ciudad_envio.sql
+    _DIAGNOSTICO\\<EMPRESA>\\ventas_vs_contabilidad\\aaaa-mm-dd_hhmm.csv
+        mes;cuenta y las sumas de queries/diagnostico/ventas_vs_contabilidad.sql
+    _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado\\aaaa-mm-dd_hhmm.csv  serie;nombre_serie;indicador;bloqueada
+    _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado_defecto\\aaaa-mm-dd_hhmm.csv  serie_por_defecto
+    _DIAGNOSTICO\\<EMPRESA>\\bancos_propios\\aaaa-mm-dd_hhmm.csv
+        banco;nombre_banco;cuenta_mayor;nombre_cuenta_mayor;cuentas
+    _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
+    _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
         empresa;conjunto;parte;filas;conteo_sap;activos;inactivos;ventana_desde;error
 
@@ -22,7 +72,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from decimal import Decimal
+from typing import Any, Callable
 
 import consultas
 import esquema
@@ -36,6 +87,45 @@ log = obtener("diagnostico")
 
 LISTAS_PRECIOS = "listas_precios"
 CONSULTA_LISTAS = "diagnostico/listas_precios.sql"
+CXP_POR_CUENTA = "cxp_por_cuenta"
+CONSULTA_CXP_POR_CUENTA = "diagnostico/cxp_por_cuenta.sql"
+CUENTAS_BANCARIAS = "cuentas_bancarias"
+CONSULTA_CUENTAS_BANCARIAS = "diagnostico/cuentas_bancarias.sql"
+CUENTAS_CIFRADAS = "cuentas_bancarias_cifradas"
+CONSULTA_CUENTAS_CIFRADAS = "diagnostico/cuentas_bancarias_cifradas.sql"
+CUENTAS_EMPLEADOS = "cuentas_empleados"
+CONSULTA_CUENTAS_EMPLEADOS = "diagnostico/cuentas_empleados.sql"
+VENTAS_VS_REPORTE = "ventas_vs_reporte"
+CONSULTA_VENTAS_VS_REPORTE = "diagnostico/ventas_vs_reporte.sql"
+# Sumas de ventas_vs_reporte que el log muestra para toda la ventana.
+SUMAS_VENTAS_VS_REPORTE = (
+    "total_robot", "total_reporte", "total_robot_sin_fila_en_reporte", "total_extra_por_repeticion",
+    "total_formula_solo_impuesto", "total_robot_sin_fila_servicio",
+)
+CIUDAD_ENVIO = "ciudad_envio"
+CONSULTA_CIUDAD_ENVIO = "diagnostico/ciudad_envio.sql"
+VENTAS_VS_CONTABILIDAD = "ventas_vs_contabilidad"
+CONSULTA_VENTAS_VS_CONTABILIDAD = "diagnostico/ventas_vs_contabilidad.sql"
+# Clases de cuenta de ventas_vs_contabilidad que se comparan con VENTAS neta.
+CLASES_DE_VENTA = ("venta", "devolucion", "otro_operacional")
+# Diferencia mensual (en %) por encima de la cual el log nombra el mes.
+MARGEN_CONTABILIDAD = Decimal("0.5")
+SERIES_PAGO = "series_pago_efectuado"
+CONSULTA_SERIES_PAGO = "diagnostico/series_pago_efectuado.sql"
+SERIES_PAGO_DEFECTO = "series_pago_efectuado_defecto"
+CONSULTA_SERIES_PAGO_DEFECTO = "diagnostico/series_pago_efectuado_defecto.sql"
+BANCOS_PROPIOS = "bancos_propios"
+CONSULTA_BANCOS_PROPIOS = "diagnostico/bancos_propios.sql"
+PRODUCCION_FECHAS = "produccion_fechas"
+CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
+# Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
+CASOS_FECHAS = ("igual", "un_dia_antes", "otra")
+PRODUCCION_FECHA_REAL = "produccion_fecha_real"
+CONSULTA_FECHA_REAL = "diagnostico/produccion_fecha_real.sql"
+# Fuentes y relaciones de produccion_fecha_real.sql, en el orden del log; una combinación
+# sin documentos va en 0.
+FUENTES_FECHA_REAL = ("oign_taxdate", "arbzeit_inicio", "arbzeit_fin", "arbzeit_docdate")
+RELACIONES_FECHA_REAL = ("igual", "un_dia_antes", "antes_mas", "despues", "sin_dato")
 COLUMNAS_RESUMEN = [
     "empresa", "conjunto", "parte", "filas", "conteo_sap", "activos", "inactivos", "ventana_desde", "error",
 ]
@@ -73,6 +163,30 @@ class Diagnostico:
     carpeta: Carpeta | None = None
     partes: list[ParteDiagnostico] = field(default_factory=list)
     fallos: list[tuple[str, str]] = field(default_factory=list)
+    # Empresa -> documentos por caso de produccion_fechas (solo si la consulta salió bien).
+    fechas_produccion: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> fuente -> documentos por relación de produccion_fecha_real (si salió bien).
+    fecha_real_produccion: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> cuenta -> líneas abiertas de proveedores de cxp_por_cuenta (si salió bien).
+    cxp_por_cuenta: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> grupo del socio -> filas de OCRB de cuentas_bancarias (si salió bien).
+    cuentas_bancarias: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> (cuentas con la columna cifrada llena, cuentas) de cuentas_bancarias_cifradas.
+    cuentas_cifradas: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Empresa -> columna -> conteo de cuentas_empleados (si salió bien).
+    cuentas_empleados: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> meses y sumas de toda la ventana de ventas_vs_reporte (si salió bien).
+    ventas_vs_reporte: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Empresa -> tipo de documento -> conteos de ciudad_envio (si salió bien).
+    ciudad_envio: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> mes -> (neto contable de CLASES_DE_VENTA, VENTAS neta) (si salió bien).
+    ventas_vs_contabilidad: dict[str, dict[str, tuple[Decimal, Decimal]]] = field(default_factory=dict)
+    # Empresa -> series del pago efectuado: (serie, nombre, indicador, bloqueada) (si salió bien).
+    series_pago: dict[str, list[tuple[str, ...]]] = field(default_factory=dict)
+    # Empresa -> series por defecto del pago efectuado en ONNM (si salió bien).
+    series_pago_defecto: dict[str, list[str]] = field(default_factory=dict)
+    # Empresa -> (banco, cuenta de mayor, cuentas) de bancos_propios (si salió bien).
+    bancos_propios: dict[str, list[tuple[str, str, int]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -106,6 +220,183 @@ class Diagnostico:
                 conn, consultas.leer(CONSULTA_LISTAS, esquema_db), f"{empresa} {LISTAS_PRECIOS}", esquema_db
             )
             p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+        except Exception as exc:
+            self._fallo(p, exc)
+        self._leer_cxp_por_cuenta(conn, empresa, esquema_db)
+        self._leer_cuentas_bancarias(conn, empresa, esquema_db)
+        self._leer_cuentas_empleados(conn, empresa, esquema_db)
+        self._leer_ventas_vs_reporte(conn, empresa, esquema_db)
+        self._leer_ciudad_envio(conn, empresa, esquema_db)
+        self._leer_ventas_vs_contabilidad(conn, empresa, esquema_db)
+        self._leer_configuracion_pagos(conn, empresa, esquema_db)
+        if esquema.es_de_la_empresa("PRODUCCION", empresa):
+            self._leer_fechas_produccion(conn, empresa, esquema_db)
+            self._leer_fecha_real_produccion(conn, empresa, esquema_db)
+
+    def _leer_cxp_por_cuenta(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """En qué cuentas están las líneas abiertas de los proveedores, sin el filtro de
+        cuentas ni de asientos de CUENTAS_POR_PAGAR, para decidir qué cuentas agregar."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", CXP_POR_CUENTA)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(CONSULTA_CXP_POR_CUENTA, esquema_db), f"{empresa} {CXP_POR_CUENTA}",
+                esquema_db,
+            )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            cuenta, lineas = columnas.index("cuenta"), columnas.index("lineas")
+            por_cuenta: dict[str, int] = {}
+            for f in datos:
+                por_cuenta[str(f[cuenta])] = por_cuenta.get(str(f[cuenta]), 0) + int(f[lineas])
+            self.cxp_por_cuenta[empresa] = dict(sorted(por_cuenta.items()))
+        except Exception as exc:
+            self._fallo(p, exc)
+
+    def _leer_conteos(
+        self, conn: Any, empresa: str, esquema_db: str, parte: str, consulta: str,
+        procesar: Callable[[list[str], list[tuple]], None],
+    ) -> None:
+        """Una consulta de conteos del diagnóstico: guarda su parte y pasa columnas y filas a
+        `procesar`. Si la consulta falla, o su respuesta no es la esperada (otra columna, un
+        conteo que no es número), queda como error de la parte y lo demás sigue."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", parte)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(consulta, esquema_db), f"{empresa} {parte}", esquema_db
+            )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            procesar(columnas, datos)
+        except Exception as exc:
+            self._fallo(p, exc)
+
+    def _leer_cuentas_bancarias(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántas cuentas bancarias de socios (OCRB) hay por grupo del socio y cuántas tienen
+        el número cifrado (pedido de Tesorería 20261203-tesoreria-008). Dos consultas: si la
+        columna cifrada no existe con ese nombre, la primera igual sale."""
+
+        def por_grupo(columnas: list[str], datos: list[tuple]) -> None:
+            grupo, cuentas = columnas.index("grupo"), columnas.index("cuentas")
+            self.cuentas_bancarias[empresa] = dict(sorted((str(f[grupo]), int(f[cuentas])) for f in datos))
+
+        def cifradas(columnas: list[str], datos: list[tuple]) -> None:
+            cuentas, llenas = columnas.index("cuentas"), columnas.index("cuentas_cifradas")
+            self.cuentas_cifradas[empresa] = (
+                sum(int(f[llenas]) for f in datos), sum(int(f[cuentas]) for f in datos)
+            )
+
+        self._leer_conteos(conn, empresa, esquema_db, CUENTAS_BANCARIAS, CONSULTA_CUENTAS_BANCARIAS, por_grupo)
+        self._leer_conteos(conn, empresa, esquema_db, CUENTAS_CIFRADAS, CONSULTA_CUENTAS_CIFRADAS, cifradas)
+
+    def _leer_cuentas_empleados(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cómo están las cuentas de los empleados en OHEM y cómo se ligan a su proveedor EM
+        (orden 20261204-bases-sap-031). Una fila de conteos; ningún valor de OHEM."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            [fila] = datos
+            self.cuentas_empleados[empresa] = {c: int(v) for c, v in zip(columnas, fila)}
+
+        self._leer_conteos(conn, empresa, esquema_db, CUENTAS_EMPLEADOS, CONSULTA_CUENTAS_EMPLEADOS, conteos)
+
+    def _leer_ventas_vs_reporte(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Las ventas del robot frente al reporte VENTAS_DETALLADAS de SAP, por mes y canal, con
+        lo que el reporte deja fuera y lo que repite (pedido del Panel 20261204-panel-005)."""
+
+        def sumas(columnas: list[str], datos: list[tuple]) -> None:
+            filas = [dict(zip(columnas, f)) for f in datos]
+            totales = {c: Decimal(0) for c in SUMAS_VENTAS_VS_REPORTE}
+            for f in filas:
+                for c in SUMAS_VENTAS_VS_REPORTE:
+                    totales[c] += Decimal(str(f[c] or 0))
+            self.ventas_vs_reporte[empresa] = {"meses": len({f["mes"] for f in filas}), **totales}
+
+        self._leer_conteos(conn, empresa, esquema_db, VENTAS_VS_REPORTE, CONSULTA_VENTAS_VS_REPORTE, sumas)
+
+    def _leer_ciudad_envio(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Si las facturas y notas crédito traen la ciudad de envío (CityS o el municipio de
+        usuario U_HBT_MunMedS), por tipo de documento (pedido del Panel 20261204-panel-004)."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            tipo = columnas.index("tipo")
+            self.ciudad_envio[empresa] = {
+                str(f[tipo]): {c: int(v) for c, v in zip(columnas, f) if c != "tipo"} for f in datos
+            }
+
+        self._leer_conteos(conn, empresa, esquema_db, CIUDAD_ENVIO, CONSULTA_CIUDAD_ENVIO, conteos)
+
+    def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
+        20261204-bases-sap-037, punto A.5). Solo sumas; ningún socio ni documento."""
+
+        def por_mes(columnas: list[str], datos: list[tuple]) -> None:
+            meses: dict[str, tuple[Decimal, Decimal]] = {}
+            for f in (dict(zip(columnas, fila)) for fila in datos):
+                contable, ventas = meses.get(str(f["mes"]), (Decimal(0), Decimal(0)))
+                if f["clase"] in CLASES_DE_VENTA:
+                    contable += Decimal(str(f["neto"] or 0))
+                # VENTAS neta es la misma en todas las cuentas del mes.
+                meses[str(f["mes"])] = (contable, Decimal(str(f["ventas_neta_mes"] or ventas)))
+            self.ventas_vs_contabilidad[empresa] = dict(sorted(meses.items()))
+
+        self._leer_conteos(
+            conn, empresa, esquema_db, VENTAS_VS_CONTABILIDAD, CONSULTA_VENTAS_VS_CONTABILIDAD, por_mes
+        )
+
+    def _leer_configuracion_pagos(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Series del pago efectuado (objeto 46) y bancos propios con su cuenta de mayor, para
+        la plantilla DTW de Tesorería (pedido 20261204-tesoreria-008). Solo configuración:
+        ningún número de cuenta bancaria. Tres consultas: si una falla, las otras salen."""
+
+        def series(columnas: list[str], datos: list[tuple]) -> None:
+            i = [columnas.index(c) for c in ("serie", "nombre_serie", "indicador", "bloqueada")]
+            self.series_pago[empresa] = [tuple(texto_crudo(f[j]) for j in i) for f in datos]
+
+        def defecto(columnas: list[str], datos: list[tuple]) -> None:
+            i = columnas.index("serie_por_defecto")
+            self.series_pago_defecto[empresa] = [texto_crudo(f[i]) for f in datos]
+
+        def bancos(columnas: list[str], datos: list[tuple]) -> None:
+            banco, mayor, cuentas = (columnas.index(c) for c in ("banco", "cuenta_mayor", "cuentas"))
+            self.bancos_propios[empresa] = [
+                (texto_crudo(f[banco]), texto_crudo(f[mayor]), int(f[cuentas])) for f in datos
+            ]
+
+        self._leer_conteos(conn, empresa, esquema_db, SERIES_PAGO, CONSULTA_SERIES_PAGO, series)
+        self._leer_conteos(conn, empresa, esquema_db, SERIES_PAGO_DEFECTO, CONSULTA_SERIES_PAGO_DEFECTO, defecto)
+        self._leer_conteos(conn, empresa, esquema_db, BANCOS_PROPIOS, CONSULTA_BANCOS_PROPIOS, bancos)
+
+    def _leer_fechas_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántas entradas de producto terminado tienen DocDate igual, un día antes u otra
+        diferencia frente a su CreateDate (ticket del Panel 20261130-panel-003)."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", PRODUCCION_FECHAS)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(CONSULTA_FECHAS, esquema_db), f"{empresa} {PRODUCCION_FECHAS}", esquema_db
+            )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            conteos = dict.fromkeys(CASOS_FECHAS, 0)
+            conteos.update({str(caso): int(documentos) for caso, documentos in datos})
+            self.fechas_produccion[empresa] = conteos
+        except Exception as exc:
+            self._fallo(p, exc)
+
+    def _leer_fecha_real_produccion(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántas de esas entradas tienen otra fecha candidata a la del trabajo real (TaxDate
+        y los reportes de tiempo de BEAS) igual, antes o después de su DocDate, o sin dato
+        (ticket del Panel 20261201-panel-001)."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", PRODUCCION_FECHA_REAL)
+        self.partes.append(p)
+        try:
+            columnas, datos = hana.ejecutar(
+                conn, consultas.leer(CONSULTA_FECHA_REAL, esquema_db), f"{empresa} {PRODUCCION_FECHA_REAL}",
+                esquema_db,
+            )
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            conteos = {fuente: dict.fromkeys(RELACIONES_FECHA_REAL, 0) for fuente in FUENTES_FECHA_REAL}
+            for fuente, relacion, documentos in datos:
+                conteos.setdefault(str(fuente), {})[str(relacion)] = int(documentos)
+            self.fecha_real_produccion[empresa] = conteos
         except Exception as exc:
             self._fallo(p, exc)
 
@@ -163,12 +454,113 @@ class Diagnostico:
                 log.error("No se pudo guardar el resumen del diagnóstico: %s", exc)
                 self.fallos.append(("CARPETA", f"No se pudo guardar el resumen del diagnóstico: {exc}"))
             self._mostrar(filas)
+        for empresa, por_cuenta in self.cxp_por_cuenta.items():
+            # Solo cuentas y líneas: los saldos quedan en el CSV, nunca en el log.
+            log.info(
+                "Cuentas por pagar por cuenta %s (líneas abiertas de proveedores, sin filtro de cuentas ni "
+                "de asientos): %d cuentas, %d líneas (%s).",
+                empresa, len(por_cuenta), sum(por_cuenta.values()),
+                ", ".join(f"{c}={n}" for c, n in por_cuenta.items()),
+            )
+        for empresa in self.cfg.hana.empresas:
+            # Solo conteos por grupo del socio: ningún número, banco ni código.
+            por_grupo = self.cuentas_bancarias.get(empresa)
+            if por_grupo is not None:
+                log.info(
+                    "Cuentas bancarias %s (filas de OCRB por grupo del socio; proveedores activos por "
+                    "prefijo): %d cuentas (%s).",
+                    empresa, sum(por_grupo.values()), ", ".join(f"{g}={n}" for g, n in por_grupo.items()),
+                )
+            if empresa in self.cuentas_cifradas:
+                cifradas, total = self.cuentas_cifradas[empresa]
+                log.info(
+                    "Cuentas bancarias cifradas %s (filas de OCRB con la columna cifrada no vacía): "
+                    "%d de %d cuentas.", empresa, cifradas, total,
+                )
+            if empresa in self.cuentas_empleados:
+                log.info(
+                    "Cuentas de empleados %s (OHEM, solo conteos): %s.",
+                    empresa, ", ".join(f"{c}={n}" for c, n in self.cuentas_empleados[empresa].items()),
+                )
+            if empresa in self.ventas_vs_reporte:
+                # Solo sumas de toda la ventana; el detalle por mes y canal queda en el CSV.
+                v = self.ventas_vs_reporte[empresa]
+                log.info(
+                    "Ventas frente al reporte VENTAS_DETALLADAS %s (por mes de DocDate y canal): %d meses; "
+                    "robot=%.2f; reporte=%.2f; fuera del reporte=%.2f; extra por filas repetidas=%.2f; "
+                    "solo impuesto (fórmula del reporte)=%.2f; fuera del reporte de documentos de servicio=%.2f.",
+                    empresa, v["meses"], v["total_robot"], v["total_reporte"],
+                    v["total_robot_sin_fila_en_reporte"], v["total_extra_por_repeticion"],
+                    v["total_formula_solo_impuesto"], v["total_robot_sin_fila_servicio"],
+                )
+            for tipo, conteos in self.ciudad_envio.get(empresa, {}).items():
+                log.info(
+                    "Ciudad de envío %s, %s: %s.",
+                    empresa, tipo, ", ".join(f"{c}={n}" for c, n in conteos.items()),
+                )
+            self._mostrar_ventas_vs_contabilidad(empresa)
+            self._mostrar_configuracion_pagos(empresa)
+        for empresa, conteos in self.fechas_produccion.items():
+            log.info(
+                "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
+                empresa, ", ".join(f"{caso}={conteos[caso]}" for caso in CASOS_FECHAS),
+            )
+        for empresa, por_fuente in self.fecha_real_produccion.items():
+            for fuente in FUENTES_FECHA_REAL:
+                log.info(
+                    "Fecha real de producción %s, %s (frente al DocDate de las entradas de producto "
+                    "terminado creadas en los últimos 30 días): %s.",
+                    empresa, fuente,
+                    ", ".join(f"{r}={por_fuente[fuente][r]}" for r in RELACIONES_FECHA_REAL),
+                )
         try:
             self.carpeta.purgar_diagnostico(self.momento.date())
         except OSError as exc:
             log.error("Falló la retención del diagnóstico: %s", exc)
             self.fallos.append(("CARPETA", f"Falló la retención del diagnóstico: {exc}"))
         return list(self.fallos)
+
+    def _mostrar_ventas_vs_contabilidad(self, empresa: str) -> None:
+        """Totales de la ventana y los meses cuya VENTAS neta se aparta más de MARGEN_CONTABILIDAD
+        de la contabilidad; el detalle por cuenta y tipo queda en el CSV."""
+        meses = self.ventas_vs_contabilidad.get(empresa)
+        if meses is None:
+            return
+        fuera = []
+        for mes, (contable, ventas) in meses.items():
+            if contable == 0:
+                if ventas != 0:
+                    fuera.append(f"{mes} (sin contabilidad)")
+            elif abs(ventas - contable) * 100 / abs(contable) > MARGEN_CONTABILIDAD:
+                fuera.append(f"{mes} ({(ventas - contable) * 100 / abs(contable):+.2f} %)")
+        log.info(
+            "Ventas frente a contabilidad %s (Crédito - Débito por RefDate de las cuentas de venta, "
+            "devoluciones y otros ingresos operacionales; VENTAS neta por DocDate): %d meses; "
+            "contabilidad=%.2f; ventas=%.2f; meses con más de 0,5 %% de diferencia: %s.",
+            empresa, len(meses), sum(c for c, _ in meses.values()), sum(v for _, v in meses.values()),
+            ", ".join(fuera) or "ninguno",
+        )
+
+    def _mostrar_configuracion_pagos(self, empresa: str) -> None:
+        """Series y bancos propios en el log: configuración, nunca números de cuenta bancaria."""
+        if empresa in self.series_pago:
+            log.info(
+                "Series de pago efectuado %s (NNM1, objeto 46): %s.", empresa,
+                ", ".join(f"{s} {n} (indicador {i}, bloqueada {b})" for s, n, i, b in self.series_pago[empresa])
+                or "ninguna",
+            )
+        if empresa in self.series_pago_defecto:
+            log.info(
+                "Serie por defecto de pago efectuado %s (ONNM, objeto 46): %s.", empresa,
+                ", ".join(self.series_pago_defecto[empresa]) or "ninguna",
+            )
+        if empresa in self.bancos_propios:
+            filas = self.bancos_propios[empresa]
+            log.info(
+                "Bancos propios %s (DSC1, sin número de cuenta): %d cuentas; banco y cuenta de mayor: %s.",
+                empresa, sum(n for _, _, n in filas),
+                ", ".join(f"{b}={m or 'sin cuenta de mayor'}" for b, m, _ in filas) or "ninguno",
+            )
 
     @staticmethod
     def _mostrar(filas: list[list[Any]]) -> None:

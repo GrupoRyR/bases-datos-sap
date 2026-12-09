@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 import config
 from config import BOGOTA, EmpresaHana
-from esquema import PRECIOS, Parte
+from esquema import PARTES, PRECIOS, Columna, Parte
 
 TROZO_SOCIOS = 500  # códigos por IN (...) en direcciones y contactos
 
@@ -36,13 +36,15 @@ _RE_ID_PEDIDO_APP = re.compile(
 
 @dataclass(frozen=True)
 class CampoMarcado:
-    """Expresión `CAST(...) AS "<alias>"` de un campo que solo existe en Segurex, con su
-    marcador al final de la línea; en las demás empresas se cambia por `nulo`."""
+    """Expresión `CAST(...) AS "<alias>"` de un campo que solo vale en algunas empresas
+    (`empresas`; por defecto, los campos de Segurex), con su marcador al final de la línea;
+    en las demás empresas se cambia por `nulo`."""
 
     marcador: str
     alias: str
     nulo: str
     patron: re.Pattern[str]
+    empresas: tuple[str, ...] = EMPRESAS_CON_CAMPOS_SGX
 
 
 def _campo_de_pedidos(marcador: str, alias: str, nulo: str) -> CampoMarcado:
@@ -84,6 +86,146 @@ def sql_desde_fecha(sql: str, dia: str) -> str:
             f"La consulta no tiene la expresión de la ventana ({EXPRESION_VENTANA}); no se corre."
         )
     return sql.replace(EXPRESION_VENTANA, f"TO_DATE('{dia}', 'YYYY-MM-DD')")
+
+
+# `<columna> >= <expresión de la ventana>`: la columna con su alias de tabla (T0."DocDate").
+_RE_FILTRO_VENTANA = re.compile(
+    r'(?P<columna>(?:[A-Za-z_]\w*\.)?(?:"[^"\n]+"|[A-Za-z_]\w*))(?P<espacio>\s*)>=\s*'
+    + re.escape(EXPRESION_VENTANA)
+)
+
+
+def _partir_comentario(linea: str) -> tuple[str, str]:
+    """(código, comentario) de una línea: el comentario empieza en el primer `--` que no
+    está dentro de un texto ('...') ni de un nombre entre comillas ("...")."""
+    comilla: str | None = None
+    for i, caracter in enumerate(linea):
+        if comilla:
+            if caracter == comilla:
+                comilla = None
+        elif caracter in ("'", '"'):
+            comilla = caracter
+        elif linea.startswith("--", i):
+            return linea[:i], linea[i:]
+    return linea, ""
+
+
+def _fecha_sql(dia: date) -> str:
+    return f"TO_DATE('{dia.isoformat()}', 'YYYY-MM-DD')"
+
+
+def sql_rango(sql: str, desde: date, hasta: date) -> str:
+    """La consulta con su ventana cambiada por el rango cerrado de `desde` a `hasta`.
+
+    Para el histórico de VENTAS (contrato §10.4): la consulta es la misma de la nocturna
+    y solo cambia el filtro de la fecha. Cada `<columna> >= <expresión de la ventana>`
+    del código pasa a `<columna> BETWEEN <desde> AND <hasta>` sobre la misma columna, así
+    que las dos nunca se separan. Los comentarios no cuentan y no se tocan.
+
+    Falla con ConfigError si el código no tiene la expresión o si una aparición no tiene
+    esa forma: así nunca corre una consulta con otra ventana. Las fechas solo llegan
+    como `date`, nunca como texto.
+    """
+    for dia in (desde, hasta):
+        if not isinstance(dia, date) or isinstance(dia, datetime):
+            raise TypeError(f"El rango de la consulta va con fechas (date), no {type(dia).__name__}.")
+    if hasta < desde:
+        raise ValueError(f"El rango de la consulta va al revés: {desde} a {hasta}.")
+    rango = f"BETWEEN {_fecha_sql(desde)} AND {_fecha_sql(hasta)}"
+    lineas = sql.split("\n")
+    cambios = 0
+    for i, linea in enumerate(lineas):
+        codigo, comentario = _partir_comentario(linea)
+        apariciones = codigo.count(EXPRESION_VENTANA)
+        if not apariciones:
+            continue
+        nuevo, cambiadas = _RE_FILTRO_VENTANA.subn(
+            lambda m: f"{m['columna']}{m['espacio']}{rango}", codigo
+        )
+        if cambiadas != apariciones:
+            raise config.ConfigError(
+                f"La consulta usa la expresión de la ventana ({EXPRESION_VENTANA}) fuera de un filtro "
+                f"`<columna> >= ...` en la línea {i + 1}; no se corre con un rango."
+            )
+        lineas[i] = nuevo + comentario
+        cambios += cambiadas
+    if not cambios:
+        raise config.ConfigError(
+            f"La consulta no tiene la expresión de la ventana ({EXPRESION_VENTANA}); no se corre."
+        )
+    return "\n".join(lineas)
+
+
+# Kilos de VENTAS (orden 016): la columna «Tot KG» de la consulta guardada «AnálisisVentas-1»
+# de Derivados (INV1.Quantity * OITM.NumInSale, y por -1 en RIN1) va en el SELECT de
+# ventas.sql antes del código de envío, con esta etiqueta, el signo de "Cantidad" y el
+# marcador `-- @kilos` al final de la línea (después de la coma). Una línea sin artículo o
+# sin NumInSale va en NULL: la API la guarda así (contrato §10 y §10.5). Si la consulta no
+# trae la columna, todo lo que necesita kilos falla cerrado (exigir_kilos y sql_ventas):
+# nunca se envían kilos inventados.
+MARCADOR_KILOS = "@kilos"
+ALIAS_KILOS = "Kilos"
+# Empresas donde la expresión de kilos es de verdad: «AnálisisVentas-1» es de Derivados y en
+# Segurex no está confirmado que OITM.NumInSale sean kilos. En las demás, la expresión marcada
+# cambia por KILOS_NULO (sql_ventas): la nocturna, el histórico y el complemento de Segurex
+# mandan kilos en null.
+EMPRESAS_CON_KILOS = ("SDC",)
+KILOS_NULO = "CAST(NULL AS DECIMAL(19, 6))"
+KILOS_VENTAS = CampoMarcado(
+    MARCADOR_KILOS, ALIAS_KILOS, KILOS_NULO,
+    re.compile(r'CAST\([^\n]*?\)(?=[ \t]+AS[ \t]+"Kilos",?[ \t]*--[ \t]*@kilos)'),
+    EMPRESAS_CON_KILOS,
+)
+# El envoltorio la nombra entre comillas (X."Kilos"): en HANA eso distingue mayúsculas, así
+# que la etiqueta va exacta; solo AS puede ir en minúsculas.
+_RE_ALIAS_KILOS = re.compile(r'\b(?i:AS)\s+"' + re.escape(ALIAS_KILOS) + '"')
+
+
+def _sin_comentarios(sql: str) -> str:
+    return "\n".join(_partir_comentario(linea)[0] for linea in sql.split("\n"))
+
+
+def exigir_kilos(sql: str) -> None:
+    """Falla con ConfigError si la consulta de ventas no trae la columna de kilos.
+
+    Busca `AS "Kilos"` en el código; los comentarios no cuentan. El complemento la llama
+    antes de esperar el candado o subir la VPN: sin la expresión de «Tot KG» no corre.
+    """
+    if not _RE_ALIAS_KILOS.search(_sin_comentarios(sql)):
+        raise config.ConfigError(
+            f'La consulta de ventas no trae la columna de kilos (... AS "{ALIAS_KILOS}" al final del '
+            f"SELECT, donde va el marcador -- {MARCADOR_KILOS}): falta la expresión de «Tot KG» de "
+            "«AnálisisVentas-1» (orden 016). No se corre, para no enviar kilos inventados ni vacíos."
+        )
+
+
+# Lo que llena la corrida complemento de VENTAS (contrato §10.5), además de la llave y la fecha.
+COLUMNAS_DEL_COMPLEMENTO = ("kilos", "codigo_envio")
+
+
+def columnas_complemento() -> tuple[Columna, ...]:
+    """Columnas del complemento de VENTAS, las de la parte ventas, en su orden: la llave, su
+    columna de la ventana (fecha_contabilizacion), kilos y codigo_envio (contrato §10.5). La
+    llave y la fecha son obligatorias; kilos y codigo_envio pueden llegar vacíos."""
+    ventas = PARTES["ventas"]
+    return tuple(
+        c for c in ventas.columnas
+        if c.nombre in ventas.llave or c.nombre in (ventas.columna_ventana, *COLUMNAS_DEL_COMPLEMENTO)
+    )
+
+
+def sql_complemento(sql: str, desde: date, hasta: date) -> str:
+    """La consulta de ventas de una empresa (sql_de_empresa) con el rango de `desde` a
+    `hasta` (sql_rango), de la que solo salen la llave, la fecha, los kilos y el código de
+    envío.
+
+    Las columnas van una por una, con las etiquetas de la consulta. Falla con ConfigError si
+    la consulta no trae kilos (exigir_kilos) o no tiene la expresión de la ventana. El
+    conteo es sql_contar de esta misma consulta.
+    """
+    exigir_kilos(sql)
+    lista = ", ".join(f'X."{c.hana}"' for c in columnas_complemento())
+    return f"SELECT {lista} FROM (\n{sql_rango(sql, desde, hasta)}\n) X"
 
 
 def ruta_consulta(nombre_relativo: str, esquema: str) -> Path:
@@ -152,57 +294,141 @@ def sql_cuentas(sql: str, cuentas: tuple[str, ...]) -> str:
     return _envolver(sql, f'X."Cuenta visible" IN ({lista})')
 
 
+# Filtro de prefijos del código del socio de CUENTAS_POR_PAGAR (contrato §14.1). El archivo lo
+# trae como CxPWeb, `(T1."CardCode" LIKE 'PN%' OR T1."CardCode" LIKE 'PI%')`, y corre así en el
+# Query Manager; el robot lo cambia por los prefijos de la empresa (sql_prefijos_cxp).
+_RE_FILTRO_PREFIJOS_CXP = re.compile(
+    r"""\(T1\."CardCode" LIKE '[^'%\n]*%'(?: OR T1\."CardCode" LIKE '[^'%\n]*%')*\)"""
+)
+_RE_PREFIJO_CXP = re.compile(r"[A-Z0-9]+")
+
+
+def filtro_prefijos_cxp(prefijos: tuple[str, ...]) -> str:
+    """`(T1."CardCode" LIKE 'PN%' OR ...)` con esos prefijos, en su orden. Cada prefijo se
+    revisa otra vez aquí (solo mayúsculas y dígitos, como config._prefijos), porque se
+    escribe dentro del SQL."""
+    if not prefijos or not all(isinstance(p, str) and _RE_PREFIJO_CXP.fullmatch(p) for p in prefijos):
+        raise config.ConfigError(
+            f"Los prefijos del código del socio deben ser mayúsculas y dígitos: {prefijos!r}; no se corre."
+        )
+    return "(" + " OR ".join(f"""T1."CardCode" LIKE '{p}%'""" for p in prefijos) + ")"
+
+
+def sql_prefijos_cxp(sql: str, prefijos: tuple[str, ...]) -> str:
+    """La consulta de CUENTAS_POR_PAGAR con su filtro de prefijos del código del socio cambiado
+    por `prefijos` (contrato §14.1). Con PN y PI, los del archivo, queda byte por byte igual.
+
+    El filtro va dentro de la consulta (el de afuera no alcanza: el de adentro ya descartó a
+    los demás socios). Los comentarios no cuentan y no se tocan. Falla con ConfigError si el
+    código no tiene exactamente un filtro de prefijos o si un prefijo no es válido: así nunca
+    corre con otros socios.
+    """
+    filtro = filtro_prefijos_cxp(prefijos)
+    lineas = sql.split("\n")
+    encontrados = 0
+    for i, linea in enumerate(lineas):
+        codigo, comentario = _partir_comentario(linea)
+        nuevo, cambiados = _RE_FILTRO_PREFIJOS_CXP.subn(lambda _: filtro, codigo)
+        if cambiados:
+            lineas[i] = nuevo + comentario
+            encontrados += cambiados
+    if encontrados != 1:
+        raise config.ConfigError(
+            "La consulta de cuentas por pagar debe tener exactamente un filtro de prefijos del código "
+            f"""del socio, (T1."CardCode" LIKE '..%' OR ...) (encontrados: {encontrados}); no se corre."""
+        )
+    return "\n".join(lineas)
+
+
+def sql_cxp(
+    sql: str, cuentas: tuple[str, ...], excluir: tuple[str, ...] = (), prefijos: tuple[str, ...] | None = None
+) -> str:
+    """Solo las filas de esas cuentas de proveedores y sin esos asientos (CUENTAS_POR_PAGAR,
+    contrato §14.1): `X."Cuenta visible" IN (...)` y, si hay asientos, `X."trans_id" NOT IN
+    (...)`. Cuentas y asientos son solo dígitos (config._cuentas); los asientos van como número
+    y se revisan otra vez aquí, porque se escriben dentro del SQL. Con `prefijos`, el filtro de
+    prefijos del código del socio de adentro cambia por esos (sql_prefijos_cxp); sin ellos, va
+    el del archivo."""
+    if prefijos is not None:
+        sql = sql_prefijos_cxp(sql, prefijos)
+    lista = ", ".join(f"'{cuenta}'" for cuenta in cuentas)
+    condicion = f'X."Cuenta visible" IN ({lista})'
+    if excluir:
+        condicion += f' AND X."trans_id" NOT IN ({", ".join(str(int(t)) for t in excluir)})'
+    return _envolver(sql, condicion)
+
+
 def sql_id_pedido_app(sql: str, empresa: str) -> str:
-    """La consulta de ventas para una empresa: tal cual en Segurex; en las demás, con
-    la expresión marcada `-- @id_pedido_app` cambiada por un NULL (contrato §10).
+    """La consulta de ventas con solo el id del pedido de la app de la empresa: tal cual en
+    Segurex; en las demás, con la expresión marcada `-- @id_pedido_app` cambiada por un NULL
+    (contrato §10). Los kilos no cambian: la consulta de una empresa es sql_ventas.
 
     Si el marcador falta, se repite o la expresión no se reconoce, falla en vez de
     correr: sin él, Derivados pediría una columna que no tiene.
     """
-    return _sin_campos_sgx(sql, empresa, (ID_PEDIDO_APP_VENTAS,), "ventas")
+    return _campos_de_empresa(sql, empresa, (ID_PEDIDO_APP_VENTAS,), "ventas")
+
+
+def sql_ventas(sql: str, empresa: str) -> str:
+    """La consulta de ventas para una empresa (contrato §10): el id del pedido de la app
+    como en sql_id_pedido_app y los kilos tal cual en EMPRESAS_CON_KILOS; en las demás, la
+    expresión marcada `-- @kilos` cambia por KILOS_NULO.
+
+    Falla igual que sql_id_pedido_app si una de las dos marcas falta, se repite o su
+    expresión no se reconoce: sin la de kilos, Segurex leería NumInSale como kilos.
+    """
+    return _campos_de_empresa(sql, empresa, (ID_PEDIDO_APP_VENTAS, KILOS_VENTAS), "ventas")
 
 
 def sql_pedidos(sql: str, empresa: str) -> str:
     """La consulta de pedidos para una empresa: tal cual en Segurex; en las demás, con
     las expresiones marcadas `-- @id_pedido_app` y `-- @familia` cambiadas por un NULL
     (contrato §11.2). Falla igual que sql_id_pedido_app si una marca no se reconoce."""
-    return _sin_campos_sgx(sql, empresa, CAMPOS_SGX_PEDIDOS, "pedidos")
+    return _campos_de_empresa(sql, empresa, CAMPOS_SGX_PEDIDOS, "pedidos")
 
 
 def sql_de_empresa(parte: Parte, sql: str, empresa: str) -> str:
     """El texto de la consulta de una parte para una empresa, sin filtros: en VENTAS y
-    PEDIDOS, los campos que solo tiene Segurex cambian por NULL en las demás empresas."""
+    PEDIDOS, los campos que solo tiene Segurex cambian por NULL en las demás empresas, y en
+    VENTAS los kilos, que solo son de verdad en Derivados, cambian por NULL en Segurex."""
     if parte.conjunto == "VENTAS":
-        return sql_id_pedido_app(sql, empresa)
+        return sql_ventas(sql, empresa)
     if parte.conjunto == "PEDIDOS":
         return sql_pedidos(sql, empresa)
     return sql
 
 
-def _sin_campos_sgx(sql: str, empresa: str, campos: tuple[CampoMarcado, ...], que: str) -> str:
+def _campos_de_empresa(sql: str, empresa: str, campos: tuple[CampoMarcado, ...], que: str) -> str:
+    """La consulta con cada campo marcado cambiado por su NULL si la empresa no está en las
+    del campo. Todos los marcadores se revisan en todas las empresas."""
     cambiada = sql
     for campo in campos:
         marcadores = sql.count(campo.marcador)
-        cambiada, expresiones = campo.patron.subn(campo.nulo, cambiada)
+        nula, expresiones = campo.patron.subn(campo.nulo, cambiada)
         if marcadores != 1 or expresiones != 1:
             raise config.ConfigError(
                 f"La consulta de {que} debe tener exactamente una expresión "
                 f'CAST(...) AS "{campo.alias}" marcada con \'-- {campo.marcador}\' en la misma '
                 f"línea (marcadores: {marcadores}, expresiones: {expresiones}); no se corre."
             )
-    return sql if empresa in EMPRESAS_CON_CAMPOS_SGX else cambiada
+        if empresa not in campo.empresas:
+            cambiada = nula
+    return cambiada
 
 
 def leer_parte(parte: Parte, empresa: EmpresaHana) -> str:
     """Consulta de una parte para una empresa, con el filtro propio de la empresa.
 
-    Dos partes cambian por empresa y lo hacen afuera del archivo, que es uno solo y
+    Algunas partes cambian por empresa y lo hacen afuera del archivo, que es uno solo y
     corre tal cual en el Query Manager: `precios` trae todas las listas y el robot se
     queda con la pública, por número (HANA_<EMPRESA>_LISTA_PRECIOS); `cartera` trae
-    todas las cuentas y se queda con las de la empresa (HANA_<EMPRESA>_CUENTAS_CARTERA).
+    todas las cuentas y se queda con las de la empresa (HANA_<EMPRESA>_CUENTAS_CARTERA), y
+    las dos de CUENTAS_POR_PAGAR, con sus cuentas de proveedores, sin sus asientos excluidos y
+    con los prefijos de socio de la empresa en el filtro de adentro (HANA_<EMPRESA>_CUENTAS_CXP,
+    HANA_<EMPRESA>_CXP_EXCLUIR_ASIENTOS y HANA_<EMPRESA>_CXP_PREFIJOS, contrato §14.1).
     `ventas` es la consulta del gestor: en Derivados cambia la expresión marcada del id
-    del pedido de la app por un NULL (sql_id_pedido_app); `pedidos` cambia ahí el id del
-    pedido de la app y la familia (sql_pedidos).
+    del pedido de la app por un NULL y en Segurex la de los kilos (sql_ventas); `pedidos`
+    cambia en Derivados el id del pedido de la app y la familia (sql_pedidos).
     """
     sql = sql_de_empresa(parte, leer(parte.consulta, empresa.esquema), empresa.codigo)
     if parte.nombre == PRECIOS:
@@ -216,6 +442,18 @@ def leer_parte(parte: Parte, empresa: EmpresaHana) -> str:
                 f"{empresa.variable_cuentas_cartera} (robot/.env)."
             )
         return sql_cuentas(sql, empresa.cuentas_cartera)
+    if parte.conjunto == "CUENTAS_POR_PAGAR":
+        if not empresa.cuentas_cxp:
+            raise config.ConfigError(
+                f"{empresa.codigo} no tiene cuentas de proveedores: pon sus números separados por coma "
+                f"en {empresa.variable_cuentas_cxp} (robot/.env)."
+            )
+        if not empresa.cxp_prefijos:
+            raise config.ConfigError(
+                f"{empresa.codigo} no tiene prefijos de socio para cuentas por pagar: pon sus prefijos "
+                f"separados por coma en {empresa.variable_cxp_prefijos} (robot/.env)."
+            )
+        return sql_cxp(sql, empresa.cuentas_cxp, empresa.cxp_excluir_asientos, empresa.cxp_prefijos)
     return sql
 
 

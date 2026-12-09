@@ -8,7 +8,20 @@ los envoltorios de consultas.py:
 - `SELECT COUNT(*) FROM (...)`         -> una fila con el conteo;
 - `X."actualizado_en_sap" >= ?`       -> filas con esa hora o posterior;
 - `X."codigo_socio" IN (?, ...)`      -> filas de esos socios;
-- `X."lista_codigo" = N`              -> filas de la lista de precios N.
+- `X."lista_codigo" = N`              -> filas de la lista de precios N;
+- `<col> BETWEEN TO_DATE(...) AND TO_DATE(...)` (consultas.sql_rango, histórico de
+  VENTAS)                              -> filas con la columna de la ventana en el rango;
+- `SELECT X."a", X."b" FROM (...) X` (consultas.sql_complemento) -> solo esas columnas,
+  sacadas de las filas por su etiqueta (tipo "complemento"). Una etiqueta que la consulta de adentro no
+  tiene falla como en HANA (invalid column name).
+- CUENTAS_POR_PAGAR (consultas.sql_cxp): `X."Cuenta visible" IN (...)` -> filas de esas
+  cuentas; `X."trans_id" NOT IN (...)` -> sin esos asientos; y el filtro de prefijos de
+  adentro (`(T1."CardCode" LIKE 'PN%' OR ...)`, consultas.sql_prefijos_cxp) -> filas cuyo
+  "Código SN" empieza por uno de esos prefijos. La parte se reconoce con ese filtro de
+  vuelta al texto del archivo.
+
+Los kilos de VENTAS salen de las filas (`Kilos`) salvo cuando la consulta trae su NULL
+(consultas.KILOS_NULO, en Segurex): ahí van en None, como en HANA.
 
 La consulta de la ventana de VENTAS (consultas.SQL_VENTANA) devuelve, por empresa, los
 días de `HanaFalsa.ventanas[empresa]` en orden y, cuando se acaban, `HanaFalsa.ventana`
@@ -47,6 +60,9 @@ import consultas
 import esquema
 from config import (
     CUENTAS_CARTERA_POR_DEFECTO,
+    CUENTAS_CXP_POR_DEFECTO,
+    CXP_EXCLUIR_ASIENTOS_POR_DEFECTO,
+    CXP_PREFIJOS_POR_DEFECTO,
     AlertaConfig,
     ApiConfig,
     Config,
@@ -76,16 +92,40 @@ _RE_HBT = re.compile(r'FROM "(@HBT\w*)" T0')
 _RE_REGISTRO_DESDE = re.compile(r'X\."([^"]+)" >= \? AND X\."\1" < \?')
 _RE_REGISTRO_HASTA = re.compile(r'X\."([^"]+)" < \?')
 _RE_LISTA_PRECIOS = re.compile(r'X\."lista_codigo" = (\d+)')
+# CUENTAS_POR_PAGAR (consultas.sql_cxp): las cuentas de la empresa y los asientos excluidos.
+_RE_CUENTAS_CXP = re.compile(r'X\."Cuenta visible" IN \(([^)]*)\)')
+_RE_EXCLUIR_CXP = re.compile(r'X\."trans_id" NOT IN \(([^)]*)\)')
+# El filtro de prefijos del código del socio, dentro de la consulta, y como lo trae el archivo.
+_RE_PREFIJOS_CXP = re.compile(r"""\(T1\."CardCode" LIKE '[^'%]*%'(?: OR T1\."CardCode" LIKE '[^'%]*%')*\)""")
+_RE_PREFIJO_CXP = re.compile(r"""LIKE '([^'%]*)%'""")
+_PREFIJOS_DEL_ARCHIVO = """(T1."CardCode" LIKE 'PN%' OR T1."CardCode" LIKE 'PI%')"""
 _RE_VENTANA_FIJA = re.compile(r"TO_DATE\('\d{4}-\d{2}-\d{2}', 'YYYY-MM-DD'\)")
+_RE_PROYECCION = re.compile(r'^SELECT ((?:X\."[^"]+"(?:, )?)+) FROM \(\n')
+_RE_RANGO = re.compile(
+    r"BETWEEN TO_DATE\('(\d{4}-\d{2}-\d{2})', 'YYYY-MM-DD'\) AND TO_DATE\('(\d{4}-\d{2}-\d{2})', 'YYYY-MM-DD'\)"
+)
+_RE_KILOS_NULO = re.compile(
+    re.escape(consultas.KILOS_NULO) + r'\s+AS\s+"' + re.escape(consultas.ALIAS_KILOS) + '"'
+)
 
 
 def columnas_select(sql: str) -> list[str]:
     """Columnas del SELECT de un archivo simple: el último identificador entre comillas
-    de cada elemento entre SELECT y FROM."""
+    de cada elemento entre SELECT y FROM. Los elementos se separan por las comas de afuera
+    de los paréntesis (ROUND(SUM(...), 2) es uno solo)."""
     codigo = re.sub(r"--[^\n]*", "", sql)
     m = re.search(r"\bSELECT\b(.*?)\bFROM\b", codigo, flags=re.IGNORECASE | re.DOTALL)
     assert m, f"Sin SELECT ... FROM: {sql[:80]!r}"
-    return [re.findall(r'"([^"]+)"', item)[-1] for item in m.group(1).split(",")]
+    elementos, actual, nivel = [], "", 0
+    for caracter in m.group(1):
+        nivel += {"(": 1, ")": -1}.get(caracter, 0)
+        if caracter == "," and nivel == 0:
+            elementos.append(actual)
+            actual = ""
+        else:
+            actual += caracter
+    elementos.append(actual)
+    return [re.findall(r'"([^"]+)"', item)[-1] for item in elementos]
 
 
 def datos_archivo(empresa: str) -> dict[str, list[dict]]:
@@ -130,10 +170,104 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "catalogo/columnas": [
             columna("OCRD", "CardCode", 1), columna("OINV", "DocTotal", 30),
             columna("ZZZ_AJENA", "Algo", 1), columna("@HBT_CONFIG", "Code", 1),
-            columna("USR5", "UserCode", 1),
+            columna("USR5", "UserCode", 1), columna("OCRB", "Account", 4),
         ],
         "diagnostico/listas_precios": [
             {"ListNum": 1, "ListName": "PÚBLICA", "BASE_NUM": 1, "Factor": Decimal("1"), "ValidFor": "Y"},
+        ],
+        # Saldos abiertos de proveedores por cuenta, tipo de transacción, moneda y prefijo.
+        "diagnostico/cxp_por_cuenta": [
+            {"cuenta": c, "tipo_transaccion": t, "moneda": m, "prefijo": p, "lineas": n,
+             "proveedores": s, "saldo": Decimal(v)} for c, t, m, p, n, s, v in (
+                ("22050550", "18", "LOCAL", "PN", 40, 12, "-1500000.00"),
+                ("22050550", "46", "LOCAL", "PN", 31, 9, "2500000.00"),
+                ("22050595", "30", "LOCAL", "PN", 17, 5, "-300.00"),
+                ("22100505", "18", "USD", "PI", 3, 2, "-900.50"),
+            )
+        ],
+        # Cuentas bancarias (OCRB): solo conteos por grupo del socio, inventados.
+        "diagnostico/cuentas_bancarias": [
+            dict(zip(("grupo", "socios", "socios_con_cuenta", "socios_varias_cuentas", "cuentas",
+                      "cuentas_con_numero", "socios_con_defecto", "socios_con_defecto_cifrada"), f))
+            for f in (
+                ("EM", 50, 45, 3, 48, 48, 40, 0),
+                ("NO_PROVEEDOR", 2, 2, 0, 2, 2, 1, 0),
+                ("PN", 200, 150, 20, 172, 170, 130, 0),
+            )
+        ],
+        "diagnostico/cuentas_bancarias_cifradas": [
+            {"grupo": g, "cuentas": n, "cuentas_cifradas": c}
+            for g, n, c in (("EM", 48, 0), ("NO_PROVEEDOR", 2, 0), ("PN", 172, 0))
+        ],
+        # Cuentas de empleados (OHEM): una fila de conteos inventados.
+        "diagnostico/cuentas_empleados": [
+            dict(zip(("empleados", "activos", "retirados", "con_cuenta", "con_cuenta_cifrada", "con_banco",
+                      "con_bplink", "bplink_proveedor_em", "bplink_otro_socio", "bplink_sin_socio",
+                      "con_codigo_hbt", "codigo_hbt_proveedor_em", "codigo_hbt_otro_socio",
+                      "codigo_hbt_sin_socio", "proveedores_em_activos", "proveedores_em_sin_empleado"),
+                     (120, 95, 25, 90, 0, 88, 30, 28, 1, 1, 40, 35, 3, 2, 60, 20))),
+        ],
+        # Ventas del robot frente al reporte VENTAS_DETALLADAS, por mes y canal (sumas inventadas).
+        "diagnostico/ventas_vs_reporte": [
+            dict(zip(("mes", "canal", "lineas", "total_robot", "lineas_sin_fila_en_reporte",
+                      "total_robot_sin_fila_en_reporte", "lineas_repetidas_en_reporte",
+                      "total_extra_por_repeticion", "total_formula_reporte", "filas_reporte", "total_reporte",
+                      "lineas_solo_impuesto", "total_formula_solo_impuesto", "lineas_sin_fila_servicio",
+                      "total_robot_sin_fila_servicio"), f))
+            for f in (
+                ("2026-10", "CONS. INSTITUCIONAL", 120, Decimal("887000.00"), 3, Decimal("1000.00"), 15,
+                 Decimal("460000.00"), Decimal("887000.00"), 132, Decimal("1346000.00"),
+                 2, Decimal("300.00"), 1, Decimal("-800.00")),
+                ("2026-10", "DISTRIBUCION", 900, Decimal("1626000.00"), 10, Decimal("500.00"), 40,
+                 Decimal("136500.00"), Decimal("1626000.00"), 930, Decimal("1762000.00"),
+                 0, Decimal("0.00"), 4, Decimal("-200.00")),
+            )
+        ],
+        # Ciudad de envío: conteos por tipo de documento, inventados.
+        "diagnostico/ciudad_envio": [
+            dict(zip(("tipo", "documentos", "con_fila_direccion", "con_citys", "con_municipio",
+                      "municipio_con_nombre", "citys_igual_municipio"), f))
+            for f in (("factura", 500, 480, 0, 470, 465, 0), ("nota_credito", 40, 38, 0, 30, 30, 0))
+        ],
+        # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
+        "diagnostico/ventas_vs_contabilidad": [
+            dict(zip(("mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
+                      "neto_asiento_manual", "neto_otros", "neto_por_fecha_documento", "ventas_neta_mes"), f))
+            for f in (
+                ("2026-09", "41350501", "VENTAS", "venta", Decimal("1000.00"), Decimal("1000.00"),
+                 Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("1000.00"), Decimal("1000.00")),
+                ("2026-10", "41350501", "VENTAS", "venta", Decimal("2000.00"), Decimal("2000.00"),
+                 Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("2000.00"), Decimal("1950.00")),
+                ("2026-10", "41750501", "DEVOLUCIONES", "devolucion", Decimal("-100.00"), Decimal("0.00"),
+                 Decimal("-100.00"), Decimal("0.00"), Decimal("0.00"), Decimal("-100.00"), Decimal("1950.00")),
+                ("2026-10", "42100501", "FINANCIEROS", "no_operacional", Decimal("7.00"), Decimal("0.00"),
+                 Decimal("0.00"), Decimal("0.00"), Decimal("7.00"), Decimal("7.00"), Decimal("1950.00")),
+            )
+        ],
+        # Configuración de pagos (pedido de Tesorería 20261204-tesoreria-008), inventada.
+        "diagnostico/series_pago_efectuado": [
+            {"serie": 101, "nombre_serie": "Primaria", "indicador": "2026", "bloqueada": "N"},
+            {"serie": 102, "nombre_serie": "Manual", "indicador": "Default", "bloqueada": "Y"},
+        ],
+        "diagnostico/series_pago_efectuado_defecto": [{"serie_por_defecto": 101}],
+        "diagnostico/bancos_propios": [
+            {"banco": "BCO1", "nombre_banco": "Banco Uno", "cuenta_mayor": "11100501",
+             "nombre_cuenta_mayor": "Banco Uno corriente", "cuentas": 1},
+            {"banco": "BCO2", "nombre_banco": "Banco Dos", "cuenta_mayor": "11100502",
+             "nombre_cuenta_mayor": "Banco Dos ahorros", "cuentas": 2},
+        ],
+        # Solo conteos por caso; sin fila de "otra" (no hubo ninguna).
+        "diagnostico/produccion_fechas": [
+            {"relacion": "igual", "documentos": 4}, {"relacion": "un_dia_antes", "documentos": 21},
+        ],
+        # Por fuente y relación; las combinaciones sin documentos no salen.
+        "diagnostico/produccion_fecha_real": [
+            {"fuente": f, "relacion": r, "documentos": n} for f, r, n in (
+                ("arbzeit_docdate", "igual", 23), ("arbzeit_docdate", "sin_dato", 2),
+                ("arbzeit_fin", "despues", 5), ("arbzeit_fin", "igual", 18), ("arbzeit_fin", "sin_dato", 2),
+                ("arbzeit_inicio", "antes_mas", 3), ("arbzeit_inicio", "sin_dato", 2),
+                ("arbzeit_inicio", "un_dia_antes", 20), ("oign_taxdate", "igual", 25),
+            )
         ],
     }
 
@@ -207,6 +341,18 @@ def datos_empresa(empresa: str, clientes: int = 3, proveedores: int = 2) -> dict
         fila("precios", 3, lista_codigo=2),
     ]
     datos["cartera"] = [fila("cartera", i) for i in (1, 2, 3)]
+    # CUENTAS_POR_PAGAR: dos facturas por pagar (saldo negativo) y un saldo a favor, en las
+    # cuentas de la empresa (config.CUENTAS_CXP_POR_DEFECTO).
+    cuentas = CUENTAS_CXP_POR_DEFECTO[empresa]
+    datos["cuentas_por_pagar"] = [
+        fila("cuentas_por_pagar", i, codigo_sn=f"PN{empresa}{i:03d}", cuenta=cuentas[i % 2],
+             saldo=Decimal(f"-{100 * i}.25"), por_pagar=Decimal(f"{100 * i}.25"), trans_id=500 + i)
+        for i in (1, 2)
+    ]
+    datos["saldos_favor"] = [
+        fila("saldos_favor", 3, codigo_sn=f"PI{empresa}003", cuenta=cuentas[0], saldo=Decimal("40.5"),
+             por_pagar=Decimal("-40.5"), trans_id=503)
+    ]
     return datos
 
 
@@ -221,6 +367,9 @@ def config_de_prueba(csv_dir: Path) -> Config:
                 codigo: EmpresaHana(
                     codigo, f"usuario-{codigo}", f"clave-{codigo}-prueba", esquema_db, lista_precios=1,
                     cuentas_cartera=CUENTAS_CARTERA_POR_DEFECTO[codigo],
+                    cuentas_cxp=CUENTAS_CXP_POR_DEFECTO[codigo],
+                    cxp_excluir_asientos=CXP_EXCLUIR_ASIENTOS_POR_DEFECTO[codigo],
+                    cxp_prefijos=CXP_PREFIJOS_POR_DEFECTO[codigo],
                 )
                 for codigo, esquema_db in ESQUEMAS.items()
             },
@@ -278,16 +427,26 @@ class _Cursor:
         if sql.strip() == consultas.SQL_VENTANA:
             self._ventana(sql)
             return
-        # La carga inicial de PRODUCCION fija la ventana (consultas.sql_desde_fecha): se
-        # reconoce el archivo con la expresión de vuelta en su lugar.
-        original = _RE_VENTANA_FIJA.sub(consultas.EXPRESION_VENTANA, sql)
+        # La carga inicial de PRODUCCION fija la ventana (consultas.sql_desde_fecha) y el
+        # histórico de VENTAS la cambia por un rango (consultas.sql_rango): se reconoce el
+        # archivo con la expresión de vuelta en su lugar.
+        rango = _RE_RANGO.search(sql)
+        original = _RE_RANGO.sub(f">= {consultas.EXPRESION_VENTANA}", sql)
+        original = _RE_VENTANA_FIJA.sub(consultas.EXPRESION_VENTANA, original)
+        # CUENTAS_POR_PAGAR cambia por empresa el filtro de prefijos (consultas.sql_prefijos_cxp):
+        # se reconoce el archivo con el filtro de vuelta como lo trae.
+        prefijos_cxp = _RE_PREFIJOS_CXP.search(sql)
+        original = _RE_PREFIJOS_CXP.sub(lambda _: _PREFIJOS_DEL_ARCHIVO, original)
         parte = h.identificar(original, self.esquema, self.empresa)
         params = tuple(params or ())
         if parte not in esquema.PARTES:
             self._otra(sql, parte, params)
             return
+        proyeccion = _RE_PROYECCION.match(sql.lstrip())
         if sql.lstrip().upper().startswith("SELECT COUNT(*)"):
             tipo = "contar"
+        elif proyeccion:
+            tipo = "complemento"
         elif 'X."actualizado_en_sap" >= ?' in sql:
             tipo = "cambios"
         elif 'X."codigo_socio" IN (' in sql:
@@ -308,10 +467,38 @@ class _Cursor:
         lista = _RE_LISTA_PRECIOS.search(sql)
         if lista:
             filas = [f for f in filas if f["lista_codigo"] == int(lista.group(1))]
+        if esquema.PARTES[parte].conjunto == "CUENTAS_POR_PAGAR":
+            cuentas = _RE_CUENTAS_CXP.search(sql)
+            if not cuentas:
+                raise AssertionError("CUENTAS_POR_PAGAR sin el filtro de cuentas de la empresa.")
+            permitidas = {c.strip().strip("'") for c in cuentas.group(1).split(",")}
+            excluir = _RE_EXCLUIR_CXP.search(sql)
+            excluidos = {int(x) for x in excluir.group(1).split(",")} if excluir else set()
+            filas = [f for f in filas if f["Cuenta visible"] in permitidas and f["trans_id"] not in excluidos]
+            if not prefijos_cxp:
+                raise AssertionError("CUENTAS_POR_PAGAR sin el filtro de prefijos del código del socio.")
+            prefijos = tuple(_RE_PREFIJO_CXP.findall(prefijos_cxp.group(0)))
+            filas = [f for f in filas if str(f["Código SN"]).startswith(prefijos)]
+        if rango:
+            desde, hasta = (date.fromisoformat(d) for d in rango.groups())
+            columna = esquema.PARTES[parte].columna_ventana
+            [alias] = [c.hana for c in esquema.PARTES[parte].columnas if c.nombre == columna]
+            filas = [f for f in filas if desde <= f[alias] <= hasta]
 
         if tipo == "contar":
             self.description = [("COUNT(*)",)]
             self._filas = [(len(filas),)]
+            return
+        if _RE_KILOS_NULO.search(sql):
+            filas = [{**f, consultas.ALIAS_KILOS: None} for f in filas]
+        if proyeccion:
+            alias = re.findall(r'X\."([^"]+)"', proyeccion.group(1))
+            adentro = sql[proyeccion.end():]
+            for etiqueta in alias:
+                if f'AS "{etiqueta}"' not in adentro:
+                    raise RuntimeError(f'invalid column name: "{etiqueta}"')
+            self.description = [(a,) for a in alias]
+            self._filas = [tuple(f.get(a) for a in alias) for f in filas]
             return
         quitar = h.columnas_que_faltan.get((self.empresa, parte), set())
         alias = [c.hana for c in esquema.PARTES[parte].columnas if c.nombre not in quitar]

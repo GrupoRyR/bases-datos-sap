@@ -13,7 +13,8 @@ import hmac
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Callable
 
 from api import ErrorRed, Respuesta
@@ -38,19 +39,36 @@ PARTES = {
         "produccion_terminado", "produccion_carga_planta", "produccion_costos",
         "produccion_despiece", "produccion_rutas", "produccion_costeo_teorico",
     ),
+    "CUENTAS_POR_PAGAR": ("cuentas_por_pagar", "saldos_favor"),
 }
+# Contrato §14.3: partes todo que pueden cerrar sin filas.
+PUEDEN_LLEGAR_VACIAS = frozenset({"saldos_favor"})
+# Contrato §4.1, §6 y §14.3: conjuntos con fecha_corte; en los demás, 422.
+CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
 # Contrato §10.1 y §12: conjuntos con ventana_desde y la columna que filtra cada parte.
 CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")
 COLUMNA_VENTANA = {
     "ventas": "fecha_contabilizacion",
     "produccion_terminado": "fecha", "produccion_carga_planta": "fecha", "produccion_costos": "fecha",
 }
+# Contrato §10.5: la corrida `complemento` de VENTAS llena kilos y codigo_envio en líneas ya
+# cargadas. La parte ventas en modo todo, el rango del tramo como un histórico (desde
+# 2025-01-01), lotes con exactamente estas seis columnas en cualquier orden (kilos y
+# codigo_envio pueden ir null) y conteo_sap al cerrar.
+# Copia propia, para no repetir un error del cliente.
+COLUMNAS_COMPLEMENTO = frozenset(
+    {"tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "kilos", "codigo_envio"}
+)
+PRIMER_DIA_COMPLEMENTO = "2025-01-01"
+# Tipos que llevan un rango (ventana_hasta) y no atienden solicitudes.
+TIPOS_CON_RANGO = ("historico", "complemento")
 # Contrato §7.1: partes que trae una corrida según la parte pedida.
 PARTES_POR_SOLICITUD = {
     ("CARTERA", None): {"cartera"},
     ("VENTAS", None): {"ventas"},
     ("PEDIDOS", None): {"pedidos"},
     ("PRODUCCION", None): set(PARTES["PRODUCCION"]),
+    ("CUENTAS_POR_PAGAR", None): set(PARTES["CUENTAS_POR_PAGAR"]),
     ("MAESTROS", None): set(PARTES["MAESTROS"]),
     ("MAESTROS", "clientes"): {"clientes", "direcciones", "contactos"},
     ("MAESTROS", "proveedores"): {"proveedores", "direcciones", "contactos"},
@@ -76,11 +94,16 @@ _RE_LOTES = re.compile(r"^/corridas/(\d+)/lotes$")
 _RE_CERRAR = re.compile(r"^/corridas/(\d+)/cerrar$")
 _RE_FALLAR = re.compile(r"^/corridas/(\d+)/fallar$")
 _RE_FECHA = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Contract §13.2 and §13.3: datasets with totals and the limits of a comparison.
+CONJUNTOS_CON_TOTALES = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR")
+MAX_DIFERENCIAS = 500
+LLAVES_DIFERENCIA = {"clave", "campo", "sap", "mysql"}
+LARGOS_DIFERENCIA = {"clave": 20, "campo": 40, "sap": 40, "mysql": 40}
 
 
 @dataclass
 class Peticion:
-    nombre: str  # tomar, iniciar, lote, cerrar, fallar o desconocida
+    nombre: str  # tomar, iniciar, lote, cerrar, fallar, version, totales, comparaciones o desconocida
     ruta: str  # desde la raíz de la app: /api/robot/v1/...
     url: str
     headers: dict[str, str]
@@ -113,6 +136,7 @@ class Corrida:
     conteo_sap: dict[str, int] | None = None
     error: str | None = None
     ventana_desde: str | None = None  # solo VENTAS (contrato §10.1)
+    ventana_hasta: str | None = None  # solo una corrida historico (contrato §10.4)
 
     def filas(self, parte: str) -> list[dict[str, Any]]:
         """Filas recibidas de una parte, como dicts columna -> valor, en orden de lote."""
@@ -182,6 +206,21 @@ class ApiFalsa:
         self.estado_solicitudes: dict[int, str] = {}
         self._nonces: set[tuple[str, str]] = set()
         self._fallas: dict[str, list[_Falla]] = {}
+        # Contrato §10.5: (empresa, ventana_desde) -> (sobran, faltan) de una corrida complemento cuyas
+        # llaves no cuadran con MySQL; su cierre responde 422 en filas.ventas. Las pruebas lo llenan.
+        self.descuadres_complemento: dict[tuple[str, str], tuple[int, int]] = {}
+        # Días con VENTAS ya cargadas por empresa (fecha_contabilizacion): una corrida historico
+        # con alguno en su rango responde 409 sin abrir nada (contrato §10.4). Las pruebas
+        # pueden llenarlo; cada corrida de VENTAS cerrada suma los suyos.
+        self.ventas_cargadas: dict[str, set[str]] = {}
+        # POST /version (§13.1): what the server answers as the deployed commit.
+        self.commit_desplegado: Any = None
+        # POST /totales (§13.2): (conjunto, empresa) -> the `grupos` to answer, as given (any
+        # value, to test bad shapes). Without an entry, they are computed from what the closed
+        # runs loaded, as the server would from MySQL (_totales_cargados).
+        self.totales: dict[tuple[str, str], Any] = {}
+        # POST /comparaciones (§13.3): the bodies saved, in order; the id is the position + 1.
+        self.comparaciones: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------ para pruebas
     def reloj(self) -> float:
@@ -211,6 +250,11 @@ class ApiFalsa:
 
     def peticiones_a(self, nombre: str) -> list[Peticion]:
         return [p for p in self.peticiones if p.nombre == nombre]
+
+    def inicio_ventana_nocturna(self) -> str:
+        """Primer día de la ventana nocturna con la fórmula de §10.1 y la fecha de la API."""
+        hoy = datetime.fromtimestamp(self.reloj(), BOGOTA).date()
+        return (hoy - timedelta(days=6 + hoy.day)).isoformat()
 
     # ------------------------------------------------------------- transporte
     def __call__(
@@ -258,6 +302,12 @@ class ApiFalsa:
             return "tomar"
         if relativa == "/corridas":
             return "iniciar"
+        if relativa == "/version":
+            return "version"
+        if relativa == "/totales":
+            return "totales"
+        if relativa == "/comparaciones":
+            return "comparaciones"
         for nombre, patron in (("lote", _RE_LOTES), ("cerrar", _RE_CERRAR), ("fallar", _RE_FALLAR)):
             if relativa and patron.match(relativa):
                 return nombre
@@ -304,6 +354,12 @@ class ApiFalsa:
             return self._tomar(datos)
         if relativa == "/corridas":
             return self._iniciar(datos)
+        if relativa == "/version":
+            return self._version(datos)
+        if relativa == "/totales":
+            return self._totales(datos)
+        if relativa == "/comparaciones":
+            return self._comparar(datos)
         for patron, accion in ((_RE_LOTES, self._lote), (_RE_CERRAR, self._cerrar), (_RE_FALLAR, self._fallar)):
             m = patron.match(relativa)
             if m:
@@ -328,6 +384,148 @@ class ApiFalsa:
             self.estado_solicitudes[solicitud["id"]] = "tomada"
         return 200, {"solicitudes": tomadas}
 
+    def _version(self, datos: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        # Contract §13.1: the commit the server reports as deployed, or null. The tests set commit_desplegado (any value, to test bad ones).
+        if datos:
+            raise _rechazo("El cuerpo de /version va vacío.")
+        return 200, {"commit": self.commit_desplegado}
+
+    # --- §13.2 and §13.3 -----------------------------------------------------------------
+    @staticmethod
+    def _consulta(datos: dict[str, Any], errores: dict[str, list[str]]) -> tuple[Any, Any, Any, Any]:
+        """conjunto, empresa, desde and hasta of /totales or /comparaciones, with the errors of §13.2."""
+        conjunto, empresa = datos.get("conjunto"), datos.get("empresa")
+        if conjunto not in CONJUNTOS_CON_TOTALES:
+            errores["conjunto"] = ["Conjunto desconocido o sin totales."]
+        if empresa not in ("SGX", "SDC"):
+            errores["empresa"] = ["Empresa desconocida."]
+        fechas: dict[str, date | None] = {}
+        for campo in ("desde", "hasta"):
+            valor = datos.get(campo)
+            fechas[campo] = None
+            if valor is None:
+                continue
+            if conjunto in ("MAESTROS", "CARTERA", "CUENTAS_POR_PAGAR"):
+                errores[campo] = [f"{campo} va solo en VENTAS."]
+                continue
+            try:
+                if not isinstance(valor, str) or not _RE_FECHA.fullmatch(valor):
+                    raise ValueError
+                fechas[campo] = date.fromisoformat(valor)
+            except ValueError:
+                errores[campo] = [f"{campo} debe ser una fecha AAAA-MM-DD."]
+        if fechas["desde"] and fechas["hasta"] and fechas["desde"] > fechas["hasta"]:
+            errores["hasta"] = ["hasta va antes de desde."]
+        return conjunto, empresa, fechas["desde"], fechas["hasta"]
+
+    def _totales(self, datos: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        errores: dict[str, list[str]] = {}
+        conjunto, empresa, desde, hasta = self._consulta(datos, errores)
+        if errores:
+            raise _Error(422, {"message": "La consulta no cumple el contrato.", "errors": errores})
+        if (conjunto, empresa) in self.totales:
+            grupos = self.totales[(conjunto, empresa)]
+        else:
+            grupos = self._totales_cargados(conjunto, empresa, desde, hasta)
+        return 200, {"conjunto": conjunto, "empresa": empresa, "grupos": grupos}
+
+    def _ultima_completa(self, conjunto: str, empresa: str) -> Corrida | None:
+        cerradas = [c for c in self.corridas.values()
+                    if (c.conjunto, c.empresa, c.tipo, c.estado) == (conjunto, empresa, "completa", "cerrada")]
+        return max(cerradas, key=lambda c: c.run_id) if cerradas else None
+
+    def _totales_cargados(self, conjunto: str, empresa: str, desde: date | None, hasta: date | None) -> list[dict]:
+        """Totals of what the closed runs left, as the server computes them (own copy of §13.2)."""
+        def suma(valores: list[Any], decimales: int) -> str:
+            total = sum((Decimal(v) for v in valores), Decimal(0))
+            return f"{abs(total) if total == 0 else total:.{decimales}f}"
+
+        if conjunto == "MAESTROS":
+            corrida = self._ultima_completa(conjunto, empresa)
+            grupos = []
+            for parte in PARTES["MAESTROS"]:
+                filas = corrida.filas(parte) if corrida and parte in corrida.partes else []
+                activas = sum(1 for f in filas if f.get("activo", True) is True)
+                grupos.append({"clave": parte, "filas": activas, "sumas": {}, "nulos": {}})
+            return grupos
+        if conjunto == "CUENTAS_POR_PAGAR":
+            # §14.3 and §14.5: every closed run replaces both parts; one group per part and account.
+            cerradas = [c for c in self.corridas.values()
+                        if (c.conjunto, c.empresa, c.estado) == (conjunto, empresa, "cerrada")]
+            ultima = max(cerradas, key=lambda c: c.run_id) if cerradas else None
+            por_grupo: dict[str, list[dict[str, Any]]] = {}
+            for parte, prefijo in (("cuentas_por_pagar", "cxp"), ("saldos_favor", "sf")):
+                for f in (ultima.filas(parte) if ultima else []):
+                    por_grupo.setdefault(f"{prefijo}-{f['cuenta']}", []).append(f)
+            return [{"clave": clave, "filas": len(filas), "sumas": {"saldo": suma([f["saldo"] for f in filas], 2)},
+                     "nulos": {"fecha_vencimiento": sum(1 for f in filas if f["fecha_vencimiento"] is None)}}
+                    for clave, filas in sorted(por_grupo.items())]
+        if conjunto == "CARTERA":
+            corrida = self._ultima_completa(conjunto, empresa)
+            filas = corrida.filas("cartera") if corrida else []
+            return [{"clave": "actual", "filas": len(filas),
+                     "sumas": {"saldo": suma([f["saldo"] for f in filas], 2)}, "nulos": {}}]
+        lineas: dict[tuple, dict[str, Any]] = {}
+        for c in sorted(self.corridas.values(), key=lambda c: c.run_id):
+            if (c.conjunto, c.empresa, c.estado) != ("VENTAS", empresa, "cerrada"):
+                continue
+            recibidas = {(f["tipo_objeto"], f["doc_entry"], f["linea"]): f for f in c.filas("ventas")}
+            if c.tipo == "complemento":  # only kilos and codigo_envio of lines it already has (§10.5)
+                for llave, f in recibidas.items():
+                    if llave in lineas:
+                        lineas[llave].update(kilos=f["kilos"], codigo_envio=f["codigo_envio"])
+                continue
+            if c.tipo != "historico":  # the nightly run replaces its window (§10.2)
+                lineas = {k: v for k, v in lineas.items() if v["fecha_contabilizacion"] < (c.ventana_desde or "")}
+            lineas.update({llave: dict(f) for llave, f in recibidas.items()})
+        por_mes: dict[str, list[dict[str, Any]]] = {}
+        for f in lineas.values():
+            dia = date.fromisoformat(f["fecha_contabilizacion"])
+            if (desde is None or desde <= dia) and (hasta is None or dia <= hasta):
+                por_mes.setdefault(f["fecha_contabilizacion"][:7], []).append(f)
+        return [
+            {"clave": mes, "filas": len(filas),
+             "sumas": {"total": suma([f["total"] for f in filas], 2),
+                       "cantidad": suma([f["cantidad"] for f in filas], 6)},
+             "nulos": {n: sum(1 for f in filas if f.get(n) is None) for n in ("kilos", "codigo_envio")}}
+            for mes, filas in sorted(por_mes.items())
+        ]
+
+    def _comparar(self, datos: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        errores: dict[str, list[str]] = {}
+        self._consulta(datos, errores)
+        comparada_en = datos.get("comparada_en")
+        try:
+            momento = datetime.fromisoformat(comparada_en) if isinstance(comparada_en, str) else None
+        except ValueError:
+            momento = None
+        if momento is None or momento.tzinfo is None:
+            errores["comparada_en"] = ["comparada_en debe ser una hora con zona."]
+        cuadra, diferencias = datos.get("cuadra"), datos.get("diferencias")
+        if not isinstance(cuadra, bool):
+            errores["cuadra"] = ["cuadra debe ser booleano."]
+        if not isinstance(diferencias, list) or len(diferencias) > MAX_DIFERENCIAS:
+            errores["diferencias"] = [f"diferencias debe ser una lista de hasta {MAX_DIFERENCIAS}."]
+        else:
+            if isinstance(cuadra, bool) and cuadra == bool(diferencias):
+                errores["diferencias"] = ["cuadra true va sin diferencias y false con al menos una."]
+            for i, d in enumerate(diferencias):
+                if not isinstance(d, dict) or set(d) != LLAVES_DIFERENCIA:
+                    errores[f"diferencias.{i}"] = ["Una diferencia lleva clave, campo, sap y mysql."]
+                    continue
+                for llave, largo in LARGOS_DIFERENCIA.items():
+                    valor = d[llave]
+                    if valor is None and llave in ("sap", "mysql"):
+                        continue
+                    minimo = 1 if llave in ("clave", "campo") else 0
+                    if not isinstance(valor, str) or not minimo <= len(valor) <= largo:
+                        errores[f"diferencias.{i}.{llave}"] = [f"{llave} es texto de hasta {largo} caracteres."]
+        if errores:
+            raise _Error(422, {"message": "La comparación no cumple el contrato.",
+                               "errors": dict(list(errores.items())[:50])})
+        self.comparaciones.append(datos)
+        return 201, {"id": len(self.comparaciones)}
+
     def _iniciar(self, datos: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         conjunto, empresa, tipo = datos.get("conjunto"), datos.get("empresa"), datos.get("tipo")
         partes = datos.get("partes")
@@ -336,8 +534,10 @@ class ApiFalsa:
             raise _rechazo("Conjunto desconocido.", "conjunto")
         if empresa not in ("SGX", "SDC"):
             raise _rechazo("Empresa desconocida.", "empresa")
-        if tipo not in ("completa", "solicitud"):
+        if tipo not in ("completa", "solicitud", *TIPOS_CON_RANGO):
             raise _rechazo("Tipo inválido.", "tipo")
+        if tipo in TIPOS_CON_RANGO and conjunto != "VENTAS":
+            raise _rechazo(f"Solo VENTAS tiene corridas {tipo}.", "tipo")
         if not isinstance(partes, dict) or not partes:
             raise _rechazo("partes es obligatorio.", "partes")
         for parte, modo in partes.items():
@@ -345,12 +545,14 @@ class ApiFalsa:
                 raise _rechazo(f"Parte o modo inválido: {parte}.", f"partes.{parte}")
         # Contrato §4.1: Derivados no tiene lista de precios pública y puede omitir precios.
         omitibles = {"precios"} if (empresa, conjunto) == ("SDC", "MAESTROS") else set()
-        if tipo == "completa" and (
+        if tipo in ("completa", *TIPOS_CON_RANGO) and (
             not set(PARTES[conjunto]) - omitibles <= set(partes) or set(partes.values()) != {"todo"}
         ):
             raise _rechazo("Una corrida completa lleva todas las partes en modo todo.", "partes")
         if not isinstance(solicitudes, list):
             raise _rechazo("solicitudes debe ser una lista.", "solicitudes")
+        if tipo in TIPOS_CON_RANGO and solicitudes:
+            raise _rechazo(f"Una corrida {tipo} no atiende solicitudes.", "solicitudes")
         for sid in solicitudes:
             solicitud = self.solicitudes.get(sid)
             if (
@@ -361,8 +563,8 @@ class ApiFalsa:
             ):
                 raise _rechazo(f"La solicitud {sid} no corresponde a esta corrida.", "solicitudes")
         fecha_corte = datos.get("fecha_corte")
-        if (conjunto == "CARTERA") != (fecha_corte is not None):
-            raise _rechazo("fecha_corte va solo, y siempre, en CARTERA.", "fecha_corte")
+        if (conjunto in CONJUNTOS_CON_FECHA_CORTE) != (fecha_corte is not None):
+            raise _rechazo("fecha_corte va solo, y siempre, en CARTERA y CUENTAS_POR_PAGAR.", "fecha_corte")
         if not datos.get("extraida_en"):
             raise _rechazo("extraida_en es obligatorio.", "extraida_en")
         # Contrato §4.1 y §12: ventana_desde va solo, y siempre, en VENTAS y PRODUCCION. El
@@ -375,6 +577,13 @@ class ApiFalsa:
             raise _rechazo("Solo VENTAS y PRODUCCION llevan ventana_desde.", "ventana_desde")
         if conjunto == "PRODUCCION" and empresa != "SGX":
             raise _rechazo("PRODUCCION es solo de SGX.", "empresa")
+        ventana_hasta = self._ventana_hasta(tipo, datos, ventana_desde)
+        if tipo == "historico":
+            # Contrato §10.4: solo un rango vacío; si no, 409 sin run_id y no abre nada.
+            cargadas = self.ventas_cargadas.get(empresa, ())
+            if any(ventana_desde <= dia <= ventana_hasta for dia in cargadas):
+                raise _Error(409, {"message": f"La empresa ya tiene ventas entre {ventana_desde} y "
+                                              f"{ventana_hasta}: ese rango no se vuelve a cargar."})
 
         for corrida in self.corridas.values():
             if (corrida.conjunto, corrida.empresa, corrida.estado) == (conjunto, empresa, "abierta"):
@@ -384,9 +593,29 @@ class ApiFalsa:
         self.siguiente_run_id += 1
         self.corridas[run_id] = Corrida(
             run_id, conjunto, empresa, tipo, dict(partes), list(solicitudes),
-            fecha_corte, datos["extraida_en"], ventana_desde=ventana_desde,
+            fecha_corte, datos["extraida_en"], ventana_desde=ventana_desde, ventana_hasta=ventana_hasta,
         )
         return 201, {"run_id": run_id, "estado": "abierta", "abierta_hasta": _hora_iso(self.reloj() + 1800)}
+
+    def _ventana_hasta(self, tipo: str, datos: dict[str, Any], ventana_desde: str) -> str | None:
+        """Contrato §4.1, §10.4 y §10.5: ventana_hasta va solo, y siempre, en una corrida
+        historico o complemento, con las mismas reglas."""
+        if tipo not in TIPOS_CON_RANGO:
+            if "ventana_hasta" in datos:
+                raise _rechazo("Solo una corrida historico o complemento lleva ventana_hasta.", "ventana_hasta")
+            return None
+        if not ventana_desde.endswith("-01"):
+            raise _rechazo(f"En una corrida {tipo} es el primer día de un mes.", "ventana_desde")
+        if tipo == "complemento" and ventana_desde < PRIMER_DIA_COMPLEMENTO:
+            raise _rechazo(f"Una corrida complemento va desde {PRIMER_DIA_COMPLEMENTO}.", "ventana_desde")
+        hasta = datos.get("ventana_hasta")
+        if not isinstance(hasta, str) or not _RE_FECHA.fullmatch(hasta):
+            raise _rechazo(f"Una corrida {tipo} lleva ventana_hasta AAAA-MM-DD.", "ventana_hasta")
+        if hasta < ventana_desde or hasta[:7] != ventana_desde[:7]:
+            raise _rechazo("Debe estar en el mismo mes de ventana_desde, desde ese día.", "ventana_hasta")
+        if hasta >= self.inicio_ventana_nocturna():
+            raise _rechazo("Debe ser anterior al inicio de la ventana nocturna.", "ventana_hasta")
+        return hasta
 
     def _lote(self, corrida: Corrida, datos: dict[str, Any], cuerpo: bytes) -> tuple[int, dict[str, Any]]:
         batch, parte = datos.get("batch"), datos.get("parte")
@@ -403,7 +632,11 @@ class ApiFalsa:
             raise _rechazo("La parte no está en la corrida.", "parte")
         if not isinstance(columns, list) or not columns or len(set(columns)) != len(columns):
             raise _rechazo("columns inválidas.", "columns")
-        if self.columnas_por_parte and set(columns) != set(self.columnas_por_parte[parte]):
+        if corrida.tipo == "complemento":
+            if len(columns) != len(COLUMNAS_COMPLEMENTO) or set(columns) != COLUMNAS_COMPLEMENTO:
+                raise _rechazo("Una corrida complemento lleva la llave, fecha_contabilizacion, kilos y "
+                               "codigo_envio.", "columns")
+        elif self.columnas_por_parte and set(columns) != set(self.columnas_por_parte[parte]):
             raise _rechazo("columns no son las de la parte.", "columns")
         if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_FILAS:
             raise _rechazo(f"Un lote lleva de 1 a {MAX_FILAS} filas.", "rows")
@@ -417,6 +650,8 @@ class ApiFalsa:
             for i, fila in enumerate(rows):
                 if not isinstance(fila[posicion], str) or fila[posicion] < corrida.ventana_desde:
                     raise _rechazo("Fila anterior a ventana_desde.", f"rows.{i}.{columna}")
+                if corrida.ventana_hasta is not None and fila[posicion] > corrida.ventana_hasta:
+                    raise _rechazo("Fila posterior a ventana_hasta.", f"rows.{i}.{columna}")
         corrida.lotes[batch] = Lote(batch, parte, list(columns), rows, sha)
         return 201, {"batch": batch, "rows": len(rows)}
 
@@ -426,29 +661,37 @@ class ApiFalsa:
             raise _rechazo("batches debe ser un entero.", "batches")
         if not isinstance(filas, dict) or not set(filas) <= set(corrida.partes):
             raise _rechazo("filas inválidas.", "filas")
-        if corrida.tipo == "completa" and not isinstance(datos.get("conteo_sap"), dict):
-            raise _rechazo("conteo_sap es obligatorio en una corrida completa.", "conteo_sap")
-        if corrida.tipo != "completa" and "conteo_sap" in datos:
-            raise _rechazo("conteo_sap solo va en una corrida completa.", "conteo_sap")
+        con_conteo = corrida.tipo in ("completa", *TIPOS_CON_RANGO)
+        if con_conteo and not isinstance(datos.get("conteo_sap"), dict):
+            raise _rechazo("conteo_sap es obligatorio en una corrida completa, historico o complemento.", "conteo_sap")
+        if not con_conteo and "conteo_sap" in datos:
+            raise _rechazo("conteo_sap solo va en una corrida completa, historico o complemento.", "conteo_sap")
 
         faltan = [n for n in range(1, batches + 1) if n not in corrida.lotes]
         recibidas = corrida.total_filas()
         sobran = [n for n in corrida.lotes if n > batches]
         if faltan or sobran or any(recibidas.get(p, 0) != filas.get(p, 0) for p in corrida.partes):
             raise _Error(409, {"message": "Faltan lotes o las filas no cuadran.", "faltan": faltan})
-        vacias = [p for p, modo in corrida.partes.items() if modo == "todo" and recibidas.get(p, 0) == 0]
+        vacias = [p for p, modo in corrida.partes.items()
+                  if modo == "todo" and recibidas.get(p, 0) == 0 and p not in PUEDEN_LLEGAR_VACIAS]
         if vacias:
             self._terminar(corrida, "fallida", f"Parte todo sin filas: {', '.join(vacias)}")
             raise _rechazo("Una parte todo llegó sin filas.", f"filas.{vacias[0]}")
 
+        if corrida.tipo == "complemento":
+            self._revisar_complemento(corrida, datos.get("conteo_sap") or {}, recibidas)
         corrida.conteo_sap = datos.get("conteo_sap")
         self._terminar(corrida, "cerrada")
+        if corrida.conjunto == "VENTAS" and corrida.tipo != "complemento":  # no carga ventas nuevas
+            self.ventas_cargadas.setdefault(corrida.empresa, set()).update(
+                f["fecha_contabilizacion"] for f in corrida.filas("ventas")
+            )
         respuesta: dict[str, Any] = {
             "run_id": corrida.run_id,
             "estado": "cerrada",
             "aplicada_en": _hora_iso(self.reloj()),
         }
-        if corrida.tipo == "completa":
+        if con_conteo:
             conteo_sap = corrida.conteo_sap or {}
             respuesta["conteo"] = {
                 p: {
@@ -460,6 +703,20 @@ class ApiFalsa:
                 for p in corrida.partes
             }
         return 200, respuesta
+
+    def _revisar_complemento(self, corrida: Corrida, conteo_sap: dict[str, Any], recibidas: dict[str, int]) -> None:
+        """Contrato §10.5: el conteo de SAP y las llaves de MySQL deben cuadrar; si no, 422 y
+        la corrida queda fallida sin cambiar nada."""
+        if conteo_sap.get("ventas") != recibidas.get("ventas", 0):
+            self._terminar(corrida, "fallida", "conteo_sap no cuadra")
+            raise _rechazo("conteo_sap no es igual a las filas recibidas.", "conteo_sap.ventas")
+        descuadre = self.descuadres_complemento.get((corrida.empresa, corrida.ventana_desde or ""))
+        if descuadre:
+            sobran, faltan = descuadre
+            self._terminar(corrida, "fallida", "las líneas no cuadran con MySQL")
+            mensaje = f"Las líneas no cuadran con MySQL: sobran {sobran} y faltan {faltan}."
+            raise _Error(422, {"message": mensaje, "errors": {"filas.ventas": [mensaje]},
+                               "sobran": sobran, "faltan": faltan})
 
     def _fallar(self, corrida: Corrida, datos: dict[str, Any], cuerpo: bytes) -> tuple[int, dict[str, Any]]:
         error = datos.get("error")

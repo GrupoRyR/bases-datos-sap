@@ -3,10 +3,10 @@
 -- Solo va a la carpeta BASES_SAP_CSV_DIR; nunca se envía a la API.
 -- Corre tal cual en el Query Manager de SAP B1, en SEGUREX y en HBT_SDERIVADOS:
 -- sin parámetros y con nombres de tabla sin esquema (lo pone la conexión).
--- VALIDAR CON DATOS REALES: columnas tomadas de la documentación de SAP B1; confirmarlas con _CATALOGO\<empresa>\columnas antes de la primera extracción.
--- VALIDAR CON DATOS REALES: columnas supuestas de UPT1.
+-- Columnas confirmadas con _CATALOGO\<empresa>\columnas (2026-11-29, iguales en SGX y SDC).
 SELECT
-    T0."AbsId",
-    T0."Name"
+    T0."PermId",
+    T0."FormId",
+    T0."VisOrder"
 FROM "UPT1" T0
-ORDER BY T0."AbsId"
+ORDER BY T0."PermId", T0."FormId"

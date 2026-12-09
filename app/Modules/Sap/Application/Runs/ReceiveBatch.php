@@ -54,7 +54,7 @@ final class ReceiveBatch
             $this->refuse($run, ['rows' => 'Un lote trae entre 1 y 1.000 filas.']);
         }
 
-        $checked = BatchRows::check($part, $input['columns'] ?? null, $rows);
+        $checked = BatchRows::check($part, $input['columns'] ?? null, $rows, $run->columnsOf($part));
 
         if ($checked['errors'] !== []) {
             $this->refuse($run, $checked['errors']);
@@ -80,8 +80,9 @@ final class ReceiveBatch
 
     /**
      * A row of a part with a window (VENTAS and the PRODUCCION movement)
-     * dated before the run's window would land where the close never
-     * replaces (contract sections 10.1 and 12.3): the batch is refused.
+     * dated before the run's window, or after the end of a historical
+     * range, would land where the close never writes (contract sections
+     * 10.1, 10.4 and 12.3): the batch is refused.
      *
      * @param  list<list<mixed>>  $rows
      * @return array<string, string>
@@ -90,18 +91,21 @@ final class ReceiveBatch
     {
         // StartRun always stores the window of a run whose parts have one.
         $from = $run->ventana_desde?->toDateString();
+        $until = $run->ventana_hasta?->toDateString();
         $column = $part->windowColumn();
 
         if ($column === null || $from === null) {
             return [];
         }
 
-        $position = array_search($column, array_keys($part->columns()), true);
+        $position = array_search($column, array_keys($run->columnsOf($part)), true);
         $errors = [];
 
         foreach ($rows as $index => $row) {
             if ($row[$position] < $from) {
                 $errors["rows.{$index}.{$column}"] = "Es anterior a ventana_desde ({$from}).";
+            } elseif ($until !== null && $row[$position] > $until) {
+                $errors["rows.{$index}.{$column}"] = "Es posterior a ventana_hasta ({$until}).";
             }
         }
 
@@ -180,7 +184,8 @@ final class ReceiveBatch
      */
     private function storeKeys(Run $run, Part $part, array $rows): void
     {
-        $hashes = array_map(fn (array $row): string => BatchRows::keyHash($part, $row), $rows);
+        $expected = $run->columnsOf($part);
+        $hashes = array_map(fn (array $row): string => BatchRows::keyHash($part, $row, $expected), $rows);
         $seen = [];
 
         foreach (array_chunk(array_unique($hashes), 500) as $chunk) {

@@ -15,6 +15,7 @@ return [
         'VENTAS' => 'Ventas',
         'PEDIDOS' => 'Pedidos',
         'PRODUCCION' => 'Producción',
+        'CUENTAS_POR_PAGAR' => 'Cuentas por pagar',
     ],
 
     'partes' => [
@@ -31,6 +32,8 @@ return [
         'condiciones_pago' => 'Condiciones de pago',
         'municipios' => 'Municipios',
         'cartera' => 'Cartera',
+        'cuentas_por_pagar' => 'Cuentas por pagar',
+        'saldos_favor' => 'Saldos a favor',
         'ventas' => 'Ventas',
         'pedidos' => 'Pedidos',
         'produccion_terminado' => 'Producto terminado',
@@ -63,6 +66,8 @@ return [
     'tipos_corrida' => [
         'completa' => 'Nocturna',
         'solicitud' => 'Por solicitud',
+        'historico' => 'Carga histórica',
+        'complemento' => 'Complemento',
     ],
 
     'estados_corrida' => [

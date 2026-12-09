@@ -332,3 +332,34 @@ it('accepts batches without contacto_principal and telefono_2 while the robot do
         ->and(DB::connection('maestros')->table('proveedores')->value('contacto_principal'))->toBeNull()
         ->and(DB::connection('maestros')->table('contactos')->sole()->telefono_2)->toBeNull();
 });
+
+it('stores the document type of a customer and a supplier next to its nit', function () {
+    $rows = [
+        'clientes' => [customer('C1', ['nit' => '800123456', 'tipo_documento' => '31'])],
+        'proveedores' => [RobotClient::row(Part::Suppliers, ['codigo' => 'EM1', 'nit' => '1020304050', 'tipo_documento' => '13'])],
+    ];
+    $run = sendRun($this, ['clientes' => 'cambios', 'proveedores' => 'cambios'], $rows);
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", closeBody($rows))->assertOk();
+
+    expect((array) DB::connection('maestros')->table('v_clientes')->sole(['nit', 'tipo_documento']))->toBe(['nit' => '800123456', 'tipo_documento' => '31'])
+        ->and((array) DB::connection('maestros')->table('v_proveedores')->sole(['nit', 'tipo_documento']))->toBe(['nit' => '1020304050', 'tipo_documento' => '13']);
+});
+
+it('accepts partner batches without tipo_documento from a robot that does not send it yet, and stores null', function () {
+    $run = RobotClient::openRun($this, ['partes' => ['clientes' => 'cambios', 'proveedores' => 'cambios']]);
+    $batches = [
+        maestrosBatchWithout(1, Part::Customers, [customer('C1')], ['tipo_documento']),
+        maestrosBatchWithout(2, Part::Suppliers, [RobotClient::row(Part::Suppliers, ['codigo' => 'P1'])], ['contacto_principal', 'tipo_documento']),
+    ];
+
+    foreach ($batches as $batch) {
+        RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", $batch)->assertCreated();
+    }
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 2, 'filas' => ['clientes' => 1, 'proveedores' => 1]])
+        ->assertOk();
+
+    expect(soleCustomer('SGX', 'C1')['tipo_documento'])->toBeNull()
+        ->and(DB::connection('maestros')->table('proveedores')->value('tipo_documento'))->toBeNull();
+});
