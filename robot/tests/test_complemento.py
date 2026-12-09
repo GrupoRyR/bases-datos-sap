@@ -20,6 +20,7 @@ import pytest
 import bloqueo
 import complemento
 import config
+import consultas
 import esquema
 import historico
 from api import ApiCliente, ApiRechazo
@@ -455,13 +456,14 @@ def test_sin_candado_en_20_minutos_avisa_y_no_corre(entorno, correos, candado_aj
     assert [etapa for etapa, _ in correos[0]] == ["CANDADO"]
 
 
-# --- La nocturna y el histórico mandan kilos y codigo_envio al final ------------------------
+# --- La nocturna y el histórico mandan las columnas nuevas al final -------------------------
 
 
-def test_la_nocturna_y_el_historico_mandan_kilos_y_codigo_envio_al_final(entorno, correos):
-    # Contrato §10: kilos y codigo_envio son las dos últimas de las 37 columnas. Los kilos van
-    # null en Segurex (la consulta trae un NULL) y en Derivados son lo que da SAP; el código de
-    # envío sale de SAP en las dos empresas.
+def test_la_nocturna_y_el_historico_mandan_las_columnas_nuevas_al_final(entorno, correos):
+    # Contrato §10: kilos, codigo_envio, familia_gsp, entrega y unidad_medida son las cinco
+    # últimas de las 40 columnas. Los kilos van null en Segurex (la consulta trae un NULL) y en
+    # Derivados son lo que da SAP; la familia GSP, al revés (solo Segurex tiene el campo). El
+    # código de envío, la entrega y la unidad de medida salen de SAP en las dos empresas.
     e = entorno
     assert _main(e, "--completa") == 0  # los datos de prueba traen ventas de octubre
     for empresa in ("SGX", "SDC"):
@@ -471,11 +473,19 @@ def test_la_nocturna_y_el_historico_mandan_kilos_y_codigo_envio_al_final(entorno
     assert [(c.empresa, c.tipo) for c in ventas] == [
         ("SGX", "completa"), ("SDC", "completa"), ("SGX", "historico"), ("SDC", "historico")]
     nombres = esquema.PARTES["ventas"].nombres
-    assert len(nombres) == 37 and nombres[-2:] == ["kilos", "codigo_envio"]
+    assert len(nombres) == 40
+    assert nombres[-5:] == ["kilos", "codigo_envio", "familia_gsp", "entrega", "unidad_medida"]
     for corrida in ventas:
         assert {tuple(lote.columns) for lote in corrida.lotes.values()} == {tuple(nombres)}
-        envios = [f["codigo_envio"] for f in corrida.filas("ventas")]
-        assert envios and all(v.startswith("codigo_envio-") for v in envios)
+        filas = corrida.filas("ventas")
+        for columna in ("codigo_envio", "entrega", "unidad_medida"):
+            valores = [f[columna] for f in filas]
+            assert valores and all(v.startswith(f"{columna}-") for v in valores), columna
+        familias = [f["familia_gsp"] for f in filas]
+        if corrida.empresa == "SGX":
+            assert familias and all(v.startswith("familia_gsp-") for v in familias)
+        else:
+            assert familias and all(v is None for v in familias)
         valores = [f["kilos"] for f in corrida.filas("ventas")]
         if corrida.empresa == "SGX":
             assert valores and all(v is None for v in valores)
@@ -483,10 +493,11 @@ def test_la_nocturna_y_el_historico_mandan_kilos_y_codigo_envio_al_final(entorno
             assert valores == ["1.500000", "2.500000"]  # los kilos de las filas de prueba
         else:
             assert valores == ["-2.500000"]
-    # La consulta de Segurex lleva el NULL; la de Derivados, la expresión.
-    for empresa, esperado in (("SGX", KILOS_NULOS), ("SDC", EXPRESION_KILOS)):
+    # La consulta de Segurex lleva el NULL de los kilos; la de Derivados, el de la familia GSP.
+    for empresa, esperados in (("SGX", (KILOS_NULOS, 'CAST(T4."U_GSP_FAMILIA"')),
+                               ("SDC", (EXPRESION_KILOS, consultas.FAMILIA_GSP_VENTAS.nulo))):
         consultadas = [x for x in e.hana.de(empresa, parte="ventas") if x.tipo == "todo"]
-        assert consultadas and all(esperado in x.sql for x in consultadas)
+        assert consultadas and all(esperado in x.sql for x in consultadas for esperado in esperados)
     assert not any(x.tipo == "complemento" for x in e.hana.ejecutadas)
 
 

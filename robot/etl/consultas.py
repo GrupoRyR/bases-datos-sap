@@ -176,6 +176,14 @@ KILOS_VENTAS = CampoMarcado(
     re.compile(r'CAST\([^\n]*?\)(?=[ \t]+AS[ \t]+"Kilos",?[ \t]*--[ \t]*@kilos)'),
     EMPRESAS_CON_KILOS,
 )
+# Familia GSP de VENTAS (orden 20261209-bases-sap-044, contrato §10): OITM.U_GSP_FAMILIA del
+# artículo de la línea, solo en Segurex. ventas.sql la lleva en el SELECT de afuera, después
+# del código de envío, con su marcador al final de la línea (después de la coma); en las demás
+# empresas, que no tienen el campo, cambia por un NULL del mismo tipo (nunca '').
+FAMILIA_GSP_VENTAS = CampoMarcado(
+    "@familia_gsp", "Familia GSP", "CAST(NULL AS NVARCHAR(255))",
+    re.compile(r'CAST\([^\n]*?\)(?=[ \t]+AS[ \t]+"Familia GSP",?[ \t]*--[ \t]*@familia_gsp)'),
+)
 # El envoltorio la nombra entre comillas (X."Kilos"): en HANA eso distingue mayúsculas, así
 # que la etiqueta va exacta; solo AS puede ir en minúsculas.
 _RE_ALIAS_KILOS = re.compile(r'\b(?i:AS)\s+"' + re.escape(ALIAS_KILOS) + '"')
@@ -371,13 +379,17 @@ def sql_id_pedido_app(sql: str, empresa: str) -> str:
 
 def sql_ventas(sql: str, empresa: str) -> str:
     """La consulta de ventas para una empresa (contrato §10): el id del pedido de la app
-    como en sql_id_pedido_app y los kilos tal cual en EMPRESAS_CON_KILOS; en las demás, la
-    expresión marcada `-- @kilos` cambia por KILOS_NULO.
+    como en sql_id_pedido_app, los kilos tal cual en EMPRESAS_CON_KILOS (en las demás, la
+    expresión marcada `-- @kilos` cambia por KILOS_NULO) y la familia GSP tal cual en
+    Segurex (en las demás, la expresión marcada `-- @familia_gsp` cambia por su NULL).
 
-    Falla igual que sql_id_pedido_app si una de las dos marcas falta, se repite o su
-    expresión no se reconoce: sin la de kilos, Segurex leería NumInSale como kilos.
+    Falla igual que sql_id_pedido_app si una de las tres marcas falta, se repite o su
+    expresión no se reconoce: sin la de kilos, Segurex leería NumInSale como kilos, y sin la
+    de la familia GSP, Derivados pediría un campo que no tiene.
     """
-    return _campos_de_empresa(sql, empresa, (ID_PEDIDO_APP_VENTAS, KILOS_VENTAS), "ventas")
+    return _campos_de_empresa(
+        sql, empresa, (ID_PEDIDO_APP_VENTAS, KILOS_VENTAS, FAMILIA_GSP_VENTAS), "ventas"
+    )
 
 
 def sql_pedidos(sql: str, empresa: str) -> str:

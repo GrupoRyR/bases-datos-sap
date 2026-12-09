@@ -136,6 +136,9 @@ EXPRESION_SGX = 'CAST(T0."U_SGX_IdPedidoApp" AS NVARCHAR(254))'
 # «Tot KG» de «AnálisisVentas-1» (Derivados), adaptada a ventas.sql (contrato §10).
 EXPRESION_KILOS = 'CAST(X."Quantity" * T4."NumInSale" * X."Signo" AS DECIMAL(19, 6))'
 KILOS_NULO = "CAST(NULL AS DECIMAL(19, 6))"
+# Familia GSP (orden 20261209-bases-sap-044): campo de usuario de OITM, solo en Segurex.
+EXPRESION_FAMILIA_GSP = 'CAST(T4."U_GSP_FAMILIA" AS NVARCHAR(255))'
+FAMILIA_GSP_NULO = "CAST(NULL AS NVARCHAR(255))"
 
 
 def _ventas_real() -> str:
@@ -175,8 +178,11 @@ def test_ventas_de_derivados_trae_los_kilos_y_el_id_de_la_app_en_null():
     sql = _ventas_real()
     cambiada = consultas.sql_ventas(sql, "SDC")
     assert f'{EXPRESION_KILOS} AS "Kilos", -- @kilos' in cambiada
-    # Solo cambia el id del pedido de la app: los kilos son de verdad en Derivados.
-    assert cambiada == consultas.sql_id_pedido_app(sql, "SDC")
+    # Cambian el id del pedido de la app y la familia GSP, los dos campos de usuario de Segurex:
+    # los kilos son de verdad en Derivados.
+    assert cambiada == consultas.sql_id_pedido_app(sql, "SDC").replace(EXPRESION_FAMILIA_GSP, FAMILIA_GSP_NULO)
+    assert f'{FAMILIA_GSP_NULO} AS "Familia GSP", -- @familia_gsp' in cambiada
+    assert "U_GSP_FAMILIA" not in re.sub(r"--[^\n]*", "", cambiada)
 
 
 def test_ventas_de_segurex_trae_el_id_de_la_app_y_los_kilos_en_null():
@@ -186,6 +192,7 @@ def test_ventas_de_segurex_trae_el_id_de_la_app_y_los_kilos_en_null():
     # NumInSale solo queda nombrado en comentarios: en Segurex no se lee.
     assert "NumInSale" not in re.sub(r"--[^\n]*", "", cambiada)
     assert EXPRESION_SGX in cambiada
+    assert EXPRESION_FAMILIA_GSP in cambiada
     # Solo cambia esa expresión: el resto del archivo queda igual.
     assert cambiada == sql.replace(EXPRESION_KILOS, KILOS_NULO)
 
@@ -212,6 +219,31 @@ def test_ventas_sin_un_solo_marcador_de_kilos_reconocible_falla(texto: str, empr
         consultas.sql_ventas(texto, empresa)
 
 
+def test_las_empresas_con_familia_gsp_son_las_de_los_campos_de_segurex():
+    assert consultas.FAMILIA_GSP_VENTAS.empresas == ("SGX",)
+    assert consultas.FAMILIA_GSP_VENTAS.nulo == FAMILIA_GSP_NULO
+
+
+_KILOS_VENTAS = 'CAST(1 AS DECIMAL(19, 6)) AS "Kilos", -- @kilos\n'
+
+
+@pytest.mark.parametrize("empresa", ["SGX", "SDC"])
+@pytest.mark.parametrize("texto", [
+    "SELECT " + _ID_VENTAS + _KILOS_VENTAS + 'X."C" AS "Código envío"\nFROM "OINV" T0',  # sin familia
+    "SELECT " + _ID_VENTAS + _KILOS_VENTAS + 'CAST(T4."F" AS NVARCHAR(255)) AS "Familia GSP",\n'
+    'FROM "OINV" T0',                                                                        # sin marcador
+    "SELECT " + _ID_VENTAS + _KILOS_VENTAS + 'T4."F" AS "Familia GSP", -- @familia_gsp\nFROM "OINV" T0',
+    "SELECT " + _ID_VENTAS + _KILOS_VENTAS + 'CAST(T4."F" AS NVARCHAR(255)) AS "Otra", -- @familia_gsp\n'
+    'FROM "OINV" T0',
+    "SELECT " + _ID_VENTAS + _KILOS_VENTAS + 'CAST(T4."F" AS NVARCHAR(255)) AS "Familia GSP", -- @familia_gsp\n'
+    'UNION ALL SELECT CAST(T4."F" AS NVARCHAR(255)) AS "Familia GSP", -- @familia_gsp\nFROM "OINV" T0',
+])
+def test_ventas_sin_un_solo_marcador_de_familia_gsp_reconocible_falla(texto: str, empresa: str):
+    # Sin él, Derivados pediría un campo que no tiene: no corre en ninguna empresa.
+    with pytest.raises(ConfigError, match="@familia_gsp"):
+        consultas.sql_ventas(texto, empresa)
+
+
 @pytest.mark.parametrize("codigo", ["SGX", "SDC"])
 def test_leer_parte_de_ventas_pone_lo_de_cada_empresa(monkeypatch, codigo: str):
     monkeypatch.setattr(config, "QUERIES_DIR", VENTAS_REAL.parent.parent)
@@ -219,6 +251,7 @@ def test_leer_parte_de_ventas_pone_lo_de_cada_empresa(monkeypatch, codigo: str):
     sql = consultas.leer_parte(PARTES["ventas"], empresa)
     assert (EXPRESION_SGX in sql) == (codigo == "SGX")
     assert (EXPRESION_KILOS in sql) == (codigo == "SDC")
+    assert (EXPRESION_FAMILIA_GSP in sql) == (codigo == "SGX")
     assert sql == consultas.sql_ventas(_ventas_real().rstrip(), codigo)
 
 
@@ -409,8 +442,9 @@ def test_sql_rango_solo_acepta_fechas_en_orden(desde, hasta, error):
 # --- La consulta de VENTAS con el rango, en SQLite ------------------------------------
 
 
-def _sqlite_con_ventas() -> sqlite3.Connection:
-    """Las tablas que lee ventas.sql, con las funciones de HANA que usa como propias."""
+def _sqlite_con_ventas(familia_gsp: bool = True) -> sqlite3.Connection:
+    """Las tablas que lee ventas.sql, con las funciones de HANA que usa como propias. Sin
+    `familia_gsp`, OITM no tiene U_GSP_FAMILIA, como en Derivados."""
     con = sqlite3.connect(":memory:")
     con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
     con.create_function("DAYOFMONTH", 1, lambda d: date.fromisoformat(d).day)
@@ -421,7 +455,8 @@ def _sqlite_con_ventas() -> sqlite3.Connection:
                   '"Comments" TEXT, "ShipToCode" TEXT')
     lineas = ('"DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "Dscription" TEXT, "Quantity" REAL, '
               '"Price" REAL, "PriceBefDi" REAL, "StockPrice" REAL, "LineTotal" REAL, "VatSum" REAL, '
-              '"GrssProfit" REAL, "TaxOnly" TEXT, "BaseType" INT, "BaseRef" TEXT')
+              '"GrssProfit" REAL, "TaxOnly" TEXT, "BaseType" INT, "BaseRef" TEXT, "unitMsr" TEXT')
+    familia = ', "U_GSP_FAMILIA" TEXT' if familia_gsp else ""
     con.executescript(f"""
         CREATE TABLE "OINV" ({encabezado}, "U_SGX_IdPedidoApp" TEXT);
         CREATE TABLE "ORIN" ({encabezado});
@@ -429,7 +464,7 @@ def _sqlite_con_ventas() -> sqlite3.Connection:
         CREATE TABLE "RIN1" ({lineas});
         CREATE TABLE "OCRD" ("CardCode" TEXT, "LicTradNum" TEXT, "City" TEXT, "GroupCode" INT);
         CREATE TABLE "OSLP" ("SlpCode" INT, "SlpName" TEXT);
-        CREATE TABLE "OITM" ("ItemCode" TEXT, "ItmsGrpCod" INT, "FirmCode" INT, "NumInSale" REAL);
+        CREATE TABLE "OITM" ("ItemCode" TEXT, "ItmsGrpCod" INT, "FirmCode" INT, "NumInSale" REAL{familia});
         CREATE TABLE "OITB" ("ItmsGrpCod" INT, "ItmsGrpNam" TEXT);
         CREATE TABLE "OMRC" ("FirmCode" INT, "FirmName" TEXT);
         CREATE TABLE "OCRG" ("GroupCode" INT, "GroupName" TEXT);
@@ -442,7 +477,8 @@ def _sqlite_con_ventas() -> sqlite3.Connection:
 
 def _documento(
     con: sqlite3.Connection, tabla: str, doc_entry: int, dia: date, *, cantidad: float = 1,
-    articulo: str = "A1", envio: str | None = None,
+    articulo: str = "A1", envio: str | None = None, base: tuple[int, str | None] = (-1, None),
+    unidad: str | None = "Und",
 ) -> None:
     lineas = {"OINV": "INV1", "ORIN": "RIN1"}[tabla]
     valores = [doc_entry, doc_entry, "--", "N", "O", dia.isoformat(), dia.isoformat(), 1, "C1", "Cliente",
@@ -450,8 +486,8 @@ def _documento(
     extra = [None] if tabla == "OINV" else []
     marcas = ", ".join("?" for _ in range(17 + len(extra)))
     con.execute(f'INSERT INTO "{tabla}" VALUES ({marcas})', valores + [None, envio] + extra)
-    con.execute(f'INSERT INTO "{lineas}" VALUES (?, 0, ?, \'Art\', ?, 10, 10, 5, 10, 1.9, 5, \'N\', -1, NULL)',
-                (doc_entry, articulo, cantidad))
+    con.execute(f'INSERT INTO "{lineas}" VALUES (?, 0, ?, \'Art\', ?, 10, 10, 5, 10, 1.9, 5, \'N\', ?, ?, ?)',
+                (doc_entry, articulo, cantidad, *base, unidad))
 
 
 def test_la_consulta_con_el_rango_trae_solo_los_dias_del_rango_y_su_conteo_cuadra():
@@ -505,9 +541,10 @@ def test_la_consulta_de_ventas_trae_kilos_antes_del_codigo_de_envio():
     sql = _ventas()
     consultas.exigir_kilos(sql)
     # La nocturna, las solicitudes y el histórico traen las columnas del esquema, en orden,
-    # con kilos y el código de envío al final.
+    # con kilos y el código de envío antes de la familia GSP, la entrega y la unidad de medida.
     assert _alias_del_select(sql) == [c.hana for c in PARTES["ventas"].columnas]
-    assert _alias_del_select(sql)[-2:] == [consultas.ALIAS_KILOS, "Código envío"]
+    assert _alias_del_select(sql)[-5:] == [
+        consultas.ALIAS_KILOS, "Código envío", "Familia GSP", "Entrega", "Unidad medida"]
 
 
 @pytest.mark.parametrize("empresa", ["SGX", "SDC"])
@@ -579,7 +616,7 @@ def _ventas_con_kilos_en_sqlite() -> sqlite3.Connection:
     """Una factura y una nota crédito de 2 unidades del artículo A1 (NumInSale 1,5), una
     factura de un artículo que no está en OITM y otra fuera del rango."""
     con = _sqlite_con_ventas()
-    con.execute('INSERT INTO "OITM" VALUES (\'A1\', 10, 3, 1.5)')
+    con.execute('INSERT INTO "OITM" ("ItemCode", "ItmsGrpCod", "FirmCode", "NumInSale") VALUES (\'A1\', 10, 3, 1.5)')
     desde, hasta = ENERO
     _documento(con, "OINV", 1, desde - timedelta(days=1), cantidad=2)  # el día antes: no sale
     _documento(con, "OINV", 2, desde, cantidad=2, envio="CEDI NORTE")
@@ -594,7 +631,7 @@ def test_ventas_de_derivados_en_sqlite_trae_los_kilos_con_signo_y_sin_perder_lin
     cursor = con.execute(consultas.sql_rango(consultas.sql_ventas(_ventas(), "SDC"), *ENERO))
     nombres = [d[0] for d in cursor.description]
     filas = [dict(zip(nombres, f)) for f in cursor.fetchall()]
-    assert nombres[-2:] == ["Kilos", "Código envío"]
+    assert nombres[-5:-3] == ["Kilos", "Código envío"]
     # Cantidad 2 por NumInSale 1,5: 3 kilos, negativos en la nota crédito. La línea cuyo
     # artículo no está en OITM sale igual (LEFT JOIN), con kilos NULL.
     assert [(f["DocEntry"], f["Cantidad"], f["Kilos"]) for f in filas] == [
@@ -610,8 +647,9 @@ def test_ventas_en_sqlite_trae_el_codigo_de_envio_del_documento_en_las_dos_empre
     _documento(con, "OINV", 3, date(2025, 1, 12))  # sin dirección de envío
     cursor = con.execute(consultas.sql_rango(consultas.sql_ventas(_ventas(), empresa), *ENERO))
     nombres = [d[0] for d in cursor.description]
-    assert nombres[-2:] == ["Kilos", "Código envío"]
-    assert [f[-1] for f in cursor.fetchall()] == ["CEDI NORTE", "CEDI SUR", None]
+    assert nombres[-5:-3] == ["Kilos", "Código envío"]
+    envio = nombres.index("Código envío")
+    assert [f[envio] for f in cursor.fetchall()] == ["CEDI NORTE", "CEDI SUR", None]
 
 
 @pytest.mark.parametrize("empresa", ["SGX", "SDC"])
@@ -640,6 +678,33 @@ def test_ventas_en_sqlite_trae_la_ciudad_de_envio_del_municipio_y_si_falta_city_
     ]
     # Una línea por línea de documento, con el «Total» de siempre: la dirección no la repite.
     assert [f["Total"] for f in filas] == [10.0, 10.0, 10.0, 10.0, 10.0, -10.0]
+
+
+@pytest.mark.parametrize("empresa", ["SGX", "SDC"])
+def test_ventas_en_sqlite_trae_familia_gsp_entrega_y_unidad_de_medida(empresa: str):
+    """Artículos, entregas y unidades inventados: ningún valor viene de SAP. En Derivados OITM
+    no tiene U_GSP_FAMILIA: la consulta corre igual y la trae en NULL."""
+    con = _sqlite_con_ventas(familia_gsp=empresa == "SGX")
+    if empresa == "SGX":
+        con.executemany('INSERT INTO "OITM" ("ItemCode", "U_GSP_FAMILIA") VALUES (?, ?)',
+                        [("A1", "CERRADURAS"), ("A2", None)])
+    else:
+        con.executemany('INSERT INTO "OITM" ("ItemCode") VALUES (?)', [("A1",), ("A2",)])
+    _documento(con, "OINV", 1, date(2025, 1, 10), base=(15, "880"), unidad="Caja x 12")  # de una entrega
+    _documento(con, "OINV", 2, date(2025, 1, 11), base=(17, "550"), articulo="A2")        # de un pedido
+    _documento(con, "OINV", 3, date(2025, 1, 12), articulo="ZZ", unidad=None)             # sin base ni OITM
+    _documento(con, "ORIN", 4, date(2025, 1, 13), base=(15, "990"))                       # nota crédito
+    cursor = con.execute(consultas.sql_rango(consultas.sql_ventas(_ventas(), empresa), *ENERO))
+    nombres = [d[0] for d in cursor.description]
+    filas = [dict(zip(nombres, f)) for f in cursor.fetchall()]
+    familia = "CERRADURAS" if empresa == "SGX" else None
+    assert [(f["DocEntry"], f["Familia GSP"], f["Entrega"], f["Unidad medida"]) for f in filas] == [
+        (1, familia, "880", "Caja x 12"), (2, None, None, "Und"), (3, None, None, None),
+        (4, familia, None, "Und"),  # nota crédito: sin entrega aunque su línea diga BaseType 15
+    ]
+    # El pedido sigue saliendo solo de un pedido (BaseType 17) y el «Total» no cambia.
+    assert [f["Pedido"] for f in filas] == [None, "550", None, None]
+    assert [f["Total"] for f in filas] == [10.0, 10.0, 10.0, -10.0]
 
 
 def test_ventas_de_segurex_en_sqlite_trae_las_mismas_lineas_con_kilos_null():

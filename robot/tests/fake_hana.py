@@ -20,8 +20,9 @@ los envoltorios de consultas.py:
   "Código SN" empieza por uno de esos prefijos. La parte se reconoce con ese filtro de
   vuelta al texto del archivo.
 
-Los kilos de VENTAS salen de las filas (`Kilos`) salvo cuando la consulta trae su NULL
-(consultas.KILOS_NULO, en Segurex): ahí van en None, como en HANA.
+Los kilos y la familia GSP de VENTAS salen de las filas (`Kilos`, `Familia GSP`) salvo
+cuando la consulta trae su NULL (consultas.KILOS_NULO en Segurex, el de
+consultas.FAMILIA_GSP_VENTAS en Derivados): ahí van en None, como en HANA.
 
 La consulta de la ventana de VENTAS (consultas.SQL_VENTANA) devuelve, por empresa, los
 días de `HanaFalsa.ventanas[empresa]` en orden y, cuando se acaban, `HanaFalsa.ventana`
@@ -104,8 +105,10 @@ _RE_PROYECCION = re.compile(r'^SELECT ((?:X\."[^"]+"(?:, )?)+) FROM \(\n')
 _RE_RANGO = re.compile(
     r"BETWEEN TO_DATE\('(\d{4}-\d{2}-\d{2})', 'YYYY-MM-DD'\) AND TO_DATE\('(\d{4}-\d{2}-\d{2})', 'YYYY-MM-DD'\)"
 )
-_RE_KILOS_NULO = re.compile(
-    re.escape(consultas.KILOS_NULO) + r'\s+AS\s+"' + re.escape(consultas.ALIAS_KILOS) + '"'
+# Columnas de VENTAS que la consulta de una empresa puede traer en NULL: (patrón, etiqueta).
+_NULOS_VENTAS = tuple(
+    (re.compile(re.escape(campo.nulo) + r'\s+AS\s+"' + re.escape(campo.alias) + '"'), campo.alias)
+    for campo in (consultas.KILOS_VENTAS, consultas.FAMILIA_GSP_VENTAS)
 )
 
 
@@ -489,8 +492,9 @@ class _Cursor:
             self.description = [("COUNT(*)",)]
             self._filas = [(len(filas),)]
             return
-        if _RE_KILOS_NULO.search(sql):
-            filas = [{**f, consultas.ALIAS_KILOS: None} for f in filas]
+        for patron, etiqueta in _NULOS_VENTAS:
+            if patron.search(sql):
+                filas = [{**f, etiqueta: None} for f in filas]
         if proyeccion:
             alias = re.findall(r'X\."([^"]+)"', proyeccion.group(1))
             adentro = sql[proyeccion.end():]
