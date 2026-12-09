@@ -10,7 +10,7 @@ import pytest
 import config
 import consultas
 from config import ConfigError, EmpresaHana
-from esquema import PARTES
+from esquema import PARTES, preparar_filas
 
 
 def _escribir(ruta: Path, texto: str) -> Path:
@@ -442,9 +442,10 @@ def test_sql_rango_solo_acepta_fechas_en_orden(desde, hasta, error):
 # --- La consulta de VENTAS con el rango, en SQLite ------------------------------------
 
 
-def _sqlite_con_ventas(familia_gsp: bool = True) -> sqlite3.Connection:
+def _sqlite_con_ventas(familia_gsp: bool = True, base_ref: str = "TEXT") -> sqlite3.Connection:
     """Las tablas que lee ventas.sql, con las funciones de HANA que usa como propias. Sin
-    `familia_gsp`, OITM no tiene U_GSP_FAMILIA, como en Derivados."""
+    `familia_gsp`, OITM no tiene U_GSP_FAMILIA, como en Derivados. `base_ref` es el tipo de
+    BaseRef en INV1 y RIN1."""
     con = sqlite3.connect(":memory:")
     con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
     con.create_function("DAYOFMONTH", 1, lambda d: date.fromisoformat(d).day)
@@ -455,7 +456,7 @@ def _sqlite_con_ventas(familia_gsp: bool = True) -> sqlite3.Connection:
                   '"Comments" TEXT, "ShipToCode" TEXT')
     lineas = ('"DocEntry" INT, "LineNum" INT, "ItemCode" TEXT, "Dscription" TEXT, "Quantity" REAL, '
               '"Price" REAL, "PriceBefDi" REAL, "StockPrice" REAL, "LineTotal" REAL, "VatSum" REAL, '
-              '"GrssProfit" REAL, "TaxOnly" TEXT, "BaseType" INT, "BaseRef" TEXT, "unitMsr" TEXT')
+              f'"GrssProfit" REAL, "TaxOnly" TEXT, "BaseType" INT, "BaseRef" {base_ref}, "unitMsr" TEXT')
     familia = ', "U_GSP_FAMILIA" TEXT' if familia_gsp else ""
     con.executescript(f"""
         CREATE TABLE "OINV" ({encabezado}, "U_SGX_IdPedidoApp" TEXT);
@@ -709,6 +710,23 @@ def test_ventas_en_sqlite_trae_familia_gsp_entrega_y_unidad_de_medida(empresa: s
     # El pedido sigue saliendo solo de un pedido (BaseType 17) y el «Total» no cambia.
     assert [f["Pedido"] for f in filas] == [None, "550", None, None]
     assert [f["Total"] for f in filas] == [10.0, 10.0, 10.0, -10.0]
+
+
+def test_entrega_con_base_ref_entero_sale_como_texto():
+    # Si BaseRef llega como número (aquí, INT en SQLite), la columna entrega se envía igual como
+    # texto, sin decimales, igual que el pedido.
+    con = _sqlite_con_ventas(base_ref="INT")
+    _documento(con, "OINV", 1, date(2025, 1, 10), base=(15, 880))
+    _documento(con, "OINV", 2, date(2025, 1, 11), base=(17, 550))
+    cursor = con.execute(consultas.sql_rango(consultas.sql_ventas(_ventas(), "SGX"), *ENERO))
+    nombres = [d[0] for d in cursor.description]
+    datos = [list(f) for f in cursor.fetchall()]
+    entrega, pedido = nombres.index("Entrega"), nombres.index("Pedido")
+    assert [(f[entrega], f[pedido]) for f in datos] == [(880, None), (None, 550)]
+    listas = preparar_filas(PARTES["ventas"], nombres, datos)
+    posicion = PARTES["ventas"].nombres
+    assert [(f[posicion.index("entrega")], f[posicion.index("pedido")]) for f in listas] == [
+        ("880", None), (None, "550")]
 
 
 def test_ventas_de_segurex_en_sqlite_trae_las_mismas_lineas_con_kilos_null():

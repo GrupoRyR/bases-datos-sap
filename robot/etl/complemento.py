@@ -22,10 +22,14 @@ No escribe CSV: los tramos quedan en memoria hasta que baja la VPN, como en el h
 y el respaldo de esas ventas ya es el CSV del histórico (VENTAS\\<EMPRESA>\\historico). Si
 un tramo falla, se vuelve a correr el comando.
 
-Los kilos son una columna de queries/ventas/ventas.sql, la expresión de «Tot KG» de
-«AnálisisVentas-1» (consultas.KILOS_VENTAS). Si la consulta no la trae, el modo no corre:
-run_robot llama a revisar_consulta() antes de esperar el candado o subir la VPN, y cada
-tramo la vuelve a exigir (consultas.sql_ventas y consultas.sql_complemento).
+Las seis columnas que llena son columnas de queries/ventas/ventas.sql, la misma consulta de la
+corrida completa, y el complemento las saca por su etiqueta (consultas.sql_complemento): kilos
+es la expresión de «Tot KG» de «AnálisisVentas-1» (consultas.KILOS_VENTAS), familia_gsp el
+campo marcado de Segurex (consultas.FAMILIA_GSP_VENTAS) y las demás no cambian por empresa.
+Si la consulta no trae los kilos, el modo no corre: run_robot llama a revisar_consulta() antes
+de esperar el candado o subir la VPN, y cada tramo los vuelve a exigir (consultas.sql_ventas
+y consultas.sql_complemento). Si le falta otra de las seis, HANA rechaza la consulta del tramo
+(invalid column name) y ese tramo falla sin enviar nada.
 """
 from __future__ import annotations
 

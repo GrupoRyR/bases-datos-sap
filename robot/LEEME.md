@@ -177,7 +177,7 @@ Llena `kilos`, `codigo_envio`, `ciudad_envio`, `familia_gsp`, `entrega` y `unida
 .venv\Scripts\python.exe etl\run_robot.py --complemento-ventas --desde 2025-01
 ```
 
-Las dos columnas salen de `queries\ventas\ventas.sql`, la misma consulta de la nocturna, las solicitudes y el histórico, que también las envían:
+Las seis columnas salen de `queries\ventas\ventas.sql`, la misma consulta de la nocturna, las solicitudes y el histórico, que también las envían. `ciudad_envio`, `familia_gsp`, `entrega` y `unidad_medida` se explican en «Ventas»; `kilos` y `codigo_envio`, aquí:
 
 - **`kilos`** es la columna «Tot KG» de la consulta guardada «AnálisisVentas-1» de Derivados: en las facturas, `INV1.Quantity * OITM.NumInSale`, y en las notas crédito lo mismo por `-1`. En la consulta es la columna `"Kilos"`, marcada con `-- @kilos`: `X."Quantity" * T4."NumInSale" * X."Signo"`, con el mismo signo de `cantidad` y `OITM` unida por el artículo sin perder líneas. Una línea sin artículo o sin `NumInSale` sale con `kilos` vacío.
 - **Los kilos solo son de verdad en Derivados.** En Segurex no está confirmado que `NumInSale` sean kilos, así que el robot cambia la expresión marcada por un `NULL` y Segurex envía `kilos` vacío. La lista de empresas con kilos está en `EMPRESAS_CON_KILOS` (`etl\consultas.py`).
