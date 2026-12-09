@@ -25,7 +25,10 @@ final class PartColumns
     private const COST_CONCEPTS = ['Mano de obra directa', 'Costo variable', 'Costo fijo', 'Material comprado', 'Material intermedio'];
 
     /** The columns a complemento run brings of each sales line (contract section 10.5), in contract order. */
-    private const SALES_COMPLEMENT = ['tipo_objeto', 'doc_entry', 'linea', 'fecha_contabilizacion', 'kilos', 'codigo_envio'];
+    private const SALES_COMPLEMENT = [
+        'tipo_objeto', 'doc_entry', 'linea', 'fecha_contabilizacion', 'kilos', 'codigo_envio',
+        'ciudad_envio', 'familia_gsp', 'entrega', 'unidad_medida',
+    ];
 
     /** @var array<string, Column>|null */
     private static ?array $salesComplement = null;
@@ -42,18 +45,30 @@ final class PartColumns
      * The reduced header of a complemento run (contract section 10.5): the
      * key of the sales line, its posting date for the range, its weight and
      * its shipping code, which here are not omittable, since filling them is
-     * the whole run. Their values may still be null, as in a full run, when
-     * SAP has no weight or shipping code for the line.
+     * the run's first job. Their values may still be null, as in a full run,
+     * when SAP has no weight or shipping code for the line. ciudad_envio,
+     * familia_gsp, entrega and unidad_medida may come too: the header may
+     * leave any of them out, and then the close does not touch it.
      *
      * @return array<string, Column>
      */
     public static function salesComplement(): array
     {
-        return self::$salesComplement ??= [
-            ...array_intersect_key(self::for(Part::Sales), array_flip(self::SALES_COMPLEMENT)),
-            'kilos' => Column::quantity('kilos'),
-            'codigo_envio' => Column::text('codigo_envio', 50),
-        ];
+        if (self::$salesComplement !== null) {
+            return self::$salesComplement;
+        }
+
+        $sales = self::for(Part::Sales);
+
+        return self::$salesComplement = array_merge(
+            array_intersect_key(array_flip(self::SALES_COMPLEMENT), $sales),
+            array_intersect_key($sales, array_flip(self::SALES_COMPLEMENT)),
+            [
+                'kilos' => Column::quantity('kilos'),
+                'codigo_envio' => Column::text('codigo_envio', 50),
+                'ciudad_envio' => Column::text('ciudad_envio', omittable: true),
+            ],
+        );
     }
 
     /**
@@ -385,6 +400,11 @@ final class PartColumns
             // OITM.U_GSP_FAMILIA, only SGX (null in SDC). Not familia, which here is
             // the item group. Omittable until the robot sends it (section 4.2).
             Column::text('familia_gsp', omittable: true),
+            // INV1.BaseRef when INV1.BaseType = 15 (the line comes from a delivery);
+            // null otherwise and on credit notes. Omittable until the robot sends it.
+            Column::text('entrega', 50, omittable: true),
+            // INV1/RIN1.unitMsr, the sales unit of the line. Omittable until the robot sends it.
+            Column::text('unidad_medida', 100, omittable: true),
         ];
     }
 
