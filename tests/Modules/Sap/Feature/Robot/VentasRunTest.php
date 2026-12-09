@@ -284,6 +284,30 @@ it('stores the shipping code of a line, and null when the header leaves it out',
     expect($codes())->toBe([3 => null]);
 });
 
+it('stores the SGX product family of a line, null from SDC, and null when the header leaves it out', function () {
+    $run = sendVentas($this, [
+        saleLine(1, '2026-10-01', ['familia_gsp' => '  CANDADOS  ']),
+        saleLine(2, '2026-10-02', ['familia_gsp' => null]),
+    ], ['tipo' => 'completa']);
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 1, 'filas' => ['ventas' => 2], 'conteo_sap' => ['ventas' => 2]])->assertOk();
+
+    // SDC has no OITM.U_GSP_FAMILIA: its robot sends null.
+    $run = sendVentas($this, [saleLine(1, '2026-10-01', ['familia_gsp' => null])], ['tipo' => 'completa', 'empresa' => 'SDC']);
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 1, 'filas' => ['ventas' => 1], 'conteo_sap' => ['ventas' => 1]])->assertOk();
+
+    $families = fn (): array => DB::connection('ventas')->table('v_ventas')->orderBy('empresa')->orderBy('doc_entry')->get()
+        ->mapWithKeys(fn (object $row): array => ["{$row->empresa}/{$row->doc_entry}" => $row->familia_gsp])->all();
+
+    expect($families())->toBe(['SDC/1' => null, 'SGX/1' => 'CANDADOS', 'SGX/2' => null]);
+
+    // A robot that does not send it yet keeps passing.
+    $run = (int) RobotClient::post($this, '/api/robot/v1/corridas', ventasRun())->assertCreated()->json('run_id');
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", ventasBatchWithout([saleLine(3, '2026-10-03')], ['familia_gsp']))->assertCreated();
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 1, 'filas' => ['ventas' => 1]])->assertOk();
+
+    expect($families())->toBe(['SDC/1' => null, 'SGX/3' => null]);
+});
+
 it('still refuses a batch that misses or adds any other column', function (array $without, ?string $extra, string $message) {
     $run = (int) RobotClient::post($this, '/api/robot/v1/corridas', ventasRun())->assertCreated()->json('run_id');
     $body = ventasBatchWithout([saleLine(1, '2026-10-01')], $without);
