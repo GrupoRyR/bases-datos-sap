@@ -626,10 +626,24 @@ OHEM_PROHIBIDAS = (
     # Las versiones cifradas de esos datos (catálogo del 2026-12-04) y su vector de cifrado.
     "EnGovID", "EnPassport", "EnInsurNum", "EnBnkAcct", "EnRligion", "EnRligionP", "EncryptIV",
 )
+# Bancos propios (orden 20261204-bases-sap-037, pedido 20261204-tesoreria-008): el número de
+# cuenta bancaria de la empresa (DSC1."Account", y el de la cuenta por defecto del banco en
+# ODSC), en claro o cifrado, su IBAN y el vector de cifrado. "GLAccount" (la cuenta de mayor)
+# no es el número de cuenta y sí se permite.
+DSC1_PROHIBIDAS = ("Account", "EnAccount", "IBAN", "EncryptIV")
+ODSC_PROHIBIDAS = ("DfltAcct", "EnDfltAcct", "IBAN", "EncryptIV")
+
+
+def _una_de(nombres: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile(r"\b(?:" + "|".join(nombres) + r")\b", re.IGNORECASE)
+
+
 PROHIBIDAS_POR_TABLA: dict[str, re.Pattern[str]] = {
-    "OHEM": re.compile(r"\b(?:" + "|".join(OHEM_PROHIBIDAS) + r")\b", re.IGNORECASE),
+    "OHEM": _una_de(OHEM_PROHIBIDAS),
     "OUSR": re.compile(r"\w*PASSWORD\w*", re.IGNORECASE),
     "AUSR": re.compile(r"\w*PASSWORD\w*", re.IGNORECASE),
+    "DSC1": _una_de(DSC1_PROHIBIDAS),
+    "ODSC": _una_de(ODSC_PROHIBIDAS),
 }
 
 
@@ -653,28 +667,51 @@ def columnas_sensibles(sql: str) -> list[str]:
     return encontradas
 
 
-# Única excepción: el diagnóstico de cuentas de empleados (orden 20261204-bases-sap-031) mide
-# dentro de HANA si el banco y la cuenta (en claro o cifrada) de OHEM están llenos; solo
-# conteos salen. Cédula, salario y lo demás siguen prohibidos ahí también (y
-# test_diagnostico.py revisa que no nombre govID ni EnGovID).
+# Dos excepciones, cada una con sus columnas:
+# - el diagnóstico de cuentas de empleados (orden 20261204-bases-sap-031) mide dentro de HANA
+#   si el banco y la cuenta (en claro o cifrada) de OHEM están llenos; solo conteos salen.
+#   Cédula, salario y lo demás siguen prohibidos ahí también (y test_diagnostico.py revisa que
+#   no nombre govID ni EnGovID);
+# - el archivo de cuentas bancarias propias (carpeta BANCOS, plan §5), que ya guardaba el número
+#   de cuenta de la empresa en BASES_SAP_CSV_DIR antes de la regla de DSC1; nunca va a la API.
 CUENTA_DE_EMPLEADOS = frozenset({"bankCode", "bankAcount", "EnBnkAcct"})
+CUENTA_PROPIA_DEL_ARCHIVO = frozenset({"Account"})
 PERMITIDAS_POR_CONSULTA: dict[str, frozenset[str]] = {
     "diagnostico/cuentas_empleados.sql": CUENTA_DE_EMPLEADOS,
+    "archivo/BANCOS/DSC1.sql": CUENTA_PROPIA_DEL_ARCHIVO,
 }
 
 
 @pytest.mark.parametrize("ruta", ARCHIVOS, ids=_id)
-def test_ninguna_consulta_trae_columnas_sensibles_de_empleados_o_usuarios(ruta: Path):
+def test_ninguna_consulta_trae_columnas_sensibles_de_empleados_usuarios_o_bancos(ruta: Path):
     permitidas = PERMITIDAS_POR_CONSULTA.get(_id(ruta), frozenset())
     assert [c for c in columnas_sensibles(_texto(ruta)) if c not in permitidas] == []
 
 
-def test_la_excepcion_de_empleados_solo_permite_banco_y_cuenta():
-    assert list(PERMITIDAS_POR_CONSULTA) == ["diagnostico/cuentas_empleados.sql"]
-    assert set().union(*PERMITIDAS_POR_CONSULTA.values()) <= CUENTA_DE_EMPLEADOS
+@pytest.mark.parametrize("consulta, permitidas", [
+    ("diagnostico/cuentas_empleados.sql", CUENTA_DE_EMPLEADOS),
+    ("archivo/BANCOS/DSC1.sql", CUENTA_PROPIA_DEL_ARCHIVO),
+])
+def test_cada_excepcion_solo_permite_sus_columnas(consulta: str, permitidas: frozenset[str]):
+    assert PERMITIDAS_POR_CONSULTA[consulta] == permitidas
     # Sin la excepción, el guardián sí las ve en esa consulta.
-    vistas = set(columnas_sensibles(_texto(QUERIES / "diagnostico" / "cuentas_empleados.sql")))
-    assert vistas == CUENTA_DE_EMPLEADOS
+    assert set(columnas_sensibles(_texto(QUERIES / consulta))) == permitidas
+
+
+def test_solo_hay_dos_excepciones():
+    assert list(PERMITIDAS_POR_CONSULTA) == ["diagnostico/cuentas_empleados.sql", "archivo/BANCOS/DSC1.sql"]
+
+
+def test_el_numero_de_cuenta_propia_esta_prohibido_fuera_del_archivo():
+    # DSC1."Account" (y su versión cifrada, el IBAN y los de ODSC) no pasan en ninguna otra
+    # consulta (lo revisa el guardián de arriba sobre cada archivo); la cuenta de mayor
+    # ("GLAccount") sí.
+    assert columnas_sensibles('SELECT T0."BankCode", T0."Account"\nFROM "DSC1" T0') == ["Account"]
+    assert columnas_sensibles('SELECT T0."GLAccount"\nFROM "DSC1" T0') == []
+    for columna in DSC1_PROHIBIDAS:
+        assert columnas_sensibles(f'SELECT T0."{columna}"\nFROM "DSC1" T0') == [columna]
+    for columna in ODSC_PROHIBIDAS:
+        assert columnas_sensibles(f'SELECT T0."{columna}"\nFROM "ODSC" T0') == [columna]
 
 
 def test_la_cuenta_cifrada_de_empleados_sigue_prohibida_en_las_demas_consultas():
