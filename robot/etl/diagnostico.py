@@ -17,7 +17,10 @@ proveedores EM activos no tienen empleado. Solo conteos: ni cuenta, ni cédula, 
 ni código. Para el Panel (orden 20261204-bases-sap-036) suma por mes y canal las ventas del
 robot frente al reporte VENTAS_DETALLADAS de SAP, con lo que ese reporte deja fuera y lo que
 repite por sus uniones (ventas_vs_reporte), y cuenta por tipo de documento si las facturas y
-notas crédito traen la ciudad de envío (ciudad_envio). Para la plantilla DTW de pago efectuado
+notas crédito traen la ciudad de envío (ciudad_envio). Para comprobar VENTAS neta contra
+contabilidad (orden 20261204-bases-sap-037, punto A.5) suma por mes y cuenta de ingreso el
+Crédito - Débito del libro mayor, por tipo de transacción y por fecha del documento, junto a
+VENTAS neta del mes (ventas_vs_contabilidad). Para la plantilla DTW de pago efectuado
 de Tesorería (pedido 20261204-tesoreria-008, orden 20261204-bases-sap-037) trae la
 configuración de pagos: las series del objeto 46 en NNM1 (series_pago_efectuado: serie, nombre,
 indicador y bloqueo), su serie por defecto en ONNM (series_pago_efectuado_defecto, aparte porque
@@ -50,6 +53,8 @@ se repite la consulta, basta con volver a correr el diagnóstico.
         mes;canal y las sumas de queries/diagnostico/ventas_vs_reporte.sql
     _DIAGNOSTICO\\<EMPRESA>\\ciudad_envio\\aaaa-mm-dd_hhmm.csv
         tipo y los conteos de queries/diagnostico/ciudad_envio.sql
+    _DIAGNOSTICO\\<EMPRESA>\\ventas_vs_contabilidad\\aaaa-mm-dd_hhmm.csv
+        mes;cuenta y las sumas de queries/diagnostico/ventas_vs_contabilidad.sql
     _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado\\aaaa-mm-dd_hhmm.csv  serie;nombre_serie;indicador;bloqueada
     _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado_defecto\\aaaa-mm-dd_hhmm.csv  serie_por_defecto
     _DIAGNOSTICO\\<EMPRESA>\\bancos_propios\\aaaa-mm-dd_hhmm.csv
@@ -99,6 +104,12 @@ SUMAS_VENTAS_VS_REPORTE = (
 )
 CIUDAD_ENVIO = "ciudad_envio"
 CONSULTA_CIUDAD_ENVIO = "diagnostico/ciudad_envio.sql"
+VENTAS_VS_CONTABILIDAD = "ventas_vs_contabilidad"
+CONSULTA_VENTAS_VS_CONTABILIDAD = "diagnostico/ventas_vs_contabilidad.sql"
+# Clases de cuenta de ventas_vs_contabilidad que se comparan con VENTAS neta.
+CLASES_DE_VENTA = ("venta", "devolucion", "otro_operacional")
+# Diferencia mensual (en %) por encima de la cual el log nombra el mes.
+MARGEN_CONTABILIDAD = Decimal("0.5")
 SERIES_PAGO = "series_pago_efectuado"
 CONSULTA_SERIES_PAGO = "diagnostico/series_pago_efectuado.sql"
 SERIES_PAGO_DEFECTO = "series_pago_efectuado_defecto"
@@ -168,6 +179,8 @@ class Diagnostico:
     ventas_vs_reporte: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Empresa -> tipo de documento -> conteos de ciudad_envio (si salió bien).
     ciudad_envio: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> mes -> (neto contable de CLASES_DE_VENTA, VENTAS neta) (si salió bien).
+    ventas_vs_contabilidad: dict[str, dict[str, tuple[Decimal, Decimal]]] = field(default_factory=dict)
     # Empresa -> series del pago efectuado: (serie, nombre, indicador, bloqueada) (si salió bien).
     series_pago: dict[str, list[tuple[str, ...]]] = field(default_factory=dict)
     # Empresa -> series por defecto del pago efectuado en ONNM (si salió bien).
@@ -214,6 +227,7 @@ class Diagnostico:
         self._leer_cuentas_empleados(conn, empresa, esquema_db)
         self._leer_ventas_vs_reporte(conn, empresa, esquema_db)
         self._leer_ciudad_envio(conn, empresa, esquema_db)
+        self._leer_ventas_vs_contabilidad(conn, empresa, esquema_db)
         self._leer_configuracion_pagos(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
@@ -309,6 +323,24 @@ class Diagnostico:
             }
 
         self._leer_conteos(conn, empresa, esquema_db, CIUDAD_ENVIO, CONSULTA_CIUDAD_ENVIO, conteos)
+
+    def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
+        20261204-bases-sap-037, punto A.5). Solo sumas; ningún socio ni documento."""
+
+        def por_mes(columnas: list[str], datos: list[tuple]) -> None:
+            meses: dict[str, tuple[Decimal, Decimal]] = {}
+            for f in (dict(zip(columnas, fila)) for fila in datos):
+                contable, ventas = meses.get(str(f["mes"]), (Decimal(0), Decimal(0)))
+                if f["clase"] in CLASES_DE_VENTA:
+                    contable += Decimal(str(f["neto"] or 0))
+                # VENTAS neta es la misma en todas las cuentas del mes.
+                meses[str(f["mes"])] = (contable, Decimal(str(f["ventas_neta_mes"] or ventas)))
+            self.ventas_vs_contabilidad[empresa] = dict(sorted(meses.items()))
+
+        self._leer_conteos(
+            conn, empresa, esquema_db, VENTAS_VS_CONTABILIDAD, CONSULTA_VENTAS_VS_CONTABILIDAD, por_mes
+        )
 
     def _leer_configuracion_pagos(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """Series del pago efectuado (objeto 46) y bancos propios con su cuenta de mayor, para
@@ -466,6 +498,7 @@ class Diagnostico:
                     "Ciudad de envío %s, %s: %s.",
                     empresa, tipo, ", ".join(f"{c}={n}" for c, n in conteos.items()),
                 )
+            self._mostrar_ventas_vs_contabilidad(empresa)
             self._mostrar_configuracion_pagos(empresa)
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
@@ -486,6 +519,27 @@ class Diagnostico:
             log.error("Falló la retención del diagnóstico: %s", exc)
             self.fallos.append(("CARPETA", f"Falló la retención del diagnóstico: {exc}"))
         return list(self.fallos)
+
+    def _mostrar_ventas_vs_contabilidad(self, empresa: str) -> None:
+        """Totales de la ventana y los meses cuya VENTAS neta se aparta más de MARGEN_CONTABILIDAD
+        de la contabilidad; el detalle por cuenta y tipo queda en el CSV."""
+        meses = self.ventas_vs_contabilidad.get(empresa)
+        if meses is None:
+            return
+        fuera = []
+        for mes, (contable, ventas) in meses.items():
+            if contable == 0:
+                if ventas != 0:
+                    fuera.append(f"{mes} (sin contabilidad)")
+            elif abs(ventas - contable) * 100 / abs(contable) > MARGEN_CONTABILIDAD:
+                fuera.append(f"{mes} ({(ventas - contable) * 100 / abs(contable):+.2f} %)")
+        log.info(
+            "Ventas frente a contabilidad %s (Crédito - Débito por RefDate de las cuentas de venta, "
+            "devoluciones y otros ingresos operacionales; VENTAS neta por DocDate): %d meses; "
+            "contabilidad=%.2f; ventas=%.2f; meses con más de 0,5 %% de diferencia: %s.",
+            empresa, len(meses), sum(c for c, _ in meses.values()), sum(v for _, v in meses.values()),
+            ", ".join(fuera) or "ninguno",
+        )
 
     def _mostrar_configuracion_pagos(self, empresa: str) -> None:
         """Series y bancos propios en el log: configuración, nunca números de cuenta bancaria."""
