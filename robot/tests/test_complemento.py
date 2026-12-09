@@ -1,9 +1,11 @@
 """Complemento de VENTAS (orden 016): run_robot.py --complemento-ventas, con fakes.
 
 La corrida `complemento` (contrato §10.5) llena `kilos` y `codigo_envio` de las líneas ya
-cargadas. La consulta real (queries/ventas/ventas.sql) trae las dos columnas: los kilos son
-la expresión de «Tot KG» de «AnálisisVentas-1» en Derivados y un NULL en Segurex; el código
-de envío (ShipToCode) es de verdad en las dos empresas. Las pruebas de falla cerrada usan una
+cargadas y, desde la orden 20261209-bases-sap-044, también `ciudad_envio`, `familia_gsp`,
+`entrega` y `unidad_medida`. La consulta real (queries/ventas/ventas.sql) trae todas: los kilos
+son la expresión de «Tot KG» de «AnálisisVentas-1» en Derivados y un NULL en Segurex; la
+familia GSP, al revés; el código de envío, la ciudad de envío, la entrega y la unidad de medida
+son de verdad en las dos empresas. Las pruebas de falla cerrada usan una
 copia de robot/queries en tmp SIN la columna de kilos (`sin_kilos`).
 """
 from __future__ import annotations
@@ -24,17 +26,22 @@ import consultas
 import esquema
 import historico
 from api import ApiCliente, ApiRechazo
-from fake_api import COLUMNAS_COMPLEMENTO
+from fake_api import COLUMNAS_COMPLEMENTO, OPCIONALES_COMPLEMENTO
 from fake_hana import QUERIES, VpnFalsa, fila, revisar_fases
 from test_historico import TRAMOS_JUNIO, _no_dormir, _Reloj
 from test_run_robot import _estado, _main
 from trabajos import Trabajo
 
-COLUMNAS = ["tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "kilos", "codigo_envio"]
+# Las seis que el contrato exige, en el orden de la parte ventas.
+SEIS = ["tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "kilos", "codigo_envio"]
+# Lo que el robot envía: las seis y las cuatro opcionales, en el orden de la parte ventas.
+COLUMNAS = ["tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "ciudad_envio", "kilos",
+            "codigo_envio", "familia_gsp", "entrega", "unidad_medida"]
 EXPRESION_KILOS = 'CAST(X."Quantity" * T4."NumInSale" * X."Signo" AS DECIMAL(19, 6)) AS "Kilos", -- @kilos'
 KILOS_NULOS = 'CAST(NULL AS DECIMAL(19, 6)) AS "Kilos", -- @kilos'
-PROYECCION = ('SELECT X."Tipo objeto", X."DocEntry", X."Línea", X."Fecha contabilización", X."Kilos", '
-              'X."Código envío" FROM (')
+PROYECCION = ('SELECT X."Tipo objeto", X."DocEntry", X."Línea", X."Fecha contabilización", '
+              'X."Ciudad envío", X."Kilos", X."Código envío", X."Familia GSP", X."Entrega", '
+              'X."Unidad medida" FROM (')
 # La columna de kilos de ventas.sql con su nota (la consulta de antes de la orden 016).
 _ADICION_KILOS = re.compile(r'(?:    --[^\n]*\n)*    CAST\([^\n]*\) AS "Kilos", -- @kilos\n')
 
@@ -131,7 +138,7 @@ def test_trabajo_de_un_tramo_es_una_corrida_complemento_de_ventas_con_su_rango()
     )
     assert complemento.TIPO == "complemento"
     assert complemento.PARTE_COMPLEMENTO.nombres == COLUMNAS
-    assert set(COLUMNAS) == COLUMNAS_COMPLEMENTO
+    assert set(COLUMNAS) == COLUMNAS_COMPLEMENTO | OPCIONALES_COMPLEMENTO and set(SEIS) == COLUMNAS_COMPLEMENTO
     assert complemento.PRIMER_MES == date(2025, 1, 1)
     assert complemento.PARTE_COMPLEMENTO.llave == esquema.PARTES["ventas"].llave
 
@@ -155,9 +162,11 @@ def test_ya_no_hay_corrida_kilos(escenario):
     esquema.PARTES["ventas"].nombres,                                     # el encabezado completo de §10
     ["tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "kilos"],  # el de la corrida kilos
     ["tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "codigo_envio"],
+    [*SEIS, "cantidad"],
     [*COLUMNAS, "cantidad"],
+    ["tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "codigo_envio", "familia_gsp"],
 ])
-def test_un_lote_complemento_lleva_exactamente_las_seis_columnas(escenario, columnas):
+def test_un_lote_complemento_lleva_las_seis_columnas_y_solo_las_opcionales(escenario, columnas):
     api: ApiCliente = escenario.cliente
     run_id = _abrir(api)
     with pytest.raises(ApiRechazo) as exc:
@@ -177,6 +186,24 @@ def test_un_lote_complemento_acepta_las_seis_en_cualquier_orden_con_nulls(escena
     assert (guardada["kilos"], guardada["codigo_envio"]) == (None, None)
 
 
+@pytest.mark.parametrize("opcionales", [
+    ["unidad_medida", "ciudad_envio", "entrega", "familia_gsp"], ["familia_gsp"], ["entrega", "unidad_medida"],
+])
+def test_un_lote_complemento_acepta_las_opcionales_en_cualquier_orden(escenario, opcionales):
+    # Contrato §10.5: además de las seis, cualquiera de ciudad_envio, familia_gsp, entrega y
+    # unidad_medida, en cualquier orden; solo cambian las que trae el encabezado.
+    api: ApiCliente = escenario.cliente
+    run_id = _abrir(api)
+    columnas = [*opcionales, *reversed(SEIS)]
+    valores = {"ciudad_envio": "C", "familia_gsp": "F", "entrega": "E", "unidad_medida": "U"}
+    fila_ = [valores[c] for c in opcionales] + [None, None, "2026-06-10", 0, 7, 13]
+    api.enviar_lote(run_id, batch=1, parte="ventas", columns=columnas, rows=[fila_])
+    respuesta = api.cerrar_corrida(run_id, batches=1, filas={"ventas": 1}, conteo_sap={"ventas": 1})
+    assert respuesta["estado"] == "cerrada"
+    [guardada] = escenario.servidor.corridas[run_id].filas("ventas")
+    assert {c: guardada[c] for c in opcionales} == {c: valores[c] for c in opcionales}
+
+
 def test_una_corrida_complemento_no_empieza_antes_de_2025(escenario):
     with pytest.raises(ApiRechazo) as exc:
         _abrir(escenario.cliente, "2024-12-01", "2024-12-31")
@@ -186,7 +213,7 @@ def test_una_corrida_complemento_no_empieza_antes_de_2025(escenario):
 def test_si_el_conteo_de_sap_no_cuadra_el_cierre_falla_y_la_corrida_queda_fallida(escenario):
     api: ApiCliente = escenario.cliente
     run_id = _abrir(api)
-    api.enviar_lote(run_id, batch=1, parte="ventas", columns=COLUMNAS,
+    api.enviar_lote(run_id, batch=1, parte="ventas", columns=SEIS,
                     rows=[[13, 7, 0, "2026-06-10", "1.5", "CEDI"]])
     with pytest.raises(ApiRechazo) as exc:
         api.cerrar_corrida(run_id, batches=1, filas={"ventas": 1}, conteo_sap={"ventas": 2})
@@ -222,20 +249,23 @@ def test_complemento_llena_cada_tramo_de_las_dos_empresas_en_orden(entorno, corr
     for corrida in e.servidor.corridas.values():
         assert (corrida.conjunto, corrida.partes, corrida.solicitudes) == ("VENTAS", {"ventas": "todo"}, [])
         assert corrida.conteo_sap == corrida.total_filas()
-        # Cada lote lleva solo la llave, la fecha, los kilos y el código de envío, en ese orden.
+        # Cada lote lleva solo la llave, la fecha y las columnas que llena, en el orden de ventas.
         assert {tuple(lote.columns) for lote in corrida.lotes.values()} == {tuple(COLUMNAS)}
         for f in corrida.filas("ventas"):
             assert corrida.ventana_desde <= f["fecha_contabilizacion"] <= corrida.ventana_hasta
             # Segurex manda los kilos en null (la consulta trae un NULL); Derivados, los de SAP.
             assert f["kilos"] == (None if corrida.empresa == "SGX" else "12.500000")
-            assert f["codigo_envio"] == f"codigo_envio-{f['linea']}"
+            # La familia GSP, al revés: solo Segurex tiene el campo.
+            assert f["familia_gsp"] == (f"familia_gsp-{f['linea']}" if corrida.empresa == "SGX" else None)
+            for columna in ("codigo_envio", "ciudad_envio", "entrega", "unidad_medida"):
+                assert f[columna] == f"{columna}-{f['linea']}"
     assert [c.conteo_sap for c in e.servidor.corridas.values()][4:] == [
         {"ventas": 2}, {"ventas": 1}, {"ventas": 1}]
     assert e.servidor.corridas[5].filas("ventas") == [
-        {"tipo_objeto": 2, "doc_entry": 2, "linea": 2, "fecha_contabilizacion": "2026-06-01",
-         "kilos": "12.500000", "codigo_envio": "codigo_envio-2"},
-        {"tipo_objeto": 3, "doc_entry": 3, "linea": 3, "fecha_contabilizacion": "2026-06-30",
-         "kilos": "12.500000", "codigo_envio": "codigo_envio-3"},
+        {"tipo_objeto": i, "doc_entry": i, "linea": i, "fecha_contabilizacion": dia,
+         "ciudad_envio": f"ciudad_envio-{i}", "kilos": "12.500000", "codigo_envio": f"codigo_envio-{i}",
+         "familia_gsp": None, "entrega": f"entrega-{i}", "unidad_medida": f"unidad_medida-{i}"}
+        for i, dia in ((2, "2026-06-01"), (3, "2026-06-30"))
     ]
     inicio = e.servidor.peticiones_a("iniciar")[0].datos
     assert {k: v for k, v in inicio.items() if k != "extraida_en"} == {
@@ -258,6 +288,8 @@ def test_complemento_llena_cada_tramo_de_las_dos_empresas_en_orden(entorno, corr
     sdc, sgx = e.hana.de("SDC", "complemento")[0].sql, e.hana.de("SGX", "complemento")[0].sql
     assert 'CAST(T0."U_SGX_IdPedidoApp"' not in sdc and EXPRESION_KILOS in sdc
     assert 'CAST(T0."U_SGX_IdPedidoApp"' in sgx and KILOS_NULOS in sgx
+    # La familia GSP es la misma expresión de la completa: el campo en Segurex, un NULL en Derivados.
+    assert 'CAST(T4."U_GSP_FAMILIA"' in sgx and 'U_GSP_FAMILIA' not in re.sub(r"--[^\n]*", "", sdc)
     # No escribe CSV.
     assert not any(evento[0] == "csv" for evento in e.linea)
     assert not (e.csv_dir / "VENTAS").exists()
@@ -271,7 +303,9 @@ def test_complemento_llena_cada_tramo_de_las_dos_empresas_en_orden(entorno, corr
     estado = _estado()
     assert (estado["estado"], estado["modo"], estado["fallos"]) == ("OK", "complemento ventas", [])
     assert [t["estado"] for t in estado["tramos"]] == ["lleno"] * 4 + ["lleno", "lleno", "vacío", "lleno"]
-    assert "12.5" not in json.dumps(estado) and "codigo_envio-" not in json.dumps(estado)
+    assert "12.5" not in json.dumps(estado)
+    for columna in ("codigo_envio", "ciudad_envio", "familia_gsp", "entrega", "unidad_medida"):
+        assert f"{columna}-" not in json.dumps(estado)
     assert len(renovaciones) >= 8
     assert not (config.STATE_DIR / "robot.lock").exists()
 

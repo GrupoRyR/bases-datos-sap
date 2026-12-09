@@ -52,14 +52,17 @@ COLUMNA_VENTANA = {
     "produccion_terminado": "fecha", "produccion_carga_planta": "fecha", "produccion_costos": "fecha",
 }
 # Contrato §10.5: la corrida `complemento` de VENTAS llena kilos y codigo_envio en líneas ya
-# cargadas. La parte ventas en modo todo, el rango del tramo como un histórico (desde
-# 2025-01-01), lotes con exactamente estas seis columnas en cualquier orden (kilos y
-# codigo_envio pueden ir null) y conteo_sap al cerrar.
+# cargadas y, si el encabezado las trae, ciudad_envio, familia_gsp, entrega y unidad_medida. La
+# parte ventas en modo todo, el rango del tramo como un histórico (desde 2025-01-01), lotes con
+# estas seis columnas y cualquiera de las opcionales, en cualquier orden (salvo la llave y la
+# fecha, todas pueden ir null), y conteo_sap al cerrar.
 # Copia propia, para no repetir un error del cliente.
 COLUMNAS_COMPLEMENTO = frozenset(
     {"tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "kilos", "codigo_envio"}
 )
+OPCIONALES_COMPLEMENTO = frozenset({"ciudad_envio", "familia_gsp", "entrega", "unidad_medida"})
 PRIMER_DIA_COMPLEMENTO = "2025-01-01"
+_LLAVE_Y_FECHA = frozenset({"tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion"})
 # Tipos que llevan un rango (ventana_hasta) y no atienden solicitudes.
 TIPOS_CON_RANGO = ("historico", "complemento")
 # Contrato §7.1: partes que trae una corrida según la parte pedida.
@@ -470,10 +473,10 @@ class ApiFalsa:
             if (c.conjunto, c.empresa, c.estado) != ("VENTAS", empresa, "cerrada"):
                 continue
             recibidas = {(f["tipo_objeto"], f["doc_entry"], f["linea"]): f for f in c.filas("ventas")}
-            if c.tipo == "complemento":  # only kilos and codigo_envio of lines it already has (§10.5)
+            if c.tipo == "complemento":  # only the filled columns of lines it already has (§10.5)
                 for llave, f in recibidas.items():
                     if llave in lineas:
-                        lineas[llave].update(kilos=f["kilos"], codigo_envio=f["codigo_envio"])
+                        lineas[llave].update({k: v for k, v in f.items() if k not in _LLAVE_Y_FECHA})
                 continue
             if c.tipo != "historico":  # the nightly run replaces its window (§10.2)
                 lineas = {k: v for k, v in lineas.items() if v["fecha_contabilizacion"] < (c.ventana_desde or "")}
@@ -633,9 +636,10 @@ class ApiFalsa:
         if not isinstance(columns, list) or not columns or len(set(columns)) != len(columns):
             raise _rechazo("columns inválidas.", "columns")
         if corrida.tipo == "complemento":
-            if len(columns) != len(COLUMNAS_COMPLEMENTO) or set(columns) != COLUMNAS_COMPLEMENTO:
-                raise _rechazo("Una corrida complemento lleva la llave, fecha_contabilizacion, kilos y "
-                               "codigo_envio.", "columns")
+            if not COLUMNAS_COMPLEMENTO <= set(columns) <= COLUMNAS_COMPLEMENTO | OPCIONALES_COMPLEMENTO:
+                raise _rechazo("Una corrida complemento lleva la llave, fecha_contabilizacion, kilos, "
+                               "codigo_envio y, si quiere, ciudad_envio, familia_gsp, entrega y "
+                               "unidad_medida.", "columns")
         elif self.columnas_por_parte and set(columns) != set(self.columnas_por_parte[parte]):
             raise _rechazo("columns no son las de la parte.", "columns")
         if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_FILAS:

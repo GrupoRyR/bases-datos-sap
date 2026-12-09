@@ -207,14 +207,18 @@ def exigir_kilos(sql: str) -> None:
         )
 
 
-# Lo que llena la corrida complemento de VENTAS (contrato §10.5), además de la llave y la fecha.
-COLUMNAS_DEL_COMPLEMENTO = ("kilos", "codigo_envio")
+# Lo que llena la corrida complemento de VENTAS (contrato §10.5), además de la llave y la fecha:
+# siempre kilos y codigo_envio, y desde la orden 20261209-bases-sap-044 también ciudad_envio,
+# familia_gsp, entrega y unidad_medida (opcionales en el encabezado del lote; el robot las manda).
+COLUMNAS_DEL_COMPLEMENTO = (
+    "kilos", "codigo_envio", "ciudad_envio", "familia_gsp", "entrega", "unidad_medida",
+)
 
 
 def columnas_complemento() -> tuple[Columna, ...]:
     """Columnas del complemento de VENTAS, las de la parte ventas, en su orden: la llave, su
-    columna de la ventana (fecha_contabilizacion), kilos y codigo_envio (contrato §10.5). La
-    llave y la fecha son obligatorias; kilos y codigo_envio pueden llegar vacíos."""
+    columna de la ventana (fecha_contabilizacion) y COLUMNAS_DEL_COMPLEMENTO (contrato §10.5).
+    La llave y la fecha son obligatorias; las demás pueden llegar vacías."""
     ventas = PARTES["ventas"]
     return tuple(
         c for c in ventas.columnas
@@ -224,10 +228,10 @@ def columnas_complemento() -> tuple[Columna, ...]:
 
 def sql_complemento(sql: str, desde: date, hasta: date) -> str:
     """La consulta de ventas de una empresa (sql_de_empresa) con el rango de `desde` a
-    `hasta` (sql_rango), de la que solo salen la llave, la fecha, los kilos y el código de
-    envío.
+    `hasta` (sql_rango), de la que solo salen las columnas de columnas_complemento().
 
-    Las columnas van una por una, con las etiquetas de la consulta. Falla con ConfigError si
+    Las columnas van una por una, con las etiquetas de la consulta: son las mismas expresiones
+    de la corrida completa, también los NULL de cada empresa. Falla con ConfigError si
     la consulta no trae kilos (exigir_kilos) o no tiene la expresión de la ventana. El
     conteo es sql_contar de esta misma consulta.
     """

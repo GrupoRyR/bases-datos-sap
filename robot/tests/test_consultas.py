@@ -581,16 +581,20 @@ def test_sql_complemento_sin_la_columna_de_kilos_no_corre():
         consultas.sql_complemento(_sin_kilos(_ventas()), *ENERO)
 
 
-def test_columnas_del_complemento_son_la_llave_la_fecha_kilos_y_codigo_envio():
+def test_columnas_del_complemento_son_la_llave_la_fecha_y_las_que_llena():
     columnas = consultas.columnas_complemento()
+    # Contrato §10.5: siempre kilos y codigo_envio; desde la orden 20261209-bases-sap-044, también
+    # ciudad_envio, familia_gsp, entrega y unidad_medida. En el orden de la parte ventas.
     assert [c.nombre for c in columnas] == [
-        "tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "kilos", "codigo_envio"]
+        "tipo_objeto", "doc_entry", "linea", "fecha_contabilizacion", "ciudad_envio", "kilos",
+        "codigo_envio", "familia_gsp", "entrega", "unidad_medida"]
     assert [c.hana for c in columnas] == [
-        "Tipo objeto", "DocEntry", "Línea", "Fecha contabilización", "Kilos", "Código envío"]
-    # La llave es la de VENTAS. La llave y la fecha son obligatorias; kilos y codigo_envio no:
-    # una línea sin peso o sin dirección de envío va en null y la API lo guarda así (§10.5).
+        "Tipo objeto", "DocEntry", "Línea", "Fecha contabilización", "Ciudad envío", "Kilos",
+        "Código envío", "Familia GSP", "Entrega", "Unidad medida"]
+    # La llave es la de VENTAS. La llave y la fecha son obligatorias; las demás no: un valor que
+    # SAP no tiene va en null y la API lo guarda así (§10.5).
     assert set(PARTES["ventas"].llave) < {c.nombre for c in columnas}
-    assert [c.requerida for c in columnas] == [True, True, True, True, False, False]
+    assert [c.requerida for c in columnas] == [True] * 4 + [False] * 6
 
 
 def test_columnas_del_complemento_salen_del_esquema_de_ventas():
@@ -599,12 +603,12 @@ def test_columnas_del_complemento_salen_del_esquema_de_ventas():
     assert list(columnas) == [ventas[c.nombre] for c in columnas]
 
 
-def test_sql_complemento_trae_solo_la_llave_la_fecha_kilos_y_codigo_envio_con_el_rango():
+def test_sql_complemento_trae_solo_la_llave_la_fecha_y_las_que_llena_con_el_rango():
     sql = consultas.sql_ventas(_ventas(), "SDC")
     complemento = consultas.sql_complemento(sql, *ENERO)
     assert complemento.startswith(
-        'SELECT X."Tipo objeto", X."DocEntry", X."Línea", X."Fecha contabilización", X."Kilos", '
-        'X."Código envío" FROM (\n'
+        'SELECT X."Tipo objeto", X."DocEntry", X."Línea", X."Fecha contabilización", X."Ciudad envío", '
+        'X."Kilos", X."Código envío", X."Familia GSP", X."Entrega", X."Unidad medida" FROM (\n'
     )
     assert complemento.endswith("\n) X")
     assert complemento.count(RANGO_ENERO) == 2
@@ -724,10 +728,11 @@ def test_sql_complemento_en_sqlite_trae_el_rango_con_signo_y_su_conteo_cuadra(em
     sql = consultas.sql_complemento(consultas.sql_ventas(_ventas(), empresa), *ENERO)
     cursor = con.execute(sql)
     assert [d[0] for d in cursor.description] == [c.hana for c in consultas.columnas_complemento()]
+    # Ciudad, familia GSP y entrega vacías en estos documentos de prueba; la unidad, la de la línea.
     assert cursor.fetchall() == [
-        (13, 2, 0, "2025-01-01", kilos[0], "CEDI NORTE"),
-        (14, 3, 0, "2025-01-20", kilos[1], None),
-        (13, 4, 0, "2025-01-25", kilos[2], None),
+        (13, 2, 0, "2025-01-01", None, kilos[0], "CEDI NORTE", None, None, "Und"),
+        (14, 3, 0, "2025-01-20", None, kilos[1], None, None, None, "Und"),
+        (13, 4, 0, "2025-01-25", None, kilos[2], None, None, None, "Und"),
     ]
     [(conteo,)] = con.execute(consultas.sql_contar(sql)).fetchall()
     assert conteo == 3
