@@ -26,7 +26,9 @@ configuración de pagos: las series del objeto 46 en NNM1 (series_pago_efectuado
 indicador y bloqueo), su serie por defecto en ONNM (series_pago_efectuado_defecto, aparte porque
 ONNM no está confirmada en el catálogo) y los bancos propios de DSC1 con su cuenta de mayor
 (bancos_propios: banco, nombre, cuenta de mayor, su nombre y cuántas cuentas), sin el número de
-cuenta bancaria. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+cuenta bancaria. Para el Panel (orden 20261209-bases-sap-044) cuenta los artículos activos
+con y sin país de origen (OITM.CountryOrg) y cuántos países distintos hay (pais_origen), sin
+códigos ni nombres. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
 entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
@@ -59,6 +61,8 @@ se repite la consulta, basta con volver a correr el diagnóstico.
     _DIAGNOSTICO\\<EMPRESA>\\series_pago_efectuado_defecto\\aaaa-mm-dd_hhmm.csv  serie_por_defecto
     _DIAGNOSTICO\\<EMPRESA>\\bancos_propios\\aaaa-mm-dd_hhmm.csv
         banco;nombre_banco;cuenta_mayor;nombre_cuenta_mayor;cuentas
+    _DIAGNOSTICO\\<EMPRESA>\\pais_origen\\aaaa-mm-dd_hhmm.csv
+        articulos_activos;con_pais;sin_pais;paises_distintos
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -116,6 +120,8 @@ SERIES_PAGO_DEFECTO = "series_pago_efectuado_defecto"
 CONSULTA_SERIES_PAGO_DEFECTO = "diagnostico/series_pago_efectuado_defecto.sql"
 BANCOS_PROPIOS = "bancos_propios"
 CONSULTA_BANCOS_PROPIOS = "diagnostico/bancos_propios.sql"
+PAIS_ORIGEN = "pais_origen"
+CONSULTA_PAIS_ORIGEN = "diagnostico/pais_origen.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -187,6 +193,8 @@ class Diagnostico:
     series_pago_defecto: dict[str, list[str]] = field(default_factory=dict)
     # Empresa -> (banco, cuenta de mayor, cuentas) de bancos_propios (si salió bien).
     bancos_propios: dict[str, list[tuple[str, str, int]]] = field(default_factory=dict)
+    # Empresa -> columna -> conteo de pais_origen (si salió bien).
+    pais_origen: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -229,6 +237,7 @@ class Diagnostico:
         self._leer_ciudad_envio(conn, empresa, esquema_db)
         self._leer_ventas_vs_contabilidad(conn, empresa, esquema_db)
         self._leer_configuracion_pagos(conn, empresa, esquema_db)
+        self._leer_pais_origen(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
@@ -323,6 +332,16 @@ class Diagnostico:
             }
 
         self._leer_conteos(conn, empresa, esquema_db, CIUDAD_ENVIO, CONSULTA_CIUDAD_ENVIO, conteos)
+
+    def _leer_pais_origen(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántos artículos activos tienen país de origen (OITM.CountryOrg) y cuántos países
+        distintos hay (pedido del Panel 20261209-panel-003). Una fila, solo conteos."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            [fila] = datos
+            self.pais_origen[empresa] = {c: int(v) for c, v in zip(columnas, fila)}
+
+        self._leer_conteos(conn, empresa, esquema_db, PAIS_ORIGEN, CONSULTA_PAIS_ORIGEN, conteos)
 
     def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
@@ -500,6 +519,11 @@ class Diagnostico:
                 )
             self._mostrar_ventas_vs_contabilidad(empresa)
             self._mostrar_configuracion_pagos(empresa)
+            if empresa in self.pais_origen:
+                log.info(
+                    "País de origen %s (artículos activos de OITM, CountryOrg): %s.",
+                    empresa, ", ".join(f"{c}={n}" for c, n in self.pais_origen[empresa].items()),
+                )
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",

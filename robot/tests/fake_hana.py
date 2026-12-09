@@ -232,6 +232,10 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                       "municipio_con_nombre", "citys_igual_municipio"), f))
             for f in (("factura", 500, 480, 0, 470, 465, 0), ("nota_credito", 40, 38, 0, 30, 30, 0))
         ],
+        # País de origen de los artículos activos: una fila de conteos, inventados.
+        "diagnostico/pais_origen": [
+            dict(zip(("articulos_activos", "con_pais", "sin_pais", "paises_distintos"), (120, 90, 30, 7)))
+        ],
         # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
         "diagnostico/ventas_vs_contabilidad": [
             dict(zip(("mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
