@@ -382,6 +382,9 @@ final class PartColumns
             // Code of the shipping address (OINV/ORIN.ShipToCode); in SDC, the
             // distribution centre. Omittable until the robot sends it (section 4.2).
             Column::text('codigo_envio', 50, omittable: true),
+            // OITM.U_GSP_FAMILIA, only SGX (null in SDC). Not familia, which here is
+            // the item group. Omittable until the robot sends it (section 4.2).
+            Column::text('familia_gsp', omittable: true),
         ];
     }
 
