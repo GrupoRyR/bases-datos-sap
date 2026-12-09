@@ -263,6 +263,31 @@ ADICION_ENVIO = (
     + COLUMNA_ENVIO
 )
 SUBCONSULTA_ENVIO = 'T0."Comments", T0."ShipToCode",\n'
+# La ciudad de envío (orden 20261204-bases-sap-037): el nombre del municipio de envío del
+# documento y, si falta, CityS. Reemplaza el NULL del gestor, con la dirección del documento
+# (INV12/RIN12) unida en cada subconsulta y @HBT_MUNICIPIO afuera.
+CIUDAD_GESTOR = (
+    "    -- VALIDAR CON DATOS REALES: la ciudad de envio no esta separada en el\n"
+    "    -- encabezado (Address2 es la direccion completa). Candidata: INV12/RIN12\n"
+    '    -- columna "CityS". Va en NULL hasta confirmarla.\n'
+    '    CAST(NULL AS NVARCHAR(100))                                AS "Ciudad envío",\n'
+)
+COLUMNA_CIUDAD = (
+    '    CAST(COALESCE(T8."Name", NULLIF(TRIM(X."CiudadEnvio"), \'\')) AS NVARCHAR(100)) AS "Ciudad envío",\n'
+)
+CIUDAD = (
+    "    -- Ciudad de envio (orden 20261204-bases-sap-037): el nombre del municipio de\n"
+    '    -- envio del documento (INV12/RIN12."U_HBT_MunMedS" en @HBT_MUNICIPIO), el que\n'
+    "    -- muestra el reporte VENTAS_DETALLADAS de gerencia, y si falta, la ciudad de\n"
+    '    -- envio estandar de SAP ("CityS", texto libre). Las dos empresas.\n'
+    + COLUMNA_CIUDAD
+)
+SUBCONSULTA_CIUDAD = '        T12."CityS" AS "CiudadEnvio", T12."U_HBT_MunMedS" AS "MunicipioEnvio",\n'
+UNION_DIRECCION = {
+    "INV1": '    LEFT JOIN "INV12" T12 ON T12."DocEntry" = T0."DocEntry"\n',
+    "RIN1": '    LEFT JOIN "RIN12" T12 ON T12."DocEntry" = T0."DocEntry"\n',
+}
+UNION_MUNICIPIO = 'LEFT JOIN "@HBT_MUNICIPIO" T8 ON T8."Code" = X."MunicipioEnvio"\n'
 
 
 def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta_los_kilos_y_el_envio():
@@ -274,9 +299,19 @@ def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta_los_kilos_y_el_e
     assert texto.count(SUBCONSULTA_GANANCIA) == 2
     assert texto.count(SUBCONSULTA_ENVIO) == 2
     assert texto.count('AS "Comentarios"' + ADICION_KILOS + ADICION_ENVIO + "\nFROM (\n") == 1
+    assert texto.count(CIUDAD) == 1
+    assert texto.count(SUBCONSULTA_CIUDAD) == 2
+    for union in UNION_DIRECCION.values():
+        assert texto.count(union) == 1
+    assert texto.count(UNION_MUNICIPIO) == 1
     # Quitadas esas adiciones, queda exactamente la consulta del gestor.
     gestor = (
-        texto.replace(NOTA_GANANCIA, "")
+        texto.replace(CIUDAD, CIUDAD_GESTOR)
+        .replace(SUBCONSULTA_CIUDAD, "")
+        .replace(UNION_DIRECCION["INV1"], "")
+        .replace(UNION_DIRECCION["RIN1"], "")
+        .replace(UNION_MUNICIPIO, "")
+        .replace(NOTA_GANANCIA, "")
         .replace(ADICION_KILOS + ADICION_ENVIO, "")
         .replace(SUBCONSULTA_ENVIO, 'T0."Comments",\n')
         .replace(COLUMNA_GANANCIA, "")
@@ -332,6 +367,17 @@ def test_ventas_codigo_envio_es_el_ship_to_code_del_documento_en_las_dos_empresa
     assert codigo.count('T0."ShipToCode"') == 2
     assert codigo.count('X."ShipToCode"') == 1
     assert sql.count(COLUMNA_ENVIO + "\nFROM (\n") == 1
+
+
+def test_ventas_ciudad_envio_une_la_direccion_de_cada_documento_y_el_municipio():
+    codigo = _sin_comentarios(_texto(VENTAS))
+    # Cada subconsulta une la dirección de su propio documento (una fila por DocEntry), con
+    # LEFT JOIN para no perder líneas; el municipio se une una sola vez, afuera del UNION.
+    assert codigo.count('INNER JOIN "INV1" T1 ON T1."DocEntry" = T0."DocEntry"\n' + UNION_DIRECCION["INV1"]) == 1
+    assert codigo.count('INNER JOIN "RIN1" T1 ON T1."DocEntry" = T0."DocEntry"\n' + UNION_DIRECCION["RIN1"]) == 1
+    assert codigo.count('"@HBT_MUNICIPIO"') == 1
+    # Sin marcador: la misma expresión en las dos empresas (las dos tienen el campo y la tabla).
+    assert "--" not in COLUMNA_CIUDAD
 
 
 def test_ventas_filtra_la_ventana_con_la_expresion_que_usa_el_robot():
