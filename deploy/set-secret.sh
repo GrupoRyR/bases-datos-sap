@@ -14,7 +14,9 @@
 # storage/despachar.lock/takeover mark, so two runs never both get it. A takeover mark older than
 # 5 minutes is removed (and this run exits 75) so the next run can go on. It holds the lock for the .env writes and `config:cache` and releases it on exit, only
 # while its pid file still names this run. If a deploy holds it, it exits 75: try again in a few
-# minutes.
+# minutes. Right before each write it checks again that the pid file names this run (the user may
+# take a long time to type the value, and another run may take the lock over meanwhile); if not, it
+# writes nothing more and exits 75.
 #
 # It asks for the value twice without echo and refuses an empty value, two different ones or
 # control characters. It refuses a key listed in deploy/env-permitidas: non-secret values go
@@ -146,11 +148,19 @@ KEYS=("$key")
 VALUE[$key]="$value"
 unset value again
 
+# While this run waited for the value, another run may have taken the lock over (its pid file
+# names that run now): then this one writes nothing more.
+own_lock_or_fail() { # <message>
+    [ "$(lock_owner)" = "$$" ] || fail 75 "$1"
+}
+
+own_lock_or_fail "$busy"
 write_env "$ENV_FILE"
 status="${STATUS[$key]}"
 
 # A revert puts env.previous back as .env: it must hold the secret too.
 if [ -f "$ENV_PREVIOUS" ]; then
+    own_lock_or_fail "a deploy took the lock (storage/despachar.lock): $key set in .env but not in $ENV_PREVIOUS, run this again once it ends"
     write_env "$ENV_PREVIOUS"
 fi
 
