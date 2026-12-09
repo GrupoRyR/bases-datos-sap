@@ -36,7 +36,7 @@ final class AppRequestController
         }
 
         if ($dataset === null) {
-            $errors['conjunto'] = 'Conjunto desconocido: solo MAESTROS, CARTERA, VENTAS, PEDIDOS o PRODUCCION.';
+            $errors['conjunto'] = 'Conjunto desconocido: solo MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION o CUENTAS_POR_PAGAR.';
         } elseif ($request->input('parte') !== null && ($scope === null || ! in_array($scope, RequestScope::forDataset($dataset), true))) {
             $errors['parte'] = match ($dataset) {
                 Dataset::Maestros => 'Parte desconocida: clientes, proveedores, articulos, precios, vendedores o catalogos.',
@@ -44,6 +44,7 @@ final class AppRequestController
                 Dataset::Ventas => 'VENTAS se pide completo: parte debe ser null.',
                 Dataset::Pedidos => 'PEDIDOS se pide completo: parte debe ser null.',
                 Dataset::Produccion => 'PRODUCCION se pide completo: parte debe ser null.',
+                Dataset::CuentasPorPagar => 'CUENTAS_POR_PAGAR se pide completo: parte debe ser null.',
             };
         }
 

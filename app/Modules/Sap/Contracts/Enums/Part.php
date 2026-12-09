@@ -7,7 +7,7 @@ use App\Modules\Sap\Domain\Columns\PartColumns;
 
 /**
  * A logical table inside a dataset (docs/contrato-robot.md, sections 1, 5,
- * 6, 10, 11 and 12). The value is the contract name, which is also the MySQL table;
+ * 6, 10, 11, 12 and 14). The value is the contract name, which is also the MySQL table;
  * apps read it through the view v_<value>.
  */
 enum Part: string
@@ -33,6 +33,8 @@ enum Part: string
     case BillOfMaterials = 'produccion_despiece';
     case Routings = 'produccion_rutas';
     case StandardCosts = 'produccion_costeo_teorico';
+    case AccountsPayable = 'cuentas_por_pagar';
+    case SupplierCredits = 'saldos_favor';
 
     /**
      * The parts of a dataset, in contract order.
@@ -52,6 +54,7 @@ enum Part: string
             self::Orders => Dataset::Pedidos,
             self::ProductionFinished, self::PlantLoad, self::ProductionCosts,
             self::BillOfMaterials, self::Routings, self::StandardCosts => Dataset::Produccion,
+            self::AccountsPayable, self::SupplierCredits => Dataset::CuentasPorPagar,
             default => Dataset::Maestros,
         };
     }
@@ -77,6 +80,8 @@ enum Part: string
      * only the finished goods (entry and line) and the standard costs (item)
      * have one; plant reports and cost facts repeat legitimately, and the bill
      * of materials and routings wait for SAP to confirm theirs (section 12.2).
+     * A CUENTAS_POR_PAGAR row is a journal line: its entry and line
+     * (section 14.2), unique per company and part.
      *
      * @return list<string>
      */
@@ -91,6 +96,7 @@ enum Part: string
             self::Orders, self::ProductionFinished => ['doc_entry', 'linea'],
             self::StandardCosts => ['codigo_articulo'],
             self::PlantLoad, self::ProductionCosts, self::BillOfMaterials, self::Routings => [],
+            self::AccountsPayable, self::SupplierCredits => ['trans_id', 'no_plazo'],
             default => ['codigo'],
         };
     }
@@ -108,6 +114,18 @@ enum Part: string
             self::ProductionFinished, self::PlantLoad, self::ProductionCosts => 'fecha',
             default => null,
         };
+    }
+
+    /**
+     * Whether the part may arrive with no rows in mode todo (contract
+     * section 4.3): an empty read of SAP never empties a table, except
+     * saldos_favor, which is legitimately empty when no supplier has a
+     * balance in the company's favour (section 14.3). It then empties that
+     * part of the company.
+     */
+    public function mayArriveEmpty(): bool
+    {
+        return $this === self::SupplierCredits;
     }
 
     /**

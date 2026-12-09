@@ -3,15 +3,19 @@
 namespace App\Modules\Sap\Providers;
 
 use App\Modules\Sap\Application\Apps\AppKeys;
+use App\Modules\Sap\Application\Panel\DatabaseComparisons;
 use App\Modules\Sap\Application\Panel\DatabaseDatasetStatuses;
 use App\Modules\Sap\Application\Panel\DatabaseMasterLookup;
 use App\Modules\Sap\Application\Panel\DatabaseRequestHistory;
 use App\Modules\Sap\Application\Panel\DatabaseStability;
 use App\Modules\Sap\Application\Requests\PlaceRequest;
+use App\Modules\Sap\Application\Requests\ScheduledProduccion;
 use App\Modules\Sap\Application\Requests\SettleRequests;
+use App\Modules\Sap\Console\CanDeployCommand;
 use App\Modules\Sap\Console\CreateAppKeyCommand;
 use App\Modules\Sap\Console\ExpireCommand;
 use App\Modules\Sap\Contracts\ClientAppKeys;
+use App\Modules\Sap\Contracts\Comparisons;
 use App\Modules\Sap\Contracts\DatasetStatuses;
 use App\Modules\Sap\Contracts\MasterLookup;
 use App\Modules\Sap\Contracts\RequestHistory;
@@ -63,11 +67,14 @@ final class SapServiceProvider extends ModuleServiceProvider
         $this->app->bind(Stability::class, DatabaseStability::class);
         $this->app->bind(RequestHistory::class, DatabaseRequestHistory::class);
         $this->app->bind(MasterLookup::class, DatabaseMasterLookup::class);
+
+        // The robot's comparisons with SAP (contract section 13.3), latest per dataset and company.
+        $this->app->bind(Comparisons::class, DatabaseComparisons::class);
     }
 
     protected function bootModule(): void
     {
-        $this->commands([ExpireCommand::class, CreateAppKeyCommand::class]);
+        $this->commands([ExpireCommand::class, CreateAppKeyCommand::class, CanDeployCommand::class]);
 
         Event::listen(RunFinished::class, [SettleRequests::class, 'onRunFinished']);
 
@@ -98,5 +105,14 @@ final class SapServiceProvider extends ModuleServiceProvider
             ->name('sap:limpiar-nonces')
             ->everyTenMinutes()
             ->withoutOverlapping();
+
+        // Daytime PRODUCCION of SGX; the robot serves it in its per-minute check.
+        foreach (ScheduledProduccion::times((string) config('sap.requests.scheduled_produccion')) as $time) {
+            $schedule->call(fn () => app(ScheduledProduccion::class)->place())
+                ->name("sap:produccion-programada {$time}")
+                ->timezone((string) config('app.timezone'))
+                ->dailyAt($time)
+                ->withoutOverlapping();
+        }
     }
 }

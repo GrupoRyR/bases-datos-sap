@@ -7,9 +7,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /*
-| The tables and v_* views of MAESTROS (maestros_sap), CARTERA (cartera_sap),
-| VENTAS, PEDIDOS and PRODUCCION (all in ventas_sap): docs/plan-bases-sap.md, section 4,
-| docs/arquitectura.md, section 4, and docs/contrato-robot.md, sections 11 and 12.
+| The tables and v_* views of MAESTROS (maestros_sap), CARTERA and
+| CUENTAS_POR_PAGAR (cartera_sap), VENTAS, PEDIDOS and PRODUCCION (all in
+| ventas_sap): docs/plan-bases-sap.md, section 4, docs/arquitectura.md,
+| section 4, and docs/contrato-robot.md, sections 11, 12 and 14.
 */
 
 /** @return list<string> */
@@ -35,8 +36,8 @@ function expectedViewColumns(Part $part): array
         $columns = [...$columns, 'activo', 'actualizado_en_sap'];
     }
 
-    if ($part === Part::Receivables) {
-        // The day the overdue days are counted to (contract section 6).
+    if (in_array($part, [Part::Receivables, Part::AccountsPayable], true)) {
+        // The day the overdue days are counted to (contract sections 6 and 14.3).
         $columns[] = 'fecha_corte';
     }
 
@@ -283,23 +284,30 @@ it('stores PRODUCCION quantities with 6 decimals and amounts with 2, and reads t
         ->and((float) $cost['costo'])->toBe(-1525367102.33);
 });
 
-it('adds contacto_principal and telefono_2 at the end of their views, after every older column', function (string $view, string $column) {
+it('adds the new columns at the end of their views, after every older column', function (string $view, array $last) {
     $columns = Schema::connection('maestros')->getColumnListing($view);
 
-    expect(end($columns))->toBe($column)
-        ->and(array_slice($columns, -2, 1))->toBe(['sincronizado_en']);
+    expect(array_slice($columns, -count($last)))->toBe($last);
 })->with([
-    'v_clientes' => ['v_clientes', 'contacto_principal'],
-    'v_proveedores' => ['v_proveedores', 'contacto_principal'],
-    'v_contactos' => ['v_contactos', 'telefono_2'],
+    'v_clientes' => ['v_clientes', ['sincronizado_en', 'contacto_principal', 'tipo_documento']],
+    'v_proveedores' => ['v_proveedores', ['sincronizado_en', 'contacto_principal', 'tipo_documento']],
+    'v_contactos' => ['v_contactos', ['sincronizado_en', 'telefono_2']],
 ]);
 
 it('rolls contacto_principal and telefono_2 back, leaving the tables and views as they were', function () {
+    $later = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000021_add_tipo_documento_to_maestros.php');
     $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000014_add_contacto_principal_and_telefono_2_to_maestros.php');
     $listing = fn (string $name): array => Schema::connection('maestros')->getColumnListing($name);
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $full = $listing('v_clientes');
+
+    // Roll back in order: tipo_documento goes first, as migrate:rollback would.
+    // The migrator runs a migration with its connection as the default one.
+    DB::usingConnection('maestros', fn () => $later->down());
     $before = ['v_clientes' => $listing('v_clientes'), 'v_contactos' => $listing('v_contactos')];
 
-    // The migrator runs a migration with its connection as the default one.
     DB::usingConnection('maestros', fn () => $migration->down());
 
     expect($listing('clientes'))->not->toContain('contacto_principal')
@@ -312,6 +320,29 @@ it('rolls contacto_principal and telefono_2 back, leaving the tables and views a
 
     expect($listing('v_clientes'))->toBe($before['v_clientes'])
         ->and($listing('v_contactos'))->toBe($before['v_contactos']);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('maestros', fn () => $later->up());
+
+    expect($listing('v_clientes'))->toBe($full);
+});
+
+it('rolls tipo_documento back, leaving clientes, proveedores and their views as they were', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000021_add_tipo_documento_to_maestros.php');
+    $listing = fn (string $name): array => Schema::connection('maestros')->getColumnListing($name);
+    $before = ['v_clientes' => $listing('v_clientes'), 'v_proveedores' => $listing('v_proveedores')];
+
+    DB::usingConnection('maestros', fn () => $migration->down());
+
+    expect($listing('clientes'))->not->toContain('tipo_documento')
+        ->and($listing('proveedores'))->not->toContain('tipo_documento')
+        ->and($listing('v_clientes'))->toBe(array_slice($before['v_clientes'], 0, -1))
+        ->and($listing('v_proveedores'))->toBe(array_slice($before['v_proveedores'], 0, -1));
+
+    DB::usingConnection('maestros', fn () => $migration->up());
+
+    expect($listing('v_clientes'))->toBe($before['v_clientes'])
+        ->and($listing('v_proveedores'))->toBe($before['v_proveedores']);
 });
 
 it('adds fecha_corte at the end of v_cartera, after every older column', function () {
@@ -334,4 +365,166 @@ it('rolls fecha_corte of v_cartera back, leaving the table and view as they were
     DB::usingConnection('cartera', fn () => $migration->up());
 
     expect($listing('v_cartera'))->toBe($before);
+});
+
+it('adds kilos, codigo_envio and then familia_gsp at the end of v_ventas, after every older column', function () {
+    $columns = Schema::connection('ventas')->getColumnListing('v_ventas');
+
+    expect(array_slice($columns, -4))->toBe(['sincronizado_en', 'kilos', 'codigo_envio', 'familia_gsp']);
+});
+
+it('rolls familia_gsp back, leaving ventas and v_ventas as they were', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000022_add_familia_gsp_to_ventas.php');
+    $listing = fn (string $name): array => Schema::connection('ventas')->getColumnListing($name);
+    $before = $listing('v_ventas');
+
+    DB::usingConnection('ventas', fn () => $migration->down());
+
+    expect($listing('ventas'))->not->toContain('familia_gsp')
+        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -1));
+
+    DB::usingConnection('ventas', fn () => $migration->up());
+
+    expect($listing('v_ventas'))->toBe($before);
+});
+
+it('rolls codigo_envio back, leaving ventas and v_ventas as they were', function () {
+    $later = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000022_add_familia_gsp_to_ventas.php');
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000018_add_codigo_envio_to_ventas.php');
+    $listing = fn (string $name): array => Schema::connection('ventas')->getColumnListing($name);
+
+    // First query outside usingConnection: it migrates the test databases.
+    $full = $listing('v_ventas');
+
+    // Roll back in order: familia_gsp goes first, as migrate:rollback would.
+    DB::usingConnection('ventas', fn () => $later->down());
+    $before = $listing('v_ventas');
+
+    DB::usingConnection('ventas', fn () => $migration->down());
+
+    expect($listing('ventas'))->not->toContain('codigo_envio')
+        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -1));
+
+    DB::usingConnection('ventas', fn () => $migration->up());
+
+    expect($listing('v_ventas'))->toBe($before);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('ventas', fn () => $later->up());
+
+    expect($listing('v_ventas'))->toBe($full);
+});
+
+it('rolls kilos back, leaving ventas and v_ventas as they were', function () {
+    $latest = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000022_add_familia_gsp_to_ventas.php');
+    $later = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000018_add_codigo_envio_to_ventas.php');
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000017_add_kilos_to_ventas.php');
+    $listing = fn (string $name): array => Schema::connection('ventas')->getColumnListing($name);
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it must run here and not inside usingConnection, which would migrate
+    // with ventas as the default connection (on MySQL it then finds its tables).
+    $full = $listing('v_ventas');
+
+    // Roll back in order: familia_gsp and codigo_envio go first, as migrate:rollback would.
+    DB::usingConnection('ventas', fn () => $latest->down());
+    DB::usingConnection('ventas', fn () => $later->down());
+    $before = $listing('v_ventas');
+
+    DB::usingConnection('ventas', fn () => $migration->down());
+
+    expect($listing('ventas'))->not->toContain('kilos')
+        ->and($listing('v_ventas'))->toBe(array_slice($before, 0, -1));
+
+    DB::usingConnection('ventas', fn () => $migration->up());
+
+    expect($listing('v_ventas'))->toBe($before);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('ventas', fn () => $later->up());
+    DB::usingConnection('ventas', fn () => $latest->up());
+
+    expect($listing('v_ventas'))->toBe($full);
+});
+
+it('keeps one row per company, part, entry and line in CUENTAS_POR_PAGAR', function (Part $part) {
+    $table = DB::connection('cartera')->table($part->table());
+    $row = fn (string $company, int $line): array => [
+        ...inventedRow($part, $company), 'trans_id' => 501, 'no_plazo' => $line,
+        ...($part === Part::AccountsPayable ? ['fecha_corte' => '2026-11-30'] : []),
+    ];
+
+    // Another line of the entry and the same key in the other company are other rows.
+    $table->insert([$row('SGX', 0), $row('SGX', 1), $row('SDC', 0)]);
+
+    expect($table->count())->toBe(3)
+        ->and(fn () => $table->insert($row('SGX', 1)))->toThrow(QueryException::class);
+})->with([Part::AccountsPayable, Part::SupplierCredits]);
+
+it('stores signed CUENTAS_POR_PAGAR amounts and reads them through the views without internal columns', function () {
+    DB::connection('cartera')->table('cuentas_por_pagar')->insert([
+        ...inventedRow(Part::AccountsPayable, 'SGX'),
+        'saldo' => '-1234567.89', 'por_pagar' => '1234567.89', 'd_mas_180' => '-0.01', 'dias' => -3,
+        'fecha_corte' => '2026-11-30', 'corrida_id' => 42,
+    ]);
+    DB::connection('cartera')->table('saldos_favor')->insert([
+        ...inventedRow(Part::SupplierCredits, 'SDC'),
+        'saldo' => '500.00', 'por_pagar' => '-500.00', 'corrida_id' => 42,
+    ]);
+
+    $owed = (array) DB::connection('cartera')->table('v_cuentas_por_pagar')->sole();
+    $credit = (array) DB::connection('cartera')->table('v_saldos_favor')->sole();
+
+    expect((float) $owed['saldo'])->toBe(-1234567.89)
+        ->and((float) $owed['por_pagar'])->toBe(1234567.89)
+        ->and((float) $owed['d_mas_180'])->toBe(-0.01)
+        ->and((int) $owed['dias'])->toBe(-3)
+        ->and((float) $credit['por_pagar'])->toBe(-500.0)
+        ->and($credit['empresa'])->toBe('SDC')
+        ->and($owed)->not->toHaveKeys(['id', 'corrida_id'])
+        ->and($credit)->not->toHaveKeys(['id', 'corrida_id', 'fecha_corte']);
+});
+
+it('lists the columns of v_cuentas_por_pagar and v_saldos_favor in contract order, fecha_corte last', function () {
+    $columns = ['empresa', ...array_keys(Part::AccountsPayable->columns()), 'sincronizado_en'];
+
+    expect(Schema::connection('cartera')->getColumnListing('v_cuentas_por_pagar'))->toBe([...$columns, 'fecha_corte'])
+        ->and(Schema::connection('cartera')->getColumnListing('v_saldos_favor'))->toBe($columns);
+});
+
+it('stores the daily photo of cuentas_por_pagar by cut-off date, once per company, day and key', function () {
+    $photos = DB::connection('cartera')->table('cuentas_por_pagar_fotos');
+    $photo = fn (string $company, string $day): array => [
+        ...inventedRow(Part::AccountsPayable, $company), 'trans_id' => 501, 'no_plazo' => 0, 'fecha_corte' => $day,
+    ];
+
+    $photos->insert([$photo('SGX', '2026-11-28'), $photo('SGX', '2026-11-29'), $photo('SDC', '2026-11-29')]);
+
+    $row = (array) DB::connection('cartera')->table('v_cuentas_por_pagar_fotos')->where('empresa', 'SDC')->sole();
+
+    expect(Schema::connection('cartera')->getColumnListing('v_cuentas_por_pagar_fotos'))
+        ->toBe(['empresa', 'fecha_corte', ...array_keys(Part::AccountsPayable->columns()), 'sincronizado_en'])
+        ->and($row['fecha_corte'])->toStartWith('2026-11-29')
+        ->and($row)->not->toHaveKeys(['id', 'corrida_id'])
+        ->and(fn () => $photos->insert($photo('SGX', '2026-11-29')))->toThrow(QueryException::class);
+});
+
+it('rolls the CUENTAS_POR_PAGAR tables and views back and brings them up again', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000020_create_cuentas_por_pagar_tables.php');
+    $schema = Schema::connection('cartera');
+    $names = ['cuentas_por_pagar', 'saldos_favor', 'cuentas_por_pagar_fotos', 'v_cuentas_por_pagar', 'v_saldos_favor', 'v_cuentas_por_pagar_fotos'];
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $before = array_map(fn (string $name): array => $schema->getColumnListing($name), $names);
+
+    DB::usingConnection('cartera', fn () => $migration->down());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->each->toBe([])
+        ->and($schema->getColumnListing('cartera'))->not->toBe([]);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('cartera', fn () => $migration->up());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->toBe($before);
 });

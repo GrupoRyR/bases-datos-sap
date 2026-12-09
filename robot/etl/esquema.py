@@ -1,13 +1,14 @@
 """Partes del contrato, sus columnas y la conversión de valores (docs/contrato-robot.md).
 
 Este archivo replica §5 (MAESTROS), §6 (CARTERA), §10 (VENTAS), §11 (PEDIDOS),
-§12 (PRODUCCION) y §7.1 (qué trae cada solicitud) del contrato. El contrato
-manda: si cambia, se cambia aquí también.
+§12 (PRODUCCION), §14 (CUENTAS_POR_PAGAR) y §7.1 (qué trae cada solicitud) del
+contrato. El contrato manda: si cambia, se cambia aquí también.
 
 - En MAESTROS, PEDIDOS y PRODUCCION los alias del SQL ya son los nombres del contrato
   (`hana == nombre`).
 - En CARTERA y VENTAS la consulta es la del gestor de cartera, con sus etiquetas
-  ("Código SN", "Tipo objeto"...), y `hana` es esa etiqueta.
+  ("Código SN", "Tipo objeto"...), y `hana` es esa etiqueta. En CUENTAS_POR_PAGAR es la
+  de CxPWeb, con las mismas etiquetas más `trans_id`.
 - `indices()` falla ruidosamente si alguien edita el SQL y desaparece una
   columna (regla 7 del skill robot-sap-hana).
 """
@@ -53,7 +54,7 @@ class Columna:
 @dataclass(frozen=True)
 class Parte:
     nombre: str
-    conjunto: str                   # MAESTROS, CARTERA, VENTAS, PEDIDOS o PRODUCCION
+    conjunto: str                   # MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION o CUENTAS_POR_PAGAR
     consulta: str                   # archivo relativo a robot/queries
     columnas: tuple[Columna, ...]   # el ORDEN define el orden del CSV y del lote
     llave: tuple[str, ...]          # nombres del contrato; vacía = sin llave (cartera)
@@ -96,6 +97,7 @@ _SOCIO = (
     _m("actualizado_en_sap", HORA, requerida=True),
     _m("creado_en_sap", FECHA),
     _m("contacto_principal"),  # al final (§5.2)
+    _m("tipo_documento"),  # U_HBT_TipDoc, al final (§5.2)
 )
 
 _DIRECCIONES = (
@@ -210,6 +212,54 @@ _CARTERA = (
     Columna("Rango", "rango", TEXTO),
 )
 
+# CUENTAS_POR_PAGAR (contrato §14.2): las dos partes tienen estas columnas, en este orden.
+# `hana` es la etiqueta de la consulta de CxPWeb; el nombre, el de su etl/esquema.py, más
+# trans_id (JDT1.TransId) al final, con su alias ya en el nombre del contrato.
+_CXP = (
+    Columna("Código SN", "codigo_sn", TEXTO, requerida=True),
+    Columna("Nombre SN", "nombre_sn", TEXTO),
+    Columna("Nit", "nit", TEXTO),
+    Columna("Grupo", "grupo", TEXTO),
+    Columna("Municipio", "municipio", TEXTO),
+    Columna("Cuenta visible", "cuenta", TEXTO, requerida=True),
+    Columna("Tipo doc", "tipo_doc", TEXTO),
+    Columna("Documento", "documento", TEXTO),
+    Columna("Documento base", "documento_base", TEXTO),
+    Columna("Referencia 1", "referencia_1", TEXTO),
+    Columna("No. referencia", "no_referencia", TEXTO),
+    Columna("Empleado ventas / compras", "comprador", TEXTO),
+    Columna("Total plazos", "total_plazos", ENTERO),
+    Columna("No. plazo", "no_plazo", ENTERO, requerida=True),
+    Columna("Condicion pago documento", "condicion_pago", TEXTO),
+    Columna("Fecha contabilización", "fecha_contabilizacion", FECHA, requerida=True),
+    Columna("Fecha vencimiento", "fecha_vencimiento", FECHA),
+    Columna("Fecha documento", "fecha_documento", FECHA),
+    Columna("Días", "dias", ENTERO),
+    Columna("Límite crédito", "limite_credito", MONTO),
+    Columna("Importe original", "importe_original", MONTO),
+    Columna("Saldo vencido", "saldo_vencido", MONTO),
+    Columna("Valor abonado", "valor_abonado", MONTO),
+    Columna("Sin vencer", "sin_vencer", MONTO),
+    Columna("Valor cheques aplicados", "valor_cheques", MONTO),
+    Columna("0-30", "d_0_30", MONTO),
+    Columna("31-60", "d_31_60", MONTO),
+    Columna("61-90", "d_61_90", MONTO),
+    Columna("91-120", "d_91_120", MONTO),
+    Columna("121-150", "d_121_150", MONTO),
+    Columna("151-180", "d_151_180", MONTO),
+    Columna("> 180", "d_mas_180", MONTO),
+    Columna("Saldo", "saldo", MONTO, requerida=True),
+    Columna("Rango", "rango", TEXTO),
+    Columna("Por pagar", "por_pagar", MONTO, requerida=True),
+    Columna("Documento original", "documento_original", TEXTO),
+    Columna("trans_id", "trans_id", ENTERO, requerida=True),
+)
+
+
+def _cxp(nombre: str) -> Parte:
+    return Parte(nombre, "CUENTAS_POR_PAGAR", f"cuentas_por_pagar/{nombre}.sql", _CXP,
+                 ("trans_id", "no_plazo"), "todo", False)
+
 
 # Orden del contrato §10; `hana` es la etiqueta de la consulta del gestor (lote `ventas`).
 _VENTAS = (
@@ -248,6 +298,13 @@ _VENTAS = (
     Columna("Moneda", "moneda", TEXTO),
     Columna("TRM", "trm", CANTIDAD),
     Columna("Comentarios", "comentarios", TEXTO),
+    # Peso de la línea con el signo de cantidad (orden 016). Opcional: en Segurex la consulta
+    # lo trae en NULL, y en Derivados una línea sin artículo o sin NumInSale también.
+    Columna("Kilos", "kilos", CANTIDAD),
+    # Código de la dirección de envío del documento (ShipToCode; en Derivados, el CEDI), en las
+    # dos empresas. Opcional: un documento sin dirección de envío lo trae vacío. La API lo
+    # corta a 50 caracteres (contrato §10).
+    Columna("Código envío", "codigo_envio", TEXTO),
 )
 
 # Orden del contrato §11.2; el alias del SQL es el nombre del contrato (consulta propia).
@@ -427,13 +484,20 @@ PARTES: dict[str, Parte] = {
         _produccion("produccion_despiece", _PRODUCCION_DESPIECE),
         _produccion("produccion_rutas", _PRODUCCION_RUTAS),
         _produccion("produccion_costeo_teorico", _PRODUCCION_COSTEO_TEORICO, ("codigo_articulo",)),
+        # Lo que se debe a los proveedores y sus saldos a favor (contrato §14): una foto completa.
+        _cxp("cuentas_por_pagar"),
+        _cxp("saldos_favor"),
     )
 }
 
 PARTES_POR_CONJUNTO: dict[str, tuple[str, ...]] = {
     conjunto: tuple(p.nombre for p in PARTES.values() if p.conjunto == conjunto)
-    for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION")
+    for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION", "CUENTAS_POR_PAGAR")
 }
+
+# Partes en modo `todo` que pueden llegar sin filas: saldos_favor (contrato §14.3). En las
+# demás, 0 filas de SAP es un error y no se envía, para no vaciar la tabla.
+PARTES_QUE_PUEDEN_LLEGAR_VACIAS = ("saldos_favor",)
 
 # Conjuntos con ventana_desde, calculada en HANA antes y después de extraer (§10.1 y §12).
 CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")
@@ -457,6 +521,7 @@ PARTES_POR_SOLICITUD: dict[tuple[str, str | None], tuple[str, ...]] = {
     ("VENTAS", None): ("ventas",),
     ("PEDIDOS", None): ("pedidos",),
     ("PRODUCCION", None): PARTES_POR_CONJUNTO["PRODUCCION"],
+    ("CUENTAS_POR_PAGAR", None): PARTES_POR_CONJUNTO["CUENTAS_POR_PAGAR"],
     ("MAESTROS", None): PARTES_POR_CONJUNTO["MAESTROS"],
     ("MAESTROS", "clientes"): ("clientes", *HIJAS_DE_SOCIO),
     ("MAESTROS", "proveedores"): ("proveedores", *HIJAS_DE_SOCIO),
