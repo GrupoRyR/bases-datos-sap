@@ -385,6 +385,11 @@ final class PartColumns
             // OITM.U_GSP_FAMILIA, only SGX (null in SDC). Not familia, which here is
             // the item group. Omittable until the robot sends it (section 4.2).
             Column::text('familia_gsp', omittable: true),
+            // INV1.BaseRef when INV1.BaseType = 15 (the line comes from a delivery);
+            // null otherwise and on credit notes. Omittable until the robot sends it.
+            Column::text('entrega', 50, omittable: true),
+            // INV1/RIN1.unitMsr, the sales unit of the line. Omittable until the robot sends it.
+            Column::text('unidad_medida', 100, omittable: true),
         ];
     }
 
