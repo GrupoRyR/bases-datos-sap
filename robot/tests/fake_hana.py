@@ -211,12 +211,16 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "diagnostico/ventas_vs_reporte": [
             dict(zip(("mes", "canal", "lineas", "total_robot", "lineas_sin_fila_en_reporte",
                       "total_robot_sin_fila_en_reporte", "lineas_repetidas_en_reporte",
-                      "total_extra_por_repeticion", "total_formula_reporte", "filas_reporte", "total_reporte"), f))
+                      "total_extra_por_repeticion", "total_formula_reporte", "filas_reporte", "total_reporte",
+                      "lineas_solo_impuesto", "total_formula_solo_impuesto", "lineas_sin_fila_servicio",
+                      "total_robot_sin_fila_servicio"), f))
             for f in (
                 ("2026-10", "CONS. INSTITUCIONAL", 120, Decimal("887000.00"), 3, Decimal("1000.00"), 15,
-                 Decimal("460000.00"), Decimal("887000.00"), 132, Decimal("1346000.00")),
+                 Decimal("460000.00"), Decimal("887000.00"), 132, Decimal("1346000.00"),
+                 2, Decimal("300.00"), 1, Decimal("-800.00")),
                 ("2026-10", "DISTRIBUCION", 900, Decimal("1626000.00"), 10, Decimal("500.00"), 40,
-                 Decimal("136500.00"), Decimal("1626000.00"), 930, Decimal("1762000.00")),
+                 Decimal("136500.00"), Decimal("1626000.00"), 930, Decimal("1762000.00"),
+                 0, Decimal("0.00"), 4, Decimal("-200.00")),
             )
         ],
         # Ciudad de envío: conteos por tipo de documento, inventados.

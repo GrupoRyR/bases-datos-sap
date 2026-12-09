@@ -26,7 +26,14 @@
 --   lineas_repetidas_en_reporte, total_extra_por_repeticion      las que trae más de una vez y
 --                                                                cuánto suman las copias;
 --   total_formula_reporte  todas las líneas una vez, con la fórmula del reporte;
---   filas_reporte, total_reporte  lo que suma el reporte: debe dar su columna «Total».
+--   filas_reporte, total_reporte  lo que suma el reporte: debe dar su columna «Total»;
+--   lineas_solo_impuesto, total_formula_solo_impuesto  las líneas de solo impuesto
+--                                                      (TaxOnly = 'Y'), que VENTAS deja en 0,
+--                                                      con la fórmula del reporte, una vez;
+--   lineas_sin_fila_servicio, total_robot_sin_fila_servicio  de las que el reporte no trae, las
+--                                                            de documentos de servicio
+--                                                            (DocType = 'S', sin artículo).
+-- (Las cuatro últimas, orden 20261204-bases-sap-037: explican el resto de la diferencia.)
 -- Así: total_reporte = total_formula_reporte - (fórmula de las líneas sin fila) + extra por
 -- repetición, y la diferencia de fórmula es total_formula_reporte - total_robot.
 --
@@ -53,11 +60,20 @@ SELECT
                                                                                 AS "total_extra_por_repeticion",
     ROUND(SUM(R."total_formula"), 2)                                            AS "total_formula_reporte",
     SUM(R."filas_reporte")                                                      AS "filas_reporte",
-    ROUND(SUM(R."total_formula" * R."filas_reporte"), 2)                        AS "total_reporte"
+    ROUND(SUM(R."total_formula" * R."filas_reporte"), 2)                        AS "total_reporte",
+    SUM(CASE WHEN R."solo_impuesto" = 'Y' THEN 1 ELSE 0 END)                    AS "lineas_solo_impuesto",
+    ROUND(SUM(CASE WHEN R."solo_impuesto" = 'Y' THEN R."total_formula" ELSE 0 END), 2)
+                                                                                AS "total_formula_solo_impuesto",
+    SUM(CASE WHEN R."filas_reporte" = 0 AND R."tipo_documento" = 'S' THEN 1 ELSE 0 END)
+                                                                                AS "lineas_sin_fila_servicio",
+    ROUND(SUM(CASE WHEN R."filas_reporte" = 0 AND R."tipo_documento" = 'S'
+                   THEN R."total_robot" ELSE 0 END), 2)                         AS "total_robot_sin_fila_servicio"
 FROM (
     SELECT
         TO_VARCHAR(X."DocDate", 'YYYY-MM')                                      AS "mes",
         T7."GroupName"                                                          AS "canal",
+        X."TaxOnly"                                                             AS "solo_impuesto",
+        X."DocType"                                                             AS "tipo_documento",
         -- «Total» de queries/ventas/ventas.sql.
         CASE WHEN X."TaxOnly" = 'Y' THEN 0
              ELSE ROUND(IFNULL(X."LineTotal", 0) * (1 - IFNULL(X."DiscPrcnt", 0) / 100), 2) * X."Signo"
@@ -80,7 +96,7 @@ FROM (
         -- Facturas y notas débito: signo positivo.
         SELECT
             1 AS "Signo", T0."DocDate", T0."CardCode", T0."SlpCode", T0."DiscPrcnt", T0."DocCur",
-            T0."DocRate", T1."ItemCode", T1."Quantity", T1."Price", T1."PriceBefDi",
+            T0."DocRate", T0."DocType", T1."ItemCode", T1."Quantity", T1."Price", T1."PriceBefDi",
             T1."DiscPrcnt" AS "DescLinea", T1."LineTotal", T1."TaxOnly"
         FROM "OINV" T0
         INNER JOIN "INV1" T1 ON T1."DocEntry" = T0."DocEntry"
@@ -92,7 +108,7 @@ FROM (
         -- Notas crédito: signo negativo.
         SELECT
             -1 AS "Signo", T0."DocDate", T0."CardCode", T0."SlpCode", T0."DiscPrcnt", T0."DocCur",
-            T0."DocRate", T1."ItemCode", T1."Quantity", T1."Price", T1."PriceBefDi",
+            T0."DocRate", T0."DocType", T1."ItemCode", T1."Quantity", T1."Price", T1."PriceBefDi",
             T1."DiscPrcnt" AS "DescLinea", T1."LineTotal", T1."TaxOnly"
         FROM "ORIN" T0
         INNER JOIN "RIN1" T1 ON T1."DocEntry" = T0."DocEntry"
