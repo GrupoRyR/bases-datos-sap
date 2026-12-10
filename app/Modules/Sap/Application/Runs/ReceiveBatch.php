@@ -66,8 +66,11 @@ final class ReceiveBatch
             $this->refuse($run, $outside);
         }
 
+        // The omittable columns the header left out: a complemento close does not touch them.
+        $omitted = array_values(array_diff(array_keys($run->columnsOf($part)), $input['columns']));
+
         try {
-            return $this->store($run, $number, $part, $checked['rows'], $sha256);
+            return $this->store($run, $number, $part, $checked['rows'], $sha256, $omitted);
         } catch (RobotRequestRejected $rejected) {
             // A repeated key is only found against the stored ones.
             if ($rejected->status === 422) {
@@ -140,11 +143,12 @@ final class ReceiveBatch
      * duplicate, not a conflict.
      *
      * @param  list<list<mixed>>  $rows
+     * @param  list<string>  $omitted
      * @return array{batch: int, rows: int, duplicate?: true}
      */
-    private function store(Run $run, int $number, Part $part, array $rows, string $sha256): array
+    private function store(Run $run, int $number, Part $part, array $rows, string $sha256, array $omitted): array
     {
-        return DB::transaction(function () use ($run, $number, $part, $rows, $sha256): array {
+        return DB::transaction(function () use ($run, $number, $part, $rows, $sha256, $omitted): array {
             $current = Run::query()->whereKey($run->id)->lockForUpdate()->firstOrFail();
 
             if ($current->estado !== RunState::Open) {
@@ -168,6 +172,7 @@ final class ReceiveBatch
                 'sha256' => $sha256,
                 'rows_count' => count($rows),
                 'rows' => json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                'omitted' => $omitted === [] ? null : json_encode($omitted, JSON_THROW_ON_ERROR),
                 'created_at' => now(),
             ]);
 
