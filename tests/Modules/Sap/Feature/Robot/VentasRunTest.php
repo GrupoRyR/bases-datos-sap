@@ -308,6 +308,28 @@ it('stores the SGX product family of a line, null from SDC, and null when the he
     expect($families())->toBe(['SDC/1' => null, 'SGX/3' => null]);
 });
 
+it('stores the delivery and the sales unit of a line, and null when the header leaves them out', function () {
+    $run = sendVentas($this, [
+        saleLine(1, '2026-10-01', ['entrega' => ' 4521 ', 'unidad_medida' => 'Galón']),
+        // A credit note line never comes from a delivery.
+        saleLine(2, '2026-10-02', ['tipo_objeto' => 14, 'entrega' => null, 'unidad_medida' => 'Kg']),
+        saleLine(3, '2026-10-03', ['entrega' => str_repeat('E', 51), 'unidad_medida' => str_repeat('U', 101)]),
+    ], ['tipo' => 'completa']);
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 1, 'filas' => ['ventas' => 3], 'conteo_sap' => ['ventas' => 3]])->assertOk();
+
+    $stored = fn (): array => DB::connection('ventas')->table('v_ventas')->orderBy('doc_entry')->get()
+        ->mapWithKeys(fn (object $row): array => [$row->doc_entry => [$row->entrega, $row->unidad_medida]])->all();
+
+    expect($stored())->toBe([1 => ['4521', 'Galón'], 2 => [null, 'Kg'], 3 => [str_repeat('E', 50), str_repeat('U', 100)]]);
+
+    // A robot that does not send them yet keeps passing.
+    $run = (int) RobotClient::post($this, '/api/robot/v1/corridas', ventasRun())->assertCreated()->json('run_id');
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", ventasBatchWithout([saleLine(4, '2026-10-04')], ['entrega', 'unidad_medida', 'familia_gsp']))->assertCreated();
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 1, 'filas' => ['ventas' => 1]])->assertOk();
+
+    expect($stored())->toBe([4 => [null, null]]);
+});
+
 it('still refuses a batch that misses or adds any other column', function (array $without, ?string $extra, string $message) {
     $run = (int) RobotClient::post($this, '/api/robot/v1/corridas', ventasRun())->assertCreated()->json('run_id');
     $body = ventasBatchWithout([saleLine(1, '2026-10-01')], $without);
