@@ -17,7 +17,7 @@ import hana
 import registro
 import run_robot
 
-PREFIJOS = ("SOPHOS_", "HANA_", "BASES_SAP_", "ALERTA_")
+PREFIJOS = ("SOPHOS_", "HANA_", "BASES_SAP_", "ALERTA_", "VIGILANTE_")
 # The daily full comparison after a good --completa (run_robot._comparacion_diaria): off in
 # every test unless it asks for the `comparacion_diaria` fixture, so the completa tests keep
 # seeing only the load (one VPN session, no /totales).
