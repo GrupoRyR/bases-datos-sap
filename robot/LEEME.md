@@ -111,17 +111,18 @@ Todos se corren desde `robot\etl` con el Python del `.venv`.
 | `run_robot.py --diagnostico` | Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo Segurex) y CUENTAS_POR_PAGAR con sus conteos; no envía nada. En las dos empresas cuenta además en qué cuentas están las líneas abiertas de los proveedores (`CardType` `S`, saldo distinto de 0), sin el filtro de cuentas, de asientos excluidos ni de prefijo de CUENTAS_POR_PAGAR: líneas, proveedores y saldo por cuenta, tipo de transacción, moneda (`LOCAL` o la extranjera) y prefijo del código del socio (`_DIAGNOSTICO\<empresa>\cxp_por_cuenta` y una línea del log por empresa con las cuentas y las líneas, sin montos). También en las dos empresas cuenta cómo guarda SAP las cuentas bancarias de los socios (`OCRB`), por grupo del socio (proveedores activos por prefijo `EM`, `PN`, `PE` u `OTRO`; `INACTIVO`; `NO_PROVEEDOR` para clientes o códigos sin socio): socios, socios con cuenta y con más de una, filas, filas con número y socios con cuenta por defecto en `OCRD`, en claro (`DflAccount`) o cifrada (`EnDflAccnt`) (`_DIAGNOSTICO\<empresa>\cuentas_bancarias`); y aparte, cuántas filas tienen llena la columna cifrada de `OCRB` (`_DIAGNOSTICO\<empresa>\cuentas_bancarias_cifradas`, aparte porque ese nombre no está confirmado y, si falla, lo demás sale igual). Una línea del log por cada una. Ningún número, banco ni código de socio. Y cuenta cómo están las cuentas de los empleados en `OHEM` (`_DIAGNOSTICO\<empresa>\cuentas_empleados`, una fila y una línea del log): empleados, activos (`Active = 'Y'`) y retirados (`termDate`), cuántos con cuenta en claro (`bankAcount`) o cifrada (`EnBnkAcct`) y con banco (`bankCode`), cuántos ligados a un socio por `BPLink` o por `U_HBT_CardCode` (a un proveedor `EM`, a otro socio o a un código que no está en `OCRD`) y cuántos proveedores `EM` activos no tienen ningún empleado que los ligue. De la cuenta y el banco solo se mide si están llenos; la cédula no se lee ni para unir. Para el Panel, en las dos empresas suma por mes de `DocDate` y canal las ventas del robot frente al reporte «VENTAS_DETALLADAS» de SAP (la consulta guardada de Segurex, con sus uniones: una fila por dirección de envío del cliente y solo artículos con precio en `LISTA PUBLICO`), con lo que ese reporte deja fuera y lo que repite (`_DIAGNOSTICO\<empresa>\ventas_vs_reporte` y una línea del log con las sumas de la ventana; también las líneas de solo impuesto, que VENTAS deja en 0, con la fórmula del reporte, y de las líneas que el reporte no trae, las de documentos de servicio). Compara además VENTAS neta con la contabilidad: por mes y cuenta de ingreso (clase 4), el Crédito − Débito del libro mayor (`JDT1`) por `RefDate`, partido por tipo de transacción (factura, nota crédito, asiento manual, otros) y por fecha del documento de origen, con VENTAS neta del mes al lado (`_DIAGNOSTICO\<empresa>\ventas_vs_contabilidad` y una línea del log con los meses que se apartan más de 0,5 %). Y cuenta por tipo de documento si las facturas y notas crédito traen la ciudad de envío en `CityS` o en el municipio `U_HBT_MunMedS` (`_DIAGNOSTICO\<empresa>\ciudad_envio`). Solo sumas y conteos: ningún cliente, documento ni artículo. Para la plantilla DTW de pago efectuado de Tesorería trae la configuración de pagos, con una línea del log por cada parte: las series del objeto 46 en `NNM1` (`_DIAGNOSTICO\<empresa>\series_pago_efectuado`: serie, nombre, indicador y si está bloqueada), la serie por defecto en `ONNM` (`_DIAGNOSTICO\<empresa>\series_pago_efectuado_defecto`, aparte porque `ONNM` no está confirmada en el catálogo) y los bancos propios de `DSC1` con su nombre en `ODSC`, su cuenta de mayor y el nombre de esa cuenta en `OACT`, y cuántas cuentas hay por banco y cuenta de mayor (`_DIAGNOSTICO\<empresa>\bancos_propios`). El número de cuenta bancaria no se lee. En Segurex cuenta además las entradas de producto terminado (`OIGN`) creadas en los últimos 30 días según su fecha: igual a la de creación, un día antes u otra diferencia (`_DIAGNOSTICO\SGX\produccion_fechas` y una línea del log). Sobre esas mismas entradas compara con su fecha (`DocDate`) otras fechas que podrían ser las del trabajo real: el `TaxDate` de la entrada y, de sus reportes de tiempo de BEAS (`BEAS_ARBZEIT` no anulados, ligados por `PostInDocEntry`), el inicio más temprano, el fin más tardío y su fecha de contabilización; por cada una cuenta las entradas con la fecha igual, un día antes, dos o más días antes, después o sin dato (`_DIAGNOSTICO\SGX\produccion_fecha_real` y una línea del log por fecha). Solo conteos, sin cantidades ni artículos | No |
 | `run_robot.py --comparar` | Solo lee: compara los totales de MAESTROS, CARTERA, VENTAS y, salvo que esté apagado, CUENTAS_POR_PAGAR (o los de `--conjunto`) en SAP con los de la app y guarda el resultado en la app (ver «Comparación con SAP») | Sí |
 | `run_robot.py --tras-despliegue` | Lo lanza solo la revisión de cada minuto: corre los complementos pendientes de `complementos.toml` y al final la comparación de VENTAS con SAP (ver «Actualización automática») | Sí |
+| `run_robot.py --vigilar` | Vigilante (03:45 y 07:00): prueba la salida a internet, corre la completa si hoy no hay una buena y avisa si no pudo reparar (ver «Vigilante») | Sí, si corre la completa |
 | `revisar_solicitudes.py` | Se actualiza al commit desplegado (ver «Actualización automática»), toma hasta 20 solicitudes de la app (MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION o CUENTAS_POR_PAGAR) y las corre; sin solicitudes no sube la VPN | Sí |
 
 Opciones de `run_robot.py`:
 
-- `--empresa SGX` o `--empresa SDC`: solo esa empresa (se puede repetir). Por defecto, las dos.
+- `--empresa SGX` o `--empresa SDC`: solo esa empresa (se puede repetir). Por defecto, las dos. No va con `--vigilar`, que siempre revisa las dos.
 - `--sin-vpn`: no maneja la VPN; úsalo si ya la conectaste a mano.
-- `--forzar`: corre `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar` o `--archivo` aunque sea dentro de una franja bloqueada. Sin él, si arrancan dentro de una franja (por ejemplo, el PC prendió tarde), esperan a que pase. Úsalo solo si sabes que los otros robots no están corriendo.
+- `--forzar`: corre `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar`, `--archivo` o `--vigilar` aunque sea dentro de una franja bloqueada. Sin él, si arrancan dentro de una franja (por ejemplo, el PC prendió tarde), esperan a que pase. Úsalo solo si sabes que los otros robots no están corriendo.
 - `--conjunto MAESTROS`, `--conjunto CARTERA`, `--conjunto VENTAS` o `--conjunto CUENTAS_POR_PAGAR`: solo con `--comparar`, compara solo ese conjunto (se puede repetir), aunque CUENTAS_POR_PAGAR esté apagado. Por defecto, los cuatro, salvo CUENTAS_POR_PAGAR si `BASES_SAP_CUENTAS_POR_PAGAR=false`.
 - `--desde` y `--hasta`: solo para `--carga-produccion` (`--desde AAAA-MM-DD`), `--historico-ventas` y `--complemento-ventas` (`--desde AAAA-MM`, `--hasta AAAA-MM`).
 
-Si el robot está ocupado (otra ejecución tiene el candado), `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar`, `--tras-despliegue` y `--archivo` esperan hasta 20 minutos; `--catalogo` y `--diagnostico` salen enseguida y te piden intentar de nuevo en unos minutos.
+Si el robot está ocupado (otra ejecución tiene el candado), `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar`, `--tras-despliegue`, `--archivo` y `--vigilar` esperan hasta 20 minutos; `--catalogo` y `--diagnostico` salen enseguida y te piden intentar de nuevo en unos minutos.
 
 Códigos de salida: `0` todo bien, `1` algún fallo, `2` configuración incompleta, `130` cancelado con Ctrl+C.
 
@@ -289,16 +290,17 @@ powershell -ExecutionPolicy Bypass -File scripts\instalar_tarea.ps1
 powershell -ExecutionPolicy Bypass -File scripts\instalar_tarea.ps1 -Desinstalar
 ```
 
-Registra tres tareas con `pythonw.exe` (sin ventana), como el usuario actual y con la sesión iniciada:
+Registra cuatro tareas con `pythonw.exe` (sin ventana), como el usuario actual y con la sesión iniciada:
 
 | Tarea | Cuándo | Qué corre |
 |---|---|---|
 | `BasesSAP-Solicitudes` | Cada minuto | `revisar_solicitudes.py` |
 | `BasesSAP-Nocturna` | Cada día a las 02:00 | `run_robot.py --completa` |
 | `BasesSAP-Domingo` | Domingo a las 03:00 | `run_robot.py --archivo fotos` |
+| `BasesSAP-Vigilante` | Cada día a las 03:45 y a las 07:00 | `run_robot.py --vigilar` |
 
 - Las horas quedan fuera de las franjas bloqueadas. La revisión de cada minuto se salta sola las franjas y, si otra ejecución tiene el candado, ese minuto no hace nada.
-- La nocturna y la del domingo esperan hasta 20 minutos a que termine una revisión de solicitudes.
+- La nocturna, la del domingo y el vigilante esperan hasta 20 minutos a que termine otra ejecución.
 - Si el PC estaba apagado a la hora, la tarea corre en cuanto prende.
 
 Para lanzar una ahora: `Start-ScheduledTask -TaskName BasesSAP-Nocturna`.
@@ -354,6 +356,26 @@ La revisión de cada minuto lanza `--tras-despliegue` después de actualizarse y
 Es un modo programado: respeta las franjas como los otros (nunca con `--forzar`, que además no acepta, como tampoco `--empresa`, `--desde` ni `--hasta`), espera el candado hasta 20 minutos y lo renueva mientras corre. Antes de subir la VPN espera a que la suma de lo que estima cada complemento pendiente más la comparación de VENTAS quepa antes de la siguiente franja, como el complemento de ventas.
 
 Con el candado tomado vuelve a mirar qué está pendiente (otro proceso pudo haberlo corrido) y corre cada complemento en orden, por el mismo camino del modo a mano (`--complemento-ventas` con sus argumentos, con su propia sesión de VPN). Marca cada uno como hecho o fallido en `complementos.json`; uno que falla no frena a los siguientes. El log trae una línea por complemento (`Complemento <id>: hecho` o `fallido`) y `ultima_ejecucion.json` los lista con sus tramos. Al final, siempre, corre la comparación de VENTAS con SAP de las dos empresas (ver «Comparación con SAP»; MAESTROS y CARTERA van en la comparación diaria), con su propia sesión de VPN: también si no había nada pendiente o si un complemento falló. `ultima_ejecucion.json` trae también el resultado de cada comparación. Si algún complemento falló o algo no cuadra, avisa por correo y sale con `1`.
+
+## Vigilante
+
+`run_robot.py --vigilar` revisa que Bases SAP tenga la completa de hoy y la repara si falta. Lo corre la tarea `BasesSAP-Vigilante` a las 03:45 (después de la nocturna) y a las 07:00 (por si a las 03:45 no se pudo). Va en este orden:
+
+1. **Red.** Prueba que la app (`BASES_SAP_API_URL`) y, si la pones, el panel (`VIGILANTE_PANEL_URL`) respondan por HTTPS: resuelve el nombre y pide la raíz del servidor. Cualquier respuesta, aunque sea un error HTTP, cuenta como salida a internet. Lo intenta hasta 3 veces, con un minuto entre intentos. Si no hay salida, no corre nada más y avisa con la etapa `RED`.
+2. **Completa de hoy.** Si `robot\state\ultima_completa.json` dice que hoy (Bogotá) ya hubo una completa buena de las dos empresas, no hace nada. Si falta, es de otro día, terminó con fallos o fue de una sola empresa, corre la completa una vez, dentro del mismo candado. Así nunca hay dos completas buenas el mismo día: la del vigilante de las 07:00 no se repite si la de las 03:45 ya quedó bien.
+3. **Aviso.** Si la completa de reparación falla, manda un solo aviso con la etapa `COMPLETA` y los nombres de las etapas que fallaron; el detalle queda en `robot\logs\robot.log`. La completa de reparación no avisa por su cuenta.
+
+Como la nocturna, espera a que pase una franja bloqueada si arranca dentro de una (salvo con `--forzar`) y espera hasta 20 minutos el candado; si no lo consigue, avisa con la etapa `CANDADO`. Sus avisos usan el mismo correo de fallos de siempre.
+
+La tarea la crea `scripts\instalar_tarea.ps1`, junto con las otras (ver «Tareas programadas»). Si ya las tenías instaladas, vuelve a correr el script para que agregue el vigilante.
+
+El panel es opcional. Si quieres que el vigilante también lo pruebe, agrega esta línea a `robot\.env` y a `robot\.env.example` (con la base del panel, siempre `https://`):
+
+```
+VIGILANTE_PANEL_URL=https://<subdominio-del-panel>
+```
+
+Esa línea la agregas tú: el robot no edita esos archivos. Sin la variable, el vigilante solo prueba la app. Con una dirección que no empiece por `https://`, el vigilante sale con error de configuración (código 2).
 
 ## Carpeta de CSV
 
