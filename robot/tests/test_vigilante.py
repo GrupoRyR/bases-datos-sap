@@ -2,18 +2,40 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
+import bloqueo
 import config
 import run_robot
 import vigilante
 from fake_hana import VpnFalsa
+from tareas import Resultado
 from vpn import VpnError
 
 HOY = date(2026, 10, 26)  # el día de AHORA (conftest)
+
+
+class RelojBogota:
+    """ahora() y dormir() que avanzan juntos, desde `inicio` (Bogotá)."""
+
+    def __init__(self, inicio: datetime) -> None:
+        self.momento = inicio
+        self.esperas: list[float] = []
+
+    def ahora(self) -> datetime:
+        return self.momento
+
+    def dormir(self, segundos: float) -> None:
+        self.esperas.append(segundos)
+        self.momento += timedelta(seconds=segundos)
+
+
+def _a_las(hora: int, minuto: int) -> datetime:
+    return datetime(2026, 10, 26, hora, minuto, tzinfo=config.BOGOTA)
 
 
 def _main(e, *argumentos, vpn=None, **kwargs):
@@ -311,16 +333,15 @@ def test_dos_vigilantes_seguidos_corren_una_sola_completa(entorno, correos):
 
 def test_dentro_de_una_franja_espera_a_que_pase_y_luego_trabaja(entorno, correos):
     e = entorno
-    a_las_1150 = lambda: datetime(2026, 10, 26, 11, 50, tzinfo=config.BOGOTA)  # noqa: E731
-    esperas: list[float] = []
+    reloj = RelojBogota(_a_las(11, 50))
     red = Red()
 
     def dormir(segundos):
         assert red.probadas == [] and e.vpn.conexiones == 0  # se espera antes de todo
-        esperas.append(segundos)
+        reloj.dormir(segundos)
 
-    assert _vigilar(e, red, ahora=a_las_1150, dormir=dormir) == 0
-    assert esperas == [56 * 60]
+    assert _vigilar(e, red, ahora=reloj.ahora, dormir=dormir) == 0
+    assert reloj.esperas == [56 * 60]
     assert e.vpn.conexiones == 1
     assert correos == []
 
@@ -503,3 +524,572 @@ def test_si_no_puede_bajar_la_vpn_avisa(entorno, correos, reiniciar_vpn):
     assert vpn.conexiones == 0
     assert [etapa for etapa, _ in correos[0]] == ["RED"]
     assert "no se pudo bajar la VPN" in correos[0][0][1]
+
+
+# --- Cadena de los otros robots (T4) -----------------------------------------------------
+
+IA = "SAP HANA - todo"
+PUBLICADOR = "Publicador panel"
+AYER = datetime(2026, 10, 25, 23, 0, tzinfo=config.BOGOTA).timestamp()
+ESTA_MANANA = datetime(2026, 10, 26, 1, 0, tzinfo=config.BOGOTA).timestamp()
+
+
+class TareasFalsas:
+    """Reemplaza TareasWindows: anota cada tarea en la línea y corre su efecto.
+
+    Revisa que nunca haya dos a la vez, que el candado del robot siga tomado y
+    que la VPN del robot esté abajo mientras corre cada una.
+    """
+
+    def __init__(self, linea: list, vpn: VpnFalsa, *, efectos=None, fallos=None, sigue=None, al_final=None) -> None:
+        self.linea = linea
+        self.vpn = vpn
+        self.efectos = efectos or {}
+        self.fallos = fallos or {}
+        # Tareas que siguen corriendo al acabarse su límite, y cómo termina su espera de más.
+        self.sigue = set(sigue or ())
+        self.al_final = al_final or {}
+        self.corriendo = False
+        self.lanzadas: list[str] = []
+        self.renovaciones: list[bool] = []
+
+    def _revisar(self) -> None:
+        assert (config.STATE_DIR / "robot.lock").exists(), "sin el candado del robot"
+        assert not self.vpn.arriba, "con la VPN del robot arriba"
+
+    def correr(self, nombre, limite, *, renovar):
+        assert not self.corriendo, "dos tareas a la vez"
+        self._revisar()
+        self.corriendo = True
+        try:
+            self.lanzadas.append(nombre)
+            self.linea.append(("tarea", nombre, limite))
+            self.renovaciones.append(renovar())  # el candado del robot, todavía nuestro
+            if nombre in self.efectos:
+                self.efectos[nombre]()
+            if nombre in self.sigue:
+                minutos = int(limite.total_seconds() // 60)
+                return Resultado(f"La tarea {nombre} sigue corriendo después de {minutos} minutos",
+                                 sigue_corriendo=True)
+            return Resultado(self.fallos.get(nombre))
+        finally:
+            self.corriendo = False
+
+    def esperar_fin(self, nombre, maximo, *, renovar):
+        self._revisar()  # el candado sigue tomado mientras la tarea corre
+        self.linea.append(("esperar_fin", nombre, maximo))
+        self.renovaciones.append(renovar())
+        return self.al_final.get(nombre, Resultado())
+
+
+def _tocar(ruta, momento: float) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    if not ruta.exists():
+        ruta.write_text("x", encoding="utf-8")
+    os.utime(ruta, (momento, momento))
+
+
+@pytest.fixture
+def cadena(entorno, monkeypatch, tmp_path):
+    """Los dos robots de la cadena configurados, con sus archivos de ayer."""
+    carpeta = tmp_path / "ia"
+    publicador = tmp_path / "publicador" / "estado.json"
+    monkeypatch.setenv("VIGILANTE_IA_CARPETA", str(carpeta))
+    monkeypatch.setenv("VIGILANTE_IA_TAREA", IA)
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_ARCHIVO", str(publicador))
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_TAREA", PUBLICADOR)
+    # A las 02:00 (AHORA) ya deberían estar los de hoy: los de ayer están viejos.
+    monkeypatch.setenv("VIGILANTE_IA_HORA", "01:00")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "01:30")
+    for nombre in ("ia_clientes.csv", "ia_ventas.csv"):
+        _tocar(carpeta / nombre, AYER)
+    _tocar(publicador, AYER)
+    return carpeta, publicador
+
+
+def test_fecha_ia_es_la_del_archivo_ia_mas_nuevo(tmp_path):
+    _tocar(tmp_path / "ia_a.csv", AYER)
+    _tocar(tmp_path / "ia_b.csv", ESTA_MANANA)
+    _tocar(tmp_path / "otro.csv", ESTA_MANANA + 86400)  # no es ia_*
+    assert vigilante.fecha_ia(tmp_path) == HOY
+
+
+def test_fecha_ia_sin_archivos(tmp_path):
+    assert vigilante.fecha_ia(tmp_path / "no-existe") is None
+    assert vigilante.fecha_ia(tmp_path) is None
+
+
+def test_fecha_archivo(tmp_path):
+    _tocar(tmp_path / "estado.json", AYER)
+    assert vigilante.fecha_archivo(tmp_path / "estado.json") == date(2026, 10, 25)
+    assert vigilante.fecha_archivo(tmp_path / "no-existe.json") is None
+
+
+def test_sin_cadena_configurada_no_lanza_nada(entorno, correos):
+    e = entorno
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == []
+
+
+def test_con_ia_vieja_lanza_ia_y_luego_el_publicador_despues_de_bases_sap(entorno, correos, cadena):
+    e = entorno
+    carpeta, publicador = cadena
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={
+        IA: lambda: _tocar(carpeta / "ia_clientes.csv", ESTA_MANANA),
+        PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA),
+    })
+    assert _vigilar(e, tareas=tareas) == 0  # sin completa de hoy: primero la repara
+    assert tareas.lanzadas == [IA, PUBLICADOR]
+    assert tareas.renovaciones == [True, True]  # cada tarea renueva el candado del robot
+    eventos = [evento[:2] for evento in e.linea if evento[0] in ("vpn", "tarea")]
+    assert eventos[0] == ("vpn", "conectar")
+    assert eventos[-3:] == [("vpn", "abajo"), ("tarea", IA), ("tarea", PUBLICADOR)]
+    assert all(evento[2] == timedelta(minutes=60) for evento in e.linea if evento[0] == "tarea")
+    assert vigilante.completa_buena_de_hoy(HOY)
+    assert correos == []
+
+
+def test_si_relanza_ia_tambien_relanza_el_publicador_aunque_este_al_dia(entorno, correos, cadena):
+    e = entorno
+    carpeta, publicador = cadena
+    _tocar(publicador, ESTA_MANANA)  # publicó con los ia_* de ayer
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={IA: lambda: _tocar(carpeta / "ia_a.csv", ESTA_MANANA)})
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == [IA, PUBLICADOR]
+
+
+def test_con_ia_al_dia_y_el_publicador_viejo_solo_lanza_el_publicador(entorno, correos, cadena):
+    e = entorno
+    carpeta, publicador = cadena
+    _tocar(carpeta / "ia_ventas.csv", ESTA_MANANA)
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA)})
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == [PUBLICADOR]
+
+
+def test_con_todo_al_dia_no_lanza_nada(entorno, correos, cadena):
+    e = entorno
+    carpeta, publicador = cadena
+    _tocar(carpeta / "ia_ventas.csv", ESTA_MANANA)
+    _tocar(publicador, ESTA_MANANA)
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == []
+
+
+def test_solo_el_publicador_configurado(entorno, correos, cadena, monkeypatch):
+    e = entorno
+    _, publicador = cadena
+    monkeypatch.delenv("VIGILANTE_IA_CARPETA")
+    monkeypatch.delenv("VIGILANTE_IA_TAREA")
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA)})
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == [PUBLICADOR]
+
+
+def test_si_falla_ia_no_lanza_el_publicador_y_avisa(entorno, correos, cadena):
+    e = entorno
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, fallos={IA: f"La tarea {IA} terminó con código 1"})
+    assert _vigilar(e, tareas=tareas) == 1
+    assert tareas.lanzadas == [IA]
+    assert correos == [[("CADENA", f"La tarea {IA} terminó con código 1")]]
+    assert [etapa for etapa, _ in _estado()["fallos"]] == ["CADENA"]
+
+
+def test_si_ia_termina_sin_renovar_sus_archivos_avisa(entorno, correos, cadena):
+    e = entorno
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn)  # termina bien pero no toca los ia_*
+    assert _vigilar(e, tareas=tareas) == 1
+    assert tareas.lanzadas == [IA]
+    assert [etapa for etapa, _ in correos[0]] == ["CADENA"]
+    assert "no renovó" in correos[0][0][1]
+
+
+def test_si_el_publicador_termina_sin_renovar_su_archivo_avisa(entorno, correos, cadena):
+    e = entorno
+    carpeta, _ = cadena
+    _tocar(carpeta / "ia_ventas.csv", ESTA_MANANA)
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, tareas=tareas) == 1
+    assert tareas.lanzadas == [PUBLICADOR]
+    assert [etapa for etapa, _ in correos[0]] == ["CADENA"]
+    assert "no renovó" in correos[0][0][1]
+
+
+def test_si_la_completa_de_reparacion_falla_no_corre_la_cadena(entorno, correos, cadena):
+    e = entorno
+    vpn = VpnFalsa(e.linea, fallar=True)
+    e.hana.vpn = vpn
+    tareas = TareasFalsas(e.linea, vpn)
+    assert _vigilar(e, vpn=vpn, tareas=tareas) == 1
+    assert tareas.lanzadas == []
+    assert [etapa for etapa, _ in correos[0]] == ["COMPLETA"]
+
+
+def test_sin_red_no_corre_la_cadena(entorno, correos, cadena):
+    e = entorno
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, Red(SIN_SALIDA), tareas=tareas) == 1
+    assert tareas.lanzadas == []
+
+
+def test_dentro_de_una_franja_espera_antes_de_lanzar_cada_tarea(entorno, correos, cadena):
+    e = entorno
+    carpeta, publicador = cadena
+    _completa_de()
+    reloj = RelojBogota(_a_las(11, 50))
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={
+        IA: lambda: _tocar(carpeta / "ia_a.csv", ESTA_MANANA),
+        PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA),
+    })
+
+    def dormir(segundos):
+        e.linea.append(("dormir", segundos))
+        reloj.dormir(segundos)
+
+    assert _vigilar(e, ahora=reloj.ahora, dormir=dormir, tareas=tareas) == 0
+    # run_robot espera, sin el candado, a que pase la franja (12:46); desde ahí cada tarea
+    # de 60 minutos cabe antes de la siguiente franja (00:00): se lanzan sin otra espera.
+    assert [evento[:2] for evento in e.linea] == [("dormir", 56 * 60), ("tarea", IA), ("tarea", PUBLICADOR)]
+
+
+def test_si_el_reloj_no_avanza_se_rinde_tras_unas_esperas_de_hueco(entorno, correos, cadena):
+    e = entorno
+    _completa_de()
+    a_las_1150 = lambda: _a_las(11, 50)  # noqa: E731
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, ahora=a_las_1150, tareas=tareas) == 1
+    assert tareas.lanzadas == []
+    [[(etapa, mensaje)]] = correos
+    assert etapa == "CADENA" and "todavía no cabe" in mensaje
+
+
+def test_un_robot_de_la_cadena_a_medias_es_error_de_configuracion(entorno, correos, monkeypatch):
+    monkeypatch.setenv("VIGILANTE_IA_TAREA", IA)
+    tareas = TareasFalsas(entorno.linea, entorno.vpn)
+    assert _vigilar(entorno, tareas=tareas) == 2
+    assert tareas.lanzadas == []
+    assert "VIGILANTE_IA_CARPETA" in _estado()["error"]
+
+
+def test_el_limite_de_las_tareas_sale_del_env(entorno, correos, cadena, monkeypatch):
+    e = entorno
+    carpeta, publicador = cadena
+    monkeypatch.setenv("VIGILANTE_LIMITE_TAREA_MIN", "15")
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={
+        IA: lambda: _tocar(carpeta / "ia_a.csv", ESTA_MANANA),
+        PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA),
+    })
+    assert _vigilar(e, tareas=tareas) == 0
+    assert {evento[2] for evento in e.linea if evento[0] == "tarea"} == {timedelta(minutes=15)}
+
+
+# --- Arreglos de la revisión (orden 011, 2026-12-09) ------------------------------------------
+
+
+def test_antes_de_su_hora_los_archivos_de_ayer_estan_al_dia(entorno, correos, cadena, monkeypatch):
+    # A las 02:00 sus robots todavía no corren hoy (05:00 y 06:00): no se lanza nada.
+    e = entorno
+    monkeypatch.setenv("VIGILANTE_IA_HORA", "05:30")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "6:30")
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == []
+    assert correos == []
+
+
+def test_un_archivo_de_antier_esta_viejo_aunque_no_sea_su_hora(entorno, correos, cadena, monkeypatch):
+    e = entorno
+    carpeta, publicador = cadena
+    monkeypatch.setenv("VIGILANTE_IA_HORA", "05:30")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "06:30")
+    antier = AYER - 86400
+    for nombre in ("ia_clientes.csv", "ia_ventas.csv"):
+        _tocar(carpeta / nombre, antier)
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={
+        IA: lambda: _tocar(carpeta / "ia_a.csv", ESTA_MANANA),
+        PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA),
+    })
+    assert _vigilar(e, tareas=tareas) == 0
+    assert tareas.lanzadas == [IA, PUBLICADOR]  # el publicador, porque se renovaron los ia_*
+
+
+def test_si_la_tarea_no_cabe_antes_de_la_franja_espera_el_hueco_renovando_el_candado(
+    entorno, correos, cadena, monkeypatch
+):
+    # A las 04:30 una tarea de 60 minutos no cabe antes de las 04:45 (franja de las 05:00), ni
+    # entre las 05:16 y las 05:45: se lanza a las 06:16, con el candado renovado en la espera.
+    e = entorno
+    carpeta, publicador = cadena
+    reloj = RelojBogota(_a_las(4, 30))
+    renovaciones: list[datetime] = []
+    original = bloqueo.Bloqueo.renovar
+
+    def renovar(self):
+        renovaciones.append(reloj.ahora())
+        return original(self)
+
+    monkeypatch.setattr(bloqueo.Bloqueo, "renovar", renovar)
+    _completa_de()
+    lanzada_a: list[datetime] = []
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={
+        IA: lambda: (lanzada_a.append(reloj.ahora()), _tocar(carpeta / "ia_a.csv", ESTA_MANANA)),
+        PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA),
+    })
+    assert _vigilar(e, tareas=tareas, ahora=reloj.ahora, dormir=reloj.dormir) == 0
+    assert lanzada_a == [_a_las(6, 16)]
+    assert reloj.esperas[:11] == [600] * 10 + [360]
+    # Una renovación por tramo de la espera (antes de cada tarea, además, la de la tarea).
+    assert renovaciones[:11] == [_a_las(4, 40) + timedelta(minutes=10 * i) for i in range(10)] + [_a_las(6, 16)]
+    assert correos == []
+
+
+def test_si_una_tarea_sigue_corriendo_pasado_su_limite_no_suelta_el_candado(entorno, correos, cadena, caplog):
+    e = entorno
+    carpeta, publicador = cadena
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, sigue={IA}, efectos={
+        IA: lambda: _tocar(carpeta / "ia_a.csv", ESTA_MANANA),
+        PUBLICADOR: lambda: _tocar(publicador, ESTA_MANANA),
+    })
+    with caplog.at_level("WARNING", logger="bases_sap"):
+        assert _vigilar(e, tareas=tareas) == 0
+    # Termina bien en la espera de más (con el candado tomado: TareasFalsas lo revisa) y la
+    # cadena sigue con el publicador.
+    eventos = [evento for evento in e.linea if evento[0] in ("tarea", "esperar_fin")]
+    assert eventos == [("tarea", IA, timedelta(minutes=60)),
+                       ("esperar_fin", IA, vigilante.ESPERA_MAXIMA_TRAS_LIMITE),
+                       ("tarea", PUBLICADOR, timedelta(minutes=60))]
+    assert any("mantengo el candado del robot" in m for m in caplog.messages)
+    assert any("terminó bien, pero después de su límite" in m for m in caplog.messages)
+    assert correos == []
+
+
+def test_si_una_tarea_sigue_corriendo_tras_la_espera_de_mas_avisa_y_no_lanza_la_siguiente(
+    entorno, correos, cadena
+):
+    e = entorno
+    _completa_de()
+    motivo = f"La tarea {IA} sigue corriendo después de 360 minutos más"
+    tareas = TareasFalsas(e.linea, e.vpn, sigue={IA},
+                          al_final={IA: Resultado(motivo, sigue_corriendo=True)})
+    assert _vigilar(e, tareas=tareas) == 1
+    assert tareas.lanzadas == [IA]
+    assert correos == [[("CADENA", motivo)]]
+
+
+def test_por_run_robot_el_candado_sigue_tomado_mientras_la_tarea_corre_y_se_suelta_al_final(
+    entorno, correos, cadena
+):
+    e = entorno
+    _completa_de()
+    tareas = TareasFalsas(e.linea, e.vpn, sigue={IA},
+                          al_final={IA: Resultado("La tarea terminó con código 1")})
+    assert _vigilar(e, tareas=tareas) == 1  # esperar_fin revisa que el candado siga tomado
+    assert ("esperar_fin", IA, vigilante.ESPERA_MAXIMA_TRAS_LIMITE) in e.linea
+    assert not (config.STATE_DIR / "robot.lock").exists()
+
+
+def test_a_las_0440_no_corre_la_completa_de_reparacion_y_avisa(entorno, correos):
+    # Su fase con VPN (hasta 15 minutos) no cabe antes de las 04:45 (franja de las 05:00).
+    e = entorno
+    reloj = RelojBogota(_a_las(4, 40))
+    assert _vigilar(e, ahora=reloj.ahora, dormir=reloj.dormir) == 1
+    assert e.vpn.conexiones == 0
+    [[(etapa, mensaje)]] = correos
+    assert etapa == "COMPLETA"
+    assert "no corro la de reparación" in mensaje and "franja de las 05:00" in mensaje
+    assert not vigilante.completa_buena_de_hoy(HOY)
+
+
+def test_a_las_0345_la_completa_de_reparacion_cabe(entorno, correos):
+    e = entorno
+    reloj = RelojBogota(_a_las(3, 45))
+    assert _vigilar(e, ahora=reloj.ahora, dormir=reloj.dormir) == 0
+    assert e.vpn.conexiones == 1
+    assert vigilante.completa_buena_de_hoy(HOY)
+
+
+def test_el_panel_caido_solo_deja_un_aviso(entorno, correos, monkeypatch, caplog):
+    monkeypatch.setenv("VIGILANTE_PANEL_URL", "https://panel.prueba.test")
+    _completa_de()
+
+    def red(url):
+        return "HTTPS de panel.prueba.test: timed out" if "panel" in url else None
+
+    with caplog.at_level("WARNING", logger="bases_sap"):
+        assert _vigilar(entorno, red) == 0
+    assert correos == []
+    assert any("El panel no responde" in m for m in caplog.messages)
+
+
+def test_sin_la_api_es_red_y_no_prueba_el_panel(entorno, correos, monkeypatch):
+    monkeypatch.setenv("VIGILANTE_PANEL_URL", "https://panel.prueba.test")
+    red = Red(SIN_SALIDA)
+    assert _vigilar(entorno, red) == 1
+    assert set(red.probadas) == {"https://bases.prueba.test"}
+    assert [etapa for etapa, _ in correos[0]] == ["RED"]
+
+
+def test_probar_url_conserva_el_puerto():
+    puertos: list = []
+
+    def resolver(host, puerto):
+        puertos.append((host, puerto))
+        return [("ok",)]
+
+    abrir = Abrir()
+    assert vigilante.probar_url("https://bases.prueba.test:8443/api?x=1", resolver=resolver, abrir=abrir) is None
+    assert puertos == [("bases.prueba.test", 8443)]
+    assert abrir.llamadas == [("https://bases.prueba.test:8443/", vigilante.TIMEOUT_RED_S)]
+
+
+def test_probar_url_con_puerto_invalido_no_revienta():
+    assert vigilante.probar_url("https://bases.prueba.test:99999/", resolver=_resuelve, abrir=Abrir()) is not None
+
+
+# --- Arreglos de la segunda revisión (orden 011, 2026-12-10) ----------------------------------
+
+
+def test_no_relanza_una_tarea_si_el_hueco_llega_despues_de_su_propia_corrida(
+    entorno, correos, cadena, monkeypatch
+):
+    # A las 03:50, con los ia_* de antier, una tarea de 60 minutos no cabe hasta las 06:16,
+    # y «SAP HANA - todo» ya habrá corrido sola (sus archivos de hoy van desde las 05:30): no
+    # se lanza ni se espera, y el candado se suelta enseguida.
+    e = entorno
+    carpeta, _ = cadena
+    monkeypatch.setenv("VIGILANTE_IA_HORA", "05:30")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "06:30")
+    for nombre in ("ia_clientes.csv", "ia_ventas.csv"):
+        _tocar(carpeta / nombre, AYER - 86400)
+    _completa_de()
+    reloj = RelojBogota(_a_las(3, 50))
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, tareas=tareas, ahora=reloj.ahora, dormir=reloj.dormir) == 0
+    assert tareas.lanzadas == []
+    assert reloj.esperas == []
+    assert correos == []
+    assert not (config.STATE_DIR / "robot.lock").exists()
+
+
+def test_despues_de_esperar_el_hueco_vuelve_a_juzgar_si_sigue_vieja(entorno, correos, cadena, monkeypatch):
+    # A las 04:30 la tarea espera el hueco de las 06:16 (su hora, 07:00, llega después). En la
+    # espera, a las 05:00, su propio robot renueva los ia_*: al terminar la espera ya no se
+    # lanza, y el publicador (al día antes de su hora, 07:30) tampoco.
+    e = entorno
+    carpeta, _ = cadena
+    monkeypatch.setenv("VIGILANTE_IA_HORA", "07:00")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "07:30")
+    for nombre in ("ia_clientes.csv", "ia_ventas.csv"):
+        _tocar(carpeta / nombre, AYER - 86400)
+    _completa_de()
+
+    class RelojConRobot(RelojBogota):
+        def dormir(self, segundos):
+            super().dormir(segundos)
+            if self.momento >= _a_las(5, 0):
+                _tocar(carpeta / "ia_clientes.csv", _a_las(5, 5).timestamp())
+
+    reloj = RelojConRobot(_a_las(4, 30))
+    tareas = TareasFalsas(e.linea, e.vpn)
+    assert _vigilar(e, tareas=tareas, ahora=reloj.ahora, dormir=reloj.dormir) == 0
+    assert tareas.lanzadas == []
+    assert reloj.momento == _a_las(6, 16)  # una sola espera, hasta el hueco
+    assert correos == []
+
+
+def test_tras_relanzar_ia_el_publicador_que_corrio_solo_en_la_espera_no_se_repite(
+    entorno, correos, cadena, monkeypatch
+):
+    # Con tareas de 20 minutos, a las 11:00 «SAP HANA - todo» cabe antes de las 11:45 y se
+    # relanza; termina a las 11:30. El publicador ya no cabe y espera hasta las 12:46; en la
+    # espera, a las 12:20, publica solo, después de los ia_* nuevos: no se repite.
+    e = entorno
+    carpeta, publicador = cadena
+    monkeypatch.setenv("VIGILANTE_LIMITE_TAREA_MIN", "20")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "23:00")
+    _completa_de()
+
+    class RelojConPublicador(RelojBogota):
+        def dormir(self, segundos):
+            super().dormir(segundos)
+            if self.momento >= _a_las(12, 20):
+                _tocar(publicador, _a_las(12, 20).timestamp())
+
+    reloj = RelojConPublicador(_a_las(11, 0))
+
+    def ia_tarda():
+        _tocar(carpeta / "ia_a.csv", _a_las(11, 30).timestamp())
+        reloj.momento = _a_las(11, 30)
+
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={IA: ia_tarda})
+    assert _vigilar(e, tareas=tareas, ahora=reloj.ahora, dormir=reloj.dormir) == 0
+    assert tareas.lanzadas == [IA]
+    assert correos == []
+
+
+def test_tras_relanzar_ia_el_publicador_viejo_tras_la_espera_si_se_lanza(entorno, correos, cadena, monkeypatch):
+    e = entorno
+    carpeta, publicador = cadena
+    monkeypatch.setenv("VIGILANTE_LIMITE_TAREA_MIN", "20")
+    monkeypatch.setenv("VIGILANTE_PUBLICADOR_HORA", "23:00")
+    _tocar(publicador, _a_las(10, 0).timestamp())  # publicó hoy, pero con los ia_* de antes
+    _completa_de()
+    reloj = RelojBogota(_a_las(11, 0))
+
+    def ia_tarda():
+        _tocar(carpeta / "ia_a.csv", _a_las(11, 30).timestamp())
+        reloj.momento = _a_las(11, 30)
+
+    lanzado_a: list[datetime] = []
+    tareas = TareasFalsas(e.linea, e.vpn, efectos={
+        IA: ia_tarda,
+        PUBLICADOR: lambda: (lanzado_a.append(reloj.ahora()), _tocar(publicador, reloj.ahora().timestamp())),
+    })
+    assert _vigilar(e, tareas=tareas, ahora=reloj.ahora, dormir=reloj.dormir) == 0
+    assert tareas.lanzadas == [IA, PUBLICADOR]
+    assert lanzado_a == [_a_las(12, 46)]
+
+
+def test_con_forzar_dentro_de_una_franja_la_completa_dice_que_esta_en_la_franja(entorno, correos):
+    e = entorno
+    reloj = RelojBogota(_a_las(5, 5))
+    assert _main(e, "--vigilar", "--forzar", probar=Red(), ahora=reloj.ahora, dormir=reloj.dormir) == 1
+    assert e.vpn.conexiones == 0
+    [[(etapa, mensaje)]] = correos
+    assert etapa == "COMPLETA"
+    assert "son las 05:05, dentro de la franja de las 05:00 (±15 minutos)" in mensaje
+    assert "no cabe antes" not in mensaje
+
+
+def test_la_espera_del_hueco_avisa_una_vez_si_no_puede_renovar_el_candado(caplog):
+    veces: list[int] = []
+
+    def renovar():
+        veces.append(1)
+        return False
+
+    with caplog.at_level("WARNING", logger="bases_sap"):
+        vigilante._esperar_con_candado(1500, dormir=lambda s: None, renovar=renovar)
+    assert len(veces) == 3
+    assert sum("No se pudo renovar el candado del robot" in m for m in caplog.messages) == 1
+
+
+def test_la_espera_del_hueco_sin_candado_que_renovar_no_avisa(caplog):
+    with caplog.at_level("WARNING", logger="bases_sap"):
+        vigilante._esperar_con_candado(1500, dormir=lambda s: None, renovar=lambda: None)
+    assert not caplog.messages

@@ -192,6 +192,20 @@ def _texto(nombre: str, por_defecto: str = "") -> str:
     return (os.getenv(nombre) or "").strip() or por_defecto
 
 
+def _hora(nombre: str) -> str:
+    """Hora HH:MM de la variable, con dos dígitos ("5:30" -> "05:30"); tal cual si no es una
+    hora (Config.validar lo dice), o "" si falta."""
+    valor = _texto(nombre)
+    m = _RE_FRANJA.match(valor)
+    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else valor
+
+
+def _ruta_o_nada(nombre: str) -> Path | None:
+    """Ruta de la variable, o None si falta o está vacía."""
+    valor = _texto(nombre)
+    return Path(valor) if valor else None
+
+
 def _franjas(valor: str) -> list[str]:
     """Convierte "6:00, 12:30" en ["06:00", "12:30"].
 
@@ -307,6 +321,33 @@ class VigilanteConfig:
     # Si no hay salida a internet y la VPN Sophos sigue conectada (túnel completo pegado
     # tras una desconexión sucia), la baja con sccli y vuelve a probar. Apagado por defecto.
     reiniciar_vpn: bool = False
+    # Cadena de los otros robots (apagada mientras no se configure). Un robot de la cadena
+    # cuenta solo con las dos variables: la ruta con que se mide si está al día y el nombre
+    # de su tarea programada.
+    # Cada uno lleva también su hora (HH:MM): desde ella ya debería estar el archivo de hoy.
+    # Antes, el de ayer todavía está al día (su robot no ha corrido hoy).
+    # «SAP HANA - todo»: carpeta de sus archivos ia_*.
+    ia_carpeta: Path | None = None
+    ia_tarea: str = ""
+    ia_hora: str = ""
+    # Publicador del panel: archivo que toca en cada corrida (su log o su estado).
+    publicador_archivo: Path | None = None
+    publicador_tarea: str = ""
+    publicador_hora: str = ""
+    # Minutos que se espera a que termine cada tarea lanzada.
+    limite_tarea_min: int = 60
+
+    @property
+    def ia_configurado(self) -> bool:
+        return self.ia_carpeta is not None and bool(self.ia_tarea)
+
+    @property
+    def publicador_configurado(self) -> bool:
+        return self.publicador_archivo is not None and bool(self.publicador_tarea)
+
+    @property
+    def cadena_configurada(self) -> bool:
+        return self.ia_configurado or self.publicador_configurado
 
 
 @dataclass(frozen=True)
@@ -380,6 +421,31 @@ class Config:
             panel = self.vigilante.panel_url
             if panel and not panel.lower().startswith("https://"):
                 faltantes.append(f"VIGILANTE_PANEL_URL debe empezar por https:// (solo HTTPS): {panel}")
+            vig = self.vigilante
+            for ruta, tarea, hora, var_ruta, var_tarea, var_hora, robot in (
+                (vig.ia_carpeta, vig.ia_tarea, vig.ia_hora, "VIGILANTE_IA_CARPETA", "VIGILANTE_IA_TAREA",
+                 "VIGILANTE_IA_HORA", "«SAP HANA - todo»"),
+                (vig.publicador_archivo, vig.publicador_tarea, vig.publicador_hora,
+                 "VIGILANTE_PUBLICADOR_ARCHIVO", "VIGILANTE_PUBLICADOR_TAREA", "VIGILANTE_PUBLICADOR_HORA",
+                 "el publicador del panel"),
+            ):
+                if (ruta is None) != (not tarea):
+                    falta = var_tarea if ruta is not None else var_ruta
+                    faltantes.append(
+                        f"{var_ruta} y {var_tarea} van juntas (cadena del vigilante, {robot}): "
+                        f"falta {falta}"
+                    )
+                elif ruta is not None and not hora:
+                    faltantes.append(
+                        f"{var_hora} (cadena del vigilante, {robot}): la hora HH:MM desde la que ya "
+                        "debería estar su archivo de hoy"
+                    )
+                if hora and not _RE_FRANJA.match(hora):
+                    faltantes.append(f"{var_hora} debe ser una hora HH:MM: {hora}")
+            if vig.limite_tarea_min <= 0:
+                faltantes.append(
+                    f"VIGILANTE_LIMITE_TAREA_MIN debe ser mayor que cero: {vig.limite_tarea_min}"
+                )
 
         invalidas = [f for f in self.franjas if not _RE_FRANJA.match(f)]
         if invalidas:
@@ -422,6 +488,18 @@ def cargar_config(env_path: Path | None = None) -> Config:
         for c in os.getenv("ALERTA_DESTINATARIOS", "").split(",")
         if c.strip()
     ]
+
+    vigilante = VigilanteConfig(
+        panel_url=_texto("VIGILANTE_PANEL_URL").rstrip("/"),
+        reiniciar_vpn=_bool(os.getenv("VIGILANTE_REINICIAR_VPN"), False),
+        ia_carpeta=_ruta_o_nada("VIGILANTE_IA_CARPETA"),
+        ia_tarea=_texto("VIGILANTE_IA_TAREA"),
+        ia_hora=_hora("VIGILANTE_IA_HORA"),
+        publicador_archivo=_ruta_o_nada("VIGILANTE_PUBLICADOR_ARCHIVO"),
+        publicador_tarea=_texto("VIGILANTE_PUBLICADOR_TAREA"),
+        publicador_hora=_hora("VIGILANTE_PUBLICADOR_HORA"),
+        limite_tarea_min=_int("VIGILANTE_LIMITE_TAREA_MIN", 60, invalidos),
+    )
 
     # Los secretos los registra registro.registrar_secretos(cfg) en cada punto de entrada
     # (run_robot.py, revisar_solicitudes.py) apenas carga la configuración, y cada módulo
@@ -484,12 +562,10 @@ def cargar_config(env_path: Path | None = None) -> Config:
             destinatarios=destinatarios,
         ),
         conjuntos_encendidos=_encendidos(),
+        # Después de leer todas las variables numéricas (el vigilante también tiene una).
         numeros_invalidos=tuple(invalidos),
         prefijos_invalidos=tuple(prefijos_invalidos),
-        vigilante=VigilanteConfig(
-            panel_url=_texto("VIGILANTE_PANEL_URL").rstrip("/"),
-            reiniciar_vpn=_bool(os.getenv("VIGILANTE_REINICIAR_VPN"), False),
-        ),
+        vigilante=vigilante,
     )
 
 
