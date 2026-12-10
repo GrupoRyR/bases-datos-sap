@@ -99,6 +99,12 @@
             "pestphp/pest-plugin": true,
             "php-http/discovery": true
         },
+        "audit": {
+            "ignore": {
+                "PKSA-8qx3-n5y5-vvnd": "False positive (2026-12-10): Packagist publishes CVE-2025-27515 as '<11.44.1|>=12|<12.1.1'; GHSA-78fx-h6xr-vch4 says >=12.0.0,<12.1.1. Our 13.x is not affected. Remove once Packagist fixes the range.",
+                "PKSA-4hy6-m98j-dz9f": "False positive (2026-12-10): Packagist publishes CVE-2026-114508 as '>=12.45.0|<13.27.0'; GHSA-5wcm-3v2w-8362 says >=13.0.0,<13.27.0. Our 13.46.0 is not affected. Remove once Packagist fixes the range."
+            }
+        },
         "platform": {
             "php": "8.3.0"
         }
