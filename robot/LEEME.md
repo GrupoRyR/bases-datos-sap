@@ -118,7 +118,7 @@ Opciones de `run_robot.py`:
 
 - `--empresa SGX` o `--empresa SDC`: solo esa empresa (se puede repetir). Por defecto, las dos. No va con `--vigilar`, que siempre revisa las dos.
 - `--sin-vpn`: no maneja la VPN; úsalo si ya la conectaste a mano.
-- `--forzar`: corre `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar`, `--archivo` o `--vigilar` aunque sea dentro de una franja bloqueada. Sin él, si arrancan dentro de una franja (por ejemplo, el PC prendió tarde), esperan a que pase. Úsalo solo si sabes que los otros robots no están corriendo.
+- `--forzar`: corre `--completa`, `--carga-produccion`, `--historico-ventas`, `--complemento-ventas`, `--comparar`, `--archivo` o `--vigilar` aunque sea dentro de una franja bloqueada. Sin él, si arrancan dentro de una franja (por ejemplo, el PC prendió tarde), esperan a que pase. Úsalo solo si sabes que los otros robots no están corriendo. Con `--vigilar` solo salta la espera al arrancar: la completa de reparación y la cadena respetan las franjas igual (ver «Vigilante»).
 - `--conjunto MAESTROS`, `--conjunto CARTERA`, `--conjunto VENTAS` o `--conjunto CUENTAS_POR_PAGAR`: solo con `--comparar`, compara solo ese conjunto (se puede repetir), aunque CUENTAS_POR_PAGAR esté apagado. Por defecto, los cuatro, salvo CUENTAS_POR_PAGAR si `BASES_SAP_CUENTAS_POR_PAGAR=false`.
 - `--desde` y `--hasta`: solo para `--carga-produccion` (`--desde AAAA-MM-DD`), `--historico-ventas` y `--complemento-ventas` (`--desde AAAA-MM`, `--hasta AAAA-MM`).
 
@@ -365,17 +365,19 @@ Con el candado tomado vuelve a mirar qué está pendiente (otro proceso pudo hab
 2. **Completa de hoy.** Si `robot\state\ultima_completa.json` dice que hoy (Bogotá) ya hubo una completa buena de las dos empresas, no hace nada. Si falta, es de otro día, terminó con fallos o fue de una sola empresa, corre la completa una vez, dentro del mismo candado. Así nunca hay dos completas buenas el mismo día: la del vigilante de las 07:00 no se repite si la de las 03:45 ya quedó bien. Antes revisa que su fase con VPN quepa antes de la siguiente franja bloqueada, contando hasta 15 minutos (la nocturna la tiene arriba de 2 a 3 minutos; `ESTIMADO_COMPLETA` en `etl\vigilante.py`). Si no cabe (por ejemplo, el vigilante de las 03:45 arrancó tarde, a las 04:40), no la corre y avisa con la etapa `COMPLETA`: la repara el vigilante siguiente, o la corres tú a mano.
 3. **Aviso.** Si la completa de reparación falla, manda un solo aviso con la etapa `COMPLETA` y los nombres de las etapas que fallaron; el detalle queda en `robot\logs\robot.log`. La completa de reparación no avisa por su cuenta.
 
-Como la nocturna, espera a que pase una franja bloqueada si arranca dentro de una (salvo con `--forzar`) y espera hasta 20 minutos el candado; si no lo consigue, avisa con la etapa `CANDADO`. Sus avisos usan el mismo correo de fallos de siempre.
+Como la nocturna, espera a que pase una franja bloqueada si arranca dentro de una (salvo con `--forzar`) y espera hasta 20 minutos el candado; si no lo consigue, avisa con la etapa `CANDADO`. Sus avisos usan el mismo correo de fallos de siempre. `--forzar` solo salta esa espera al arrancar: la completa de reparación y las tareas de la cadena revisan las franjas igual. Con `--forzar` dentro de una franja, la completa de reparación no corre y avisa con la etapa `COMPLETA` que está dentro de la franja.
 
 La tarea la crea `scripts\instalar_tarea.ps1`, junto con las otras (ver «Tareas programadas»). Si ya las tenías instaladas, vuelve a correr el script para que agregue el vigilante, pero solo con esta versión del robot o una posterior: antes, la completa de reparación no revisaba si cabía antes de la franja de las 05:00.
 
-El panel es opcional. Si quieres que el vigilante también lo pruebe, agrega esta línea a `robot\.env` y a `robot\.env.example` (con la base del panel, siempre `https://`):
+En el PC de TI las variables del vigilante van solo en `robot\.env`. No edites `robot\.env.example` allí: es un archivo del repo, y con un cambio local la autoactualización no puede traer el código nuevo (su `git merge --ff-only` se niega) y el robot se queda con el código viejo. Las líneas de ejemplo llegan a `robot\.env.example` por un PR del repo.
+
+El panel es opcional. Si quieres que el vigilante también lo pruebe, agrega esta línea a `robot\.env` (con la base del panel, siempre `https://`):
 
 ```
 VIGILANTE_PANEL_URL=https://<subdominio-del-panel>
 ```
 
-Esa línea la agregas tú: el robot no edita esos archivos. Sin la variable, el vigilante solo prueba la app. Con una dirección que no empiece por `https://`, el vigilante sale con error de configuración (código 2).
+Sin la variable, el vigilante solo prueba la app. Con una dirección que no empiece por `https://`, el vigilante sale con error de configuración (código 2).
 
 ### VPN pegada
 
@@ -386,7 +388,7 @@ El perfil de Sophos es de túnel completo: si una desconexión sucia deja la VPN
 
 Si la VPN no está conectada, o con `--sin-vpn`, no toca nada y avisa con `RED` como siempre. Todo esto pasa con el candado del robot tomado, así que el propio robot no está usando la VPN.
 
-Queda apagado por defecto, y así debe quedar hasta medir cuánto tardan «SAP HANA - todo» y el publicador del panel: fuera de una franja, una VPN conectada puede ser de otro robot que se pasó de su franja, y el vigilante se la bajaría. Agrega esta línea a `robot\.env` y a `robot\.env.example`, y cámbiala a `true` solo después de esa medición:
+Queda apagado por defecto, y así debe quedar hasta medir cuánto tardan «SAP HANA - todo» y el publicador del panel: fuera de una franja, una VPN conectada puede ser de otro robot que se pasó de su franja, y el vigilante se la bajaría. Agrega esta línea a `robot\.env` y cámbiala a `true` solo después de esa medición:
 
 ```
 VIGILANTE_REINICIAR_VPN=false
@@ -406,14 +408,17 @@ Reglas de la cadena:
 
 - Nunca hay dos robots de VPN a la vez: cada tarea se lanza cuando la anterior terminó, y el candado del robot sigue tomado todo el tiempo, así que Bases SAP tampoco usa la VPN mientras tanto.
 - Solo lanza una tarea si su límite (`VIGILANTE_LIMITE_TAREA_MIN`) cabe antes de la siguiente franja bloqueada; si no, espera el primer hueco donde quepa, como el histórico y la comparación. Si ningún hueco del día es tan largo, avisa y no la lanza.
-- Espera cada tarea hasta `VIGILANTE_LIMITE_TAREA_MIN` minutos (60 por defecto). Solo cuenta su resultado si la vio arrancar (o si su última corrida ya es la que lanzó): mientras la tarea no arranca, su resultado todavía es el de ayer. Si termina con un código distinto de 0, o no arranca dentro del límite, avisa y no lanza la siguiente.
-- Si se acaba el límite y la tarea sigue corriendo, el vigilante no suelta el candado mientras corra (hasta 6 horas más, `ESPERA_MAXIMA_TRAS_LIMITE`), para que ni la revisión de cada minuto ni la nocturna suban la VPN debajo de ella; lo dice en el log. Si termina bien en esa espera, la cadena sigue; si no, avisa y no lanza la siguiente.
+- Si ese hueco llega después de la hora de la tarea (`VIGILANTE_IA_HORA` o `VIGILANTE_PUBLICADOR_HORA`), no la lanza ni espera: su propia corrida ya la habrá puesto al día, y si falla la repara el vigilante siguiente. Por ejemplo, a las 03:45 no espera hasta las 06:16 para relanzar «SAP HANA - todo» si sus archivos de hoy van desde las 05:30. Lo dice en el log.
+- Después de esperar un hueco vuelve a mirar el archivo de la tarea: si su robot corrió mientras tanto y ya está al día, no la lanza. El publicador que se relanza por unos `ia_*` nuevos cuenta como al día si su archivo cambió después de que terminó «SAP HANA - todo».
+- Espera cada tarea hasta `VIGILANTE_LIMITE_TAREA_MIN` minutos (60 por defecto). Solo cuenta su resultado si la vio arrancar (o si su última corrida ya es la que lanzó): mientras la tarea no arranca, su resultado todavía es el de ayer. Lee el estado, la última corrida y el resultado de una sola vez, y el resultado 267009 (corriendo) cuenta como que sigue corriendo. Si termina con un código distinto de 0, o no arranca dentro del límite, avisa y no lanza la siguiente; antes de dar por no arrancada la revisa una vez más, por si arrancó tarde.
+- Si se acaba el límite y la tarea sigue corriendo (o arrancó tarde, o ya lanzada no se pudo revisar), el vigilante no suelta el candado mientras corra (hasta 6 horas más, `ESPERA_MAXIMA_TRAS_LIMITE`), para que ni la revisión de cada minuto ni la nocturna suban la VPN debajo de ella; lo dice en el log. Si termina bien en esa espera, la cadena sigue; si no, avisa y no lanza la siguiente.
 - En todas esas esperas renueva el candado (cada 30 segundos mientras corre una tarea, cada 10 minutos mientras espera un hueco): una cadena larga no lo deja vencer a las 3 horas.
 - Si la completa de reparación falló o no hay salida a internet, no corre la cadena.
 - Los avisos de la cadena salen con la etapa `CADENA`.
-- No cambia nada de los otros robots: solo lanza sus tareas con `Start-ScheduledTask` y lee su estado con `Get-ScheduledTask` y `Get-ScheduledTaskInfo`.
+- No cambia nada de los otros robots: solo lanza sus tareas con `Start-ScheduledTask` y lee su estado con `Get-ScheduledTask` y `Get-ScheduledTaskInfo`. El nombre de cada tarea debe ser único en el Programador de tareas: si está en dos carpetas, no lanza ninguna y avisa.
+- Si no puede renovar el candado en una espera, lo deja en el log una vez.
 
-Está apagada hasta que la configures. Un robot de la cadena cuenta solo con su ruta y el nombre de su tarea, y entonces también necesita su hora; si pones la ruta sin la tarea (o al revés), o falta la hora o no es `HH:MM`, el vigilante sale con error de configuración (código 2). Puedes configurar solo uno de los dos. Agrega estas líneas a `robot\.env` y a `robot\.env.example`, y llena las de `robot\.env` con las rutas y los nombres exactos de las tareas, tal como salen en el Programador de tareas:
+Está apagada hasta que la configures. Un robot de la cadena cuenta solo con su ruta y el nombre de su tarea, y entonces también necesita su hora; si pones la ruta sin la tarea (o al revés), o falta la hora o no es `HH:MM`, el vigilante sale con error de configuración (código 2). Puedes configurar solo uno de los dos. Agrega estas líneas a `robot\.env` y llénalas con las rutas y los nombres exactos de las tareas, tal como salen en el Programador de tareas:
 
 ```
 VIGILANTE_IA_CARPETA=

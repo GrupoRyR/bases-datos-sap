@@ -22,7 +22,12 @@ Lo corre la tarea BasesSAP-Vigilante a las 03:45 y a las 07:00, en este orden:
    de su robot (VIGILANTE_IA_HORA, VIGILANTE_PUBLICADOR_HORA): antes, su corrida
    de hoy todavía no toca. Una tarea a la vez, esperando a que termine cada una,
    solo si su límite (VIGILANTE_LIMITE_TAREA_MIN) cabe antes de la siguiente
-   franja bloqueada, y con el candado del robot tomado y renovado. Si una tarea
+   franja bloqueada, y con el candado del robot tomado y renovado. Si hay que
+   esperar el hueco, no la lanza cuando el hueco llega después de la hora de su
+   propia corrida, y después de esperar vuelve a juzgar si su archivo sigue viejo
+   (su robot pudo correr mientras tanto). --forzar no salta estas esperas ni la
+   revisión de la completa de reparación: solo la espera de run_robot al
+   arrancar dentro de una franja. Si una tarea
    sigue corriendo al acabarse su límite, el candado no se suelta mientras corra
    (hasta ESPERA_MAXIMA_TRAS_LIMITE más): así nadie sube la VPN debajo de ella.
    Si una falla, no lanza la siguiente (etapa CADENA). Si la completa de
@@ -70,6 +75,8 @@ ESTIMADO_COMPLETA = timedelta(minutes=15)
 TRAMO_ESPERA_S = 600
 # Cuánto más se espera, con el candado, a una tarea que sigue corriendo pasado su límite.
 ESPERA_MAXIMA_TRAS_LIMITE = timedelta(hours=6)
+# Esperas de hueco seguidas antes de rendirse con una tarea (una basta si el reloj avanza).
+MAX_ESPERAS_HUECO = 4
 
 log = obtener("vigilante")
 
@@ -266,31 +273,24 @@ def _reiniciar_vpn(
 
 def _esperar_con_candado(segundos: float, *, dormir: Callable[[float], None], renovar: Callable[[], Any]) -> None:
     """Duerme `segundos` por tramos de TRAMO_ESPERA_S, renovando el candado del robot después
-    de cada uno: una espera larga no lo deja vencer (bloqueo.Bloqueo, 3 horas)."""
+    de cada uno: una espera larga no lo deja vencer (bloqueo.Bloqueo, 3 horas). Si `renovar`
+    devuelve False (el candado ya no es nuestro o no se pudo escribir), avisa una vez."""
+    avisado = False
     while segundos > 0:
         tramo = min(segundos, TRAMO_ESPERA_S)
         dormir(tramo)
-        renovar()
+        if renovar() is False and not avisado:
+            avisado = True
+            log.warning("No se pudo renovar el candado del robot mientras espero un hueco entre las franjas "
+                        "(ya no es de este proceso o no se pudo escribir).")
         segundos -= tramo
 
 
-def _hueco(
-    cfg: Config, duracion: timedelta, que: str, *, ahora: Callable[[], datetime],
-    dormir: Callable[[float], None], renovar: Callable[[], Any],
-) -> str | None:
-    """Espera, con el candado, a que algo que dura `duracion` quepa antes de la siguiente franja
-    bloqueada (como el histórico y la comparación de run_robot). None si ya puede empezar; el
-    motivo si ningún hueco del día es tan largo."""
-    momento = ahora()
-    try:
-        inicio = bloqueo.inicio_hueco(momento, duracion, cfg.franjas, cfg.margen_franja_min)
-    except ValueError as exc:
-        return f"{que}: {exc}"
-    if inicio > momento:
-        log.warning("%s tarda hasta %s minutos y no cabe antes de la siguiente franja: espero hasta las %s.",
-                    que, int(duracion.total_seconds() // 60), f"{inicio:%H:%M}")
-        _esperar_con_candado((inicio - momento).total_seconds(), dormir=dormir, renovar=renovar)
-    return None
+def _proxima(momento: datetime, hora: str) -> datetime:
+    """La siguiente vez, desde `momento` (incluido), que el reloj marca `hora` (HH:MM)."""
+    horas, minutos = (int(x) for x in hora.split(":"))
+    cuando = momento.replace(hour=horas, minute=minutos, second=0, microsecond=0)
+    return cuando if cuando >= momento else cuando + timedelta(days=1)
 
 
 def _nada() -> Any:
@@ -326,12 +326,18 @@ def fecha_ia(carpeta: Path) -> date | None:
     return _fecha_de(max(momentos)) if momentos else None
 
 
-def fecha_archivo(ruta: Path) -> date | None:
-    """Día (Bogotá) en que se modificó `ruta`, o None si no existe o no se puede leer."""
+def _modificado(ruta: Path) -> float | None:
+    """Momento (segundos desde 1970) en que se modificó `ruta`, o None si no se puede leer."""
     try:
-        return _fecha_de(ruta.stat().st_mtime)
+        return ruta.stat().st_mtime
     except OSError:
         return None
+
+
+def fecha_archivo(ruta: Path) -> date | None:
+    """Día (Bogotá) en que se modificó `ruta`, o None si no existe o no se puede leer."""
+    momento = _modificado(ruta)
+    return _fecha_de(momento) if momento is not None else None
 
 
 def _vieja(fecha: date | None, momento: datetime, hora: str) -> bool:
@@ -359,27 +365,72 @@ def _texto_fecha(fecha: date | None) -> str:
     return fecha.isoformat() if fecha is not None else "ninguna"
 
 
+def _esperar_hueco_de_tarea(
+    cfg: Config,
+    nombre: str,
+    hora: str,
+    sigue_vieja: Callable[[datetime], bool],
+    *,
+    ahora: Callable[[], datetime],
+    dormir: Callable[[float], None],
+    renovar: Callable[[], Any],
+) -> tuple[bool, str | None]:
+    """Espera, con el candado, a que el límite de la tarea quepa antes de la siguiente franja
+    (como el histórico y la comparación de run_robot). Da (lanzar, fallo).
+
+    Después de cada espera vuelve a mirar la hora y el archivo de la tarea: mientras tanto su
+    propio robot pudo correr. No la lanza (lanzar=False, sin fallo) si la espera llegaría a la
+    hora en que su propia corrida ya debería haber terminado (`hora`), ni si después de
+    esperar su archivo ya está al día. Fallo si ningún hueco del día es tan largo.
+    """
+    limite = timedelta(minutes=cfg.vigilante.limite_tarea_min)
+    for _ in range(MAX_ESPERAS_HUECO):
+        momento = ahora()
+        try:
+            inicio = bloqueo.inicio_hueco(momento, limite, cfg.franjas, cfg.margen_franja_min)
+        except ValueError as exc:
+            return False, f"La tarea {nombre}: {exc}"
+        if inicio <= momento:
+            return True, None
+        if _proxima(momento, hora) <= inicio:
+            log.warning("La tarea %s no cabe antes de la siguiente franja y el primer hueco (%s) llega "
+                        "después de su propia corrida (su archivo de hoy va desde las %s): no la lanzo.",
+                        nombre, f"{inicio:%H:%M}", hora)
+            return False, None
+        log.warning("La tarea %s tarda hasta %s minutos y no cabe antes de la siguiente franja: espero hasta "
+                    "las %s.", nombre, cfg.vigilante.limite_tarea_min, f"{inicio:%H:%M}")
+        _esperar_con_candado((inicio - momento).total_seconds(), dormir=dormir, renovar=renovar)
+        if not sigue_vieja(ahora()):
+            log.info("Después de la espera, la tarea %s ya está al día: no la lanzo.", nombre)
+            return False, None
+    return False, f"La tarea {nombre}: después de {MAX_ESPERAS_HUECO} esperas todavía no cabe antes de la siguiente franja"
+
+
 def _lanzar(
     cfg: Config,
     nombre: str,
+    hora: str,
+    sigue_vieja: Callable[[datetime], bool],
     *,
     tareas: Tareas,
     ahora: Callable[[], datetime],
     dormir: Callable[[float], None],
     renovar: Callable[[], Any],
-) -> str | None:
-    """Lanza la tarea `nombre` y espera a que termine; None si terminó bien.
+) -> tuple[bool, str | None]:
+    """Lanza la tarea `nombre` y espera a que termine. Da (lanzada, fallo); fallo None si
+    terminó bien o si no hizo falta lanzarla.
 
     Solo si su límite cabe antes de la siguiente franja bloqueada (los otros robots usan la
-    VPN y estos también): si no cabe, se espera el hueco, renovando el candado. Si la tarea
-    sigue corriendo al acabarse su límite, el candado no se suelta mientras corra, hasta
-    ESPERA_MAXIMA_TRAS_LIMITE más: así ni la revisión de cada minuto ni la nocturna suben
-    la VPN debajo de ella.
+    VPN y estos también): si no cabe, se espera el hueco, renovando el candado, y se vuelve a
+    juzgar si sigue vieja (_esperar_hueco_de_tarea). Si la tarea sigue corriendo al acabarse
+    su límite, el candado no se suelta mientras corra, hasta ESPERA_MAXIMA_TRAS_LIMITE más:
+    así ni la revisión de cada minuto ni la nocturna suben la VPN debajo de ella.
     """
+    lanzar, fallo = _esperar_hueco_de_tarea(cfg, nombre, hora, sigue_vieja,
+                                            ahora=ahora, dormir=dormir, renovar=renovar)
+    if not lanzar:
+        return False, fallo
     limite = timedelta(minutes=cfg.vigilante.limite_tarea_min)
-    fallo = _hueco(cfg, limite, f"La tarea {nombre}", ahora=ahora, dormir=dormir, renovar=renovar)
-    if fallo is not None:
-        return fallo
     log.info("Lanzo la tarea %s.", nombre)
     resultado = tareas.correr(nombre, limite, renovar=renovar)
     if resultado.sigue_corriendo:
@@ -392,7 +443,7 @@ def _lanzar(
                         nombre, cfg.vigilante.limite_tarea_min)
         elif resultado.sigue_corriendo:
             log.error("%s: suelto el candado del robot.", resultado.motivo)
-    return resultado.motivo
+    return True, resultado.motivo
 
 
 def correr_cadena(
@@ -411,40 +462,57 @@ def correr_cadena(
     todo el tiempo, así que este robot no usa la VPN mientras tanto.
     """
     vig = cfg.vigilante
-    momento = ahora()
-    ia_relanzada = False
+    ia_lista: float | None = None  # cuándo terminó la tarea de «SAP HANA - todo» que se lanzó
 
     if vig.ia_carpeta is not None and vig.ia_tarea:
-        fecha = fecha_ia(vig.ia_carpeta)
-        if _vieja(fecha, momento, vig.ia_hora):
+        carpeta = vig.ia_carpeta
+        fecha = fecha_ia(carpeta)
+        if _vieja(fecha, ahora(), vig.ia_hora):
             log.warning("Los archivos ia_* están viejos (el más nuevo: %s; los de hoy van desde las %s): "
                         "corro la tarea %s.", _texto_fecha(fecha), vig.ia_hora, vig.ia_tarea)
-            fallo = _lanzar(cfg, vig.ia_tarea, tareas=tareas, ahora=ahora, dormir=dormir, renovar=renovar)
+            lanzada, fallo = _lanzar(
+                cfg, vig.ia_tarea, vig.ia_hora, lambda m: _vieja(fecha_ia(carpeta), m, vig.ia_hora),
+                tareas=tareas, ahora=ahora, dormir=dormir, renovar=renovar,
+            )
             if fallo is not None:
                 return _fallo_cadena(fallo, siguiente=vig.publicador_tarea if vig.publicador_configurado else "")
-            fecha = fecha_ia(vig.ia_carpeta)
-            if not _de_hoy(fecha, ahora()):
-                return _fallo_cadena(
-                    f"La tarea {vig.ia_tarea} terminó, pero no renovó los archivos ia_* "
-                    f"(el más nuevo: {_texto_fecha(fecha)})",
-                    siguiente=vig.publicador_tarea if vig.publicador_configurado else "",
-                )
-            ia_relanzada = True
+            if lanzada:
+                fecha = fecha_ia(carpeta)
+                if not _de_hoy(fecha, ahora()):
+                    return _fallo_cadena(
+                        f"La tarea {vig.ia_tarea} terminó, pero no renovó los archivos ia_* "
+                        f"(el más nuevo: {_texto_fecha(fecha)})",
+                        siguiente=vig.publicador_tarea if vig.publicador_configurado else "",
+                    )
+                ia_lista = ahora().timestamp()
         else:
             log.info("Los archivos ia_* están al día (%s; los de hoy van desde las %s).",
                      _texto_fecha(fecha), vig.ia_hora)
 
     if vig.publicador_archivo is not None and vig.publicador_tarea:
-        fecha = fecha_archivo(vig.publicador_archivo)
-        if ia_relanzada or _vieja(fecha, momento, vig.publicador_hora):
-            motivo = ("se renovaron los archivos ia_*" if ia_relanzada
+        archivo = vig.publicador_archivo
+        fecha = fecha_archivo(archivo)
+        if ia_lista is not None or _vieja(fecha, ahora(), vig.publicador_hora):
+            motivo = ("se renovaron los archivos ia_*" if ia_lista is not None
                       else f"su archivo está viejo ({_texto_fecha(fecha)}; el de hoy va desde las "
                            f"{vig.publicador_hora})")
             log.warning("Corro la tarea %s: %s.", vig.publicador_tarea, motivo)
-            fallo = _lanzar(cfg, vig.publicador_tarea, tareas=tareas, ahora=ahora, dormir=dormir, renovar=renovar)
+
+            def publicador_viejo(momento: datetime) -> bool:
+                if ia_lista is not None:
+                    # Tiene que publicar los ia_* nuevos: vale si su archivo es de después.
+                    cambio = _modificado(archivo)
+                    return cambio is None or cambio < ia_lista
+                return _vieja(fecha_archivo(archivo), momento, vig.publicador_hora)
+
+            lanzada, fallo = _lanzar(cfg, vig.publicador_tarea, vig.publicador_hora, publicador_viejo,
+                                     tareas=tareas, ahora=ahora, dormir=dormir, renovar=renovar)
             if fallo is not None:
                 return _fallo_cadena(fallo)
-            fecha = fecha_archivo(vig.publicador_archivo)
+            if not lanzada:
+                log.info("La cadena de los otros robots quedó al día.")
+                return []
+            fecha = fecha_archivo(archivo)
             if not _de_hoy(fecha, ahora()):
                 return _fallo_cadena(
                     f"La tarea {vig.publicador_tarea} terminó, pero no renovó su archivo "
@@ -554,10 +622,13 @@ def _no_cabe_la_completa(cfg: Config, momento: datetime) -> str | None:
         return str(exc)
     if inicio <= momento:
         return None
-    siguiente = bloqueo.proxima_franja(momento, cfg.franjas, cfg.margen_franja_min)
-    franja = bloqueo.en_franja(siguiente, cfg.franjas, cfg.margen_franja_min) if siguiente else None
+    margen = cfg.margen_franja_min
+    actual = bloqueo.en_franja(momento, cfg.franjas, margen)
+    if actual is not None:
+        return f"son las {momento:%H:%M}, dentro de la franja de las {actual} (±{margen} minutos)"
+    # Fuera de una franja y sin caber: hay una siguiente (inicio_hueco no la habría saltado).
+    siguiente = bloqueo.proxima_franja(momento, cfg.franjas, margen)
+    franja = bloqueo.en_franja(siguiente, cfg.franjas, margen) if siguiente else None
     minutos = int(ESTIMADO_COMPLETA.total_seconds() // 60)
-    if franja is None:
-        return f"son las {momento:%H:%M} y estamos en una franja bloqueada"
     return (f"son las {momento:%H:%M} y su fase con VPN (hasta {minutos} minutos) no cabe antes de "
-            f"la franja de las {franja} (±{cfg.margen_franja_min} minutos)")
+            f"la franja de las {franja or '?'} (±{margen} minutos)")
