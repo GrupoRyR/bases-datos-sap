@@ -980,6 +980,7 @@ def _ejecutar(
                 cfg, correr_completa=correr_completa, ahora=ahora, dormir=dormir, probar=probar,
                 fabrica_vpn=None if args.sin_vpn else fabrica_vpn,
                 tareas=tareas if tareas is not None else TareasWindows(dormir=dormir),
+                renovar=renovar,
             )
         else:
             fallos = _solo_carpeta(

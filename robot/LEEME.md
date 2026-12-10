@@ -361,13 +361,13 @@ Con el candado tomado vuelve a mirar qué está pendiente (otro proceso pudo hab
 
 `run_robot.py --vigilar` revisa que Bases SAP tenga la completa de hoy y la repara si falta; si lo configuras, también baja una VPN pegada y relanza a los otros robots (ver más abajo). Lo corre la tarea `BasesSAP-Vigilante` a las 03:45 (después de la nocturna) y a las 07:00 (por si a las 03:45 no se pudo). Va en este orden:
 
-1. **Red.** Prueba que la app (`BASES_SAP_API_URL`) y, si la pones, el panel (`VIGILANTE_PANEL_URL`) respondan por HTTPS: resuelve el nombre y pide la raíz del servidor. Cualquier respuesta, aunque sea un error HTTP, cuenta como salida a internet. Lo intenta hasta 3 veces, con un minuto entre intentos. Si no hay salida, no corre nada más y avisa con la etapa `RED`.
-2. **Completa de hoy.** Si `robot\state\ultima_completa.json` dice que hoy (Bogotá) ya hubo una completa buena de las dos empresas, no hace nada. Si falta, es de otro día, terminó con fallos o fue de una sola empresa, corre la completa una vez, dentro del mismo candado. Así nunca hay dos completas buenas el mismo día: la del vigilante de las 07:00 no se repite si la de las 03:45 ya quedó bien.
+1. **Red.** Prueba que la app (`BASES_SAP_API_URL`) responda por HTTPS: resuelve el nombre y pide la raíz del servidor, en el puerto de la dirección (443 si no trae). Cualquier respuesta, aunque sea un error HTTP, cuenta como salida a internet. Lo intenta hasta 3 veces, con un minuto entre intentos. Si no hay salida, no corre nada más y avisa con la etapa `RED`. Si pones el panel (`VIGILANTE_PANEL_URL`), lo prueba una vez después de la app: si no responde, solo deja un aviso en el log, porque la que decide es la app.
+2. **Completa de hoy.** Si `robot\state\ultima_completa.json` dice que hoy (Bogotá) ya hubo una completa buena de las dos empresas, no hace nada. Si falta, es de otro día, terminó con fallos o fue de una sola empresa, corre la completa una vez, dentro del mismo candado. Así nunca hay dos completas buenas el mismo día: la del vigilante de las 07:00 no se repite si la de las 03:45 ya quedó bien. Antes revisa que su fase con VPN quepa antes de la siguiente franja bloqueada, contando hasta 15 minutos (la nocturna la tiene arriba de 2 a 3 minutos; `ESTIMADO_COMPLETA` en `etl\vigilante.py`). Si no cabe (por ejemplo, el vigilante de las 03:45 arrancó tarde, a las 04:40), no la corre y avisa con la etapa `COMPLETA`: la repara el vigilante siguiente, o la corres tú a mano.
 3. **Aviso.** Si la completa de reparación falla, manda un solo aviso con la etapa `COMPLETA` y los nombres de las etapas que fallaron; el detalle queda en `robot\logs\robot.log`. La completa de reparación no avisa por su cuenta.
 
 Como la nocturna, espera a que pase una franja bloqueada si arranca dentro de una (salvo con `--forzar`) y espera hasta 20 minutos el candado; si no lo consigue, avisa con la etapa `CANDADO`. Sus avisos usan el mismo correo de fallos de siempre.
 
-La tarea la crea `scripts\instalar_tarea.ps1`, junto con las otras (ver «Tareas programadas»). Si ya las tenías instaladas, vuelve a correr el script para que agregue el vigilante.
+La tarea la crea `scripts\instalar_tarea.ps1`, junto con las otras (ver «Tareas programadas»). Si ya las tenías instaladas, vuelve a correr el script para que agregue el vigilante, pero solo con esta versión del robot o una posterior: antes, la completa de reparación no revisaba si cabía antes de la franja de las 05:00.
 
 El panel es opcional. Si quieres que el vigilante también lo pruebe, agrega esta línea a `robot\.env` y a `robot\.env.example` (con la base del panel, siempre `https://`):
 
@@ -386,7 +386,7 @@ El perfil de Sophos es de túnel completo: si una desconexión sucia deja la VPN
 
 Si la VPN no está conectada, o con `--sin-vpn`, no toca nada y avisa con `RED` como siempre. Todo esto pasa con el candado del robot tomado, así que el propio robot no está usando la VPN.
 
-Queda apagado hasta que lo pruebes. Agrega esta línea a `robot\.env` y a `robot\.env.example`, y cámbiala a `true` cuando lo quieras probar:
+Queda apagado por defecto, y así debe quedar hasta medir cuánto tardan «SAP HANA - todo» y el publicador del panel: fuera de una franja, una VPN conectada puede ser de otro robot que se pasó de su franja, y el vigilante se la bajaría. Agrega esta línea a `robot\.env` y a `robot\.env.example`, y cámbiala a `true` solo después de esa medición:
 
 ```
 VIGILANTE_REINICIAR_VPN=false
@@ -397,25 +397,31 @@ VIGILANTE_REINICIAR_VPN=false
 Con Bases SAP al día (la completa de hoy ya estaba bien o la de reparación terminó bien), el vigilante puede relanzar las tareas programadas de los otros robots que también dependen de la VPN y de los datos frescos. Va en este orden, una tarea a la vez:
 
 1. **Bases SAP.** Es la completa del vigilante, que corre dentro del mismo proceso (no se lanza su tarea por nombre: el robot tiene su propio candado tomado).
-2. **«SAP HANA - todo».** Si el archivo `ia_*` más nuevo de `VIGILANTE_IA_CARPETA` no es de hoy (Bogotá), lanza la tarea `VIGILANTE_IA_TAREA` y espera a que termine. Si termina bien pero sus `ia_*` siguen sin ser de hoy, avisa.
-3. **Publicador del panel.** Si el archivo `VIGILANTE_PUBLICADOR_ARCHIVO` no se modificó hoy, o si se acaba de relanzar «SAP HANA - todo», lanza la tarea `VIGILANTE_PUBLICADOR_TAREA` y espera a que termine. Ese archivo lo eliges tú: el log o el archivo de estado que el publicador escribe en cada corrida. Si termina bien pero el archivo sigue sin ser de hoy, avisa.
+2. **«SAP HANA - todo».** Si el archivo `ia_*` más nuevo de `VIGILANTE_IA_CARPETA` está viejo, lanza la tarea `VIGILANTE_IA_TAREA` y espera a que termine. Si termina bien pero sus `ia_*` siguen sin ser de hoy, avisa.
+3. **Publicador del panel.** Si el archivo `VIGILANTE_PUBLICADOR_ARCHIVO` está viejo, o si se acaba de relanzar «SAP HANA - todo», lanza la tarea `VIGILANTE_PUBLICADOR_TAREA` y espera a que termine. Ese archivo lo eliges tú: el log o el archivo de estado que el publicador escribe en cada corrida. Si termina bien pero el archivo sigue sin ser de hoy, avisa.
+
+Cuándo está viejo un archivo: el de hoy (Bogotá) nunca. El de ayer, solo desde la hora de su robot (`VIGILANTE_IA_HORA`, `VIGILANTE_PUBLICADOR_HORA`, `HH:MM`): la hora en que ya debería estar el de hoy. Antes, su corrida de hoy todavía no toca, así que el vigilante de las 03:45 no relanza a los robots que corren después (a las 05:00, 06:00, 12:00 o 12:30). Pon la hora en que normalmente ya terminaron, no la de arranque. Uno de antier o más viejo, o ninguno, siempre está viejo.
 
 Reglas de la cadena:
 
 - Nunca hay dos robots de VPN a la vez: cada tarea se lanza cuando la anterior terminó, y el candado del robot sigue tomado todo el tiempo, así que Bases SAP tampoco usa la VPN mientras tanto.
-- Nunca lanza una tarea dentro de una franja bloqueada: espera a que pase.
-- Espera cada tarea hasta `VIGILANTE_LIMITE_TAREA_MIN` minutos (60 por defecto). Si sigue corriendo, o termina con un código distinto de 0, avisa y no lanza la siguiente.
+- Solo lanza una tarea si su límite (`VIGILANTE_LIMITE_TAREA_MIN`) cabe antes de la siguiente franja bloqueada; si no, espera el primer hueco donde quepa, como el histórico y la comparación. Si ningún hueco del día es tan largo, avisa y no la lanza.
+- Espera cada tarea hasta `VIGILANTE_LIMITE_TAREA_MIN` minutos (60 por defecto). Solo cuenta su resultado si la vio arrancar (o si su última corrida ya es la que lanzó): mientras la tarea no arranca, su resultado todavía es el de ayer. Si termina con un código distinto de 0, o no arranca dentro del límite, avisa y no lanza la siguiente.
+- Si se acaba el límite y la tarea sigue corriendo, el vigilante no suelta el candado mientras corra (hasta 6 horas más, `ESPERA_MAXIMA_TRAS_LIMITE`), para que ni la revisión de cada minuto ni la nocturna suban la VPN debajo de ella; lo dice en el log. Si termina bien en esa espera, la cadena sigue; si no, avisa y no lanza la siguiente.
+- En todas esas esperas renueva el candado (cada 30 segundos mientras corre una tarea, cada 10 minutos mientras espera un hueco): una cadena larga no lo deja vencer a las 3 horas.
 - Si la completa de reparación falló o no hay salida a internet, no corre la cadena.
 - Los avisos de la cadena salen con la etapa `CADENA`.
 - No cambia nada de los otros robots: solo lanza sus tareas con `Start-ScheduledTask` y lee su estado con `Get-ScheduledTask` y `Get-ScheduledTaskInfo`.
 
-Está apagada hasta que la configures. Un robot de la cadena cuenta solo con sus dos variables (la ruta y el nombre de la tarea); si pones una sin la otra, el vigilante sale con error de configuración (código 2). Puedes configurar solo uno de los dos. Agrega estas líneas a `robot\.env` y a `robot\.env.example`, y llena las de `robot\.env` con las rutas y los nombres exactos de las tareas, tal como salen en el Programador de tareas:
+Está apagada hasta que la configures. Un robot de la cadena cuenta solo con su ruta y el nombre de su tarea, y entonces también necesita su hora; si pones la ruta sin la tarea (o al revés), o falta la hora o no es `HH:MM`, el vigilante sale con error de configuración (código 2). Puedes configurar solo uno de los dos. Agrega estas líneas a `robot\.env` y a `robot\.env.example`, y llena las de `robot\.env` con las rutas y los nombres exactos de las tareas, tal como salen en el Programador de tareas:
 
 ```
 VIGILANTE_IA_CARPETA=
 VIGILANTE_IA_TAREA=
+VIGILANTE_IA_HORA=
 VIGILANTE_PUBLICADOR_ARCHIVO=
 VIGILANTE_PUBLICADOR_TAREA=
+VIGILANTE_PUBLICADOR_HORA=
 VIGILANTE_LIMITE_TAREA_MIN=60
 ```
 
