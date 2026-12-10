@@ -290,6 +290,22 @@ def test_si_no_puede_revisarla_despues_de_lanzarla_puede_seguir_corriendo(reloj)
     assert resultado == Resultado("No se pudo revisar la tarea Publicador: Acceso denegado.", sigue_corriendo=True)
 
 
+def test_si_falla_la_revision_despues_de_verla_corriendo_sigue_corriendo(reloj):
+    # Se la vio en Running y luego PowerShell falla: quien la lanzó no debe soltar el candado.
+    class FallaTrasCorrer(PowerShellFalso):
+        def __call__(self, cmd, **opciones):
+            if len(self.comandos) >= 3:  # foto de antes, inicio y una foto en Running
+                self.comandos.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 1, "", "El servicio Programador de tareas no responde.")
+            return super().__call__(cmd, **opciones)
+
+    resultado = _tareas(FallaTrasCorrer(fotos=[QUIETA, CORRE]), reloj).correr("Publicador", UNA_HORA)
+
+    assert resultado == Resultado(
+        "No se pudo revisar la tarea Publicador: El servicio Programador de tareas no responde.",
+        sigue_corriendo=True)
+
+
 def test_avisa_una_vez_si_no_puede_renovar_el_candado(reloj, caplog):
     ps = PowerShellFalso(fotos=[QUIETA, CORRE, CORRE, CORRE, TERMINO])
     renovar = Renovaciones(respuesta=False)
