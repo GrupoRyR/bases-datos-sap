@@ -124,7 +124,17 @@ SELECT
     CAST(X."Quantity" * T4."NumInSale" * X."Signo" AS DECIMAL(19, 6)) AS "Kilos", -- @kilos
     -- Codigo de la direccion de envio del documento (ShipToCode de OINV/ORIN); en
     -- Derivados es el CEDI. Lo tienen las dos empresas.
-    X."ShipToCode"                                             AS "Código envío"
+    X."ShipToCode"                                             AS "Código envío",
+    -- Familia GSP (orden 20261209-bases-sap-044): OITM.U_GSP_FAMILIA del articulo de
+    -- la linea, la «Familia» del informe gerencial de ventas. No es "Familia" (el
+    -- grupo del articulo). Solo Segurex: en Derivados el campo no existe y el robot
+    -- cambia la expresion marcada al final de la linea por un NULL (consultas.py).
+    CAST(T4."U_GSP_FAMILIA" AS NVARCHAR(255)) AS "Familia GSP", -- @familia_gsp
+    -- Entrega: el numero de la entrega de la que sale la linea de factura (BaseRef
+    -- con BaseType 15). NULL si la linea no sale de una entrega y en las notas credito.
+    CASE WHEN X."ObjType" = 13 AND X."BaseType" = 15 THEN X."BaseRef" END AS "Entrega",
+    -- Unidad de venta de la linea tal como la muestra SAP (unitMsr de INV1/RIN1).
+    X."UnidadMedida"                                           AS "Unidad medida"
 FROM (
     -- Facturas y notas debito: signo positivo.
     SELECT
@@ -135,7 +145,7 @@ FROM (
         T0."Comments", T0."ShipToCode",
         T1."LineNum", T1."ItemCode", T1."Dscription", T1."Quantity", T1."Price",
         T1."PriceBefDi", T1."StockPrice", T1."LineTotal", T1."VatSum", T1."GrssProfit",
-        T1."TaxOnly", T1."BaseType", T1."BaseRef",
+        T1."TaxOnly", T1."BaseType", T1."BaseRef", T1."unitMsr" AS "UnidadMedida",
         T12."CityS" AS "CiudadEnvio", T12."U_HBT_MunMedS" AS "MunicipioEnvio",
         CAST(T0."U_SGX_IdPedidoApp" AS NVARCHAR(254)) AS "IdPedidoApp" -- @id_pedido_app
     FROM "OINV" T0
@@ -155,7 +165,7 @@ FROM (
         T0."Comments", T0."ShipToCode",
         T1."LineNum", T1."ItemCode", T1."Dscription", T1."Quantity", T1."Price",
         T1."PriceBefDi", T1."StockPrice", T1."LineTotal", T1."VatSum", T1."GrssProfit",
-        T1."TaxOnly", T1."BaseType", T1."BaseRef",
+        T1."TaxOnly", T1."BaseType", T1."BaseRef", T1."unitMsr" AS "UnidadMedida",
         T12."CityS" AS "CiudadEnvio", T12."U_HBT_MunMedS" AS "MunicipioEnvio",
         CAST(NULL AS NVARCHAR(254)) AS "IdPedidoApp"
     FROM "ORIN" T0

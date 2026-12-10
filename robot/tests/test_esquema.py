@@ -73,7 +73,7 @@ COLUMNAS = {
         "oc_cliente", "ciudad_envio", "direccion_envio", "marca", "familia", "codigo_articulo",
         "descripcion", "cantidad", "costo_unitario", "costo_total", "precio_lista",
         "precio_unitario", "total", "iva", "ganancia_bruta", "moneda", "trm", "comentarios",
-        "kilos", "codigo_envio",
+        "kilos", "codigo_envio", "familia_gsp", "entrega", "unidad_medida",
     ],
     # Contrato §11.2, en ese orden.
     "pedidos": [
@@ -225,7 +225,8 @@ def test_ventas_usa_las_etiquetas_del_gestor():
         "cantidad": "Cantidad", "costo_unitario": "Costo unitario", "costo_total": "Costo total",
         "precio_lista": "Precio lista", "precio_unitario": "Precio unitario", "total": "Total",
         "iva": "IVA", "ganancia_bruta": "Ganancia bruta", "moneda": "Moneda", "trm": "TRM", "comentarios": "Comentarios",
-        "kilos": "Kilos", "codigo_envio": "Código envío",
+        "kilos": "Kilos", "codigo_envio": "Código envío", "familia_gsp": "Familia GSP", "entrega": "Entrega",
+        "unidad_medida": "Unidad medida",
     }
 
 
@@ -454,12 +455,12 @@ def test_ventas_ganancia_bruta_es_un_monto_con_signo_de_nota_credito():
     assert posicion == PARTES["ventas"].nombres.index("iva") + 1
 
 
-def test_ventas_kilos_es_la_penultima_columna_una_cantidad_opcional_con_signo():
+def test_ventas_kilos_va_antes_del_codigo_de_envio_una_cantidad_opcional_con_signo():
     # Contrato §10: kilos va antes de codigo_envio, con hasta 6 decimales y el signo de
     # cantidad; puede llegar null (Segurex, o una línea sin artículo o sin NumInSale).
     ventas = PARTES["ventas"]
-    assert ventas.columnas[-2] == Columna("Kilos", "kilos", CANTIDAD)
-    assert len(ventas.columnas) == 37
+    assert ventas.columnas[-5] == Columna("Kilos", "kilos", CANTIDAD)
+    assert len(ventas.columnas) == 40
     alias = [c.hana for c in ventas.columnas]
     filas = [
         fila("ventas", 1, kilos=Decimal("3")),
@@ -467,18 +468,36 @@ def test_ventas_kilos_es_la_penultima_columna_una_cantidad_opcional_con_signo():
         fila("ventas", 3, kilos=None),
     ]
     listas = preparar_filas(ventas, alias, [[f[a] for a in alias] for f in filas])
-    assert [f[-2] for f in listas] == ["3.000000", "-1.234568", None]
+    assert [f[-5] for f in listas] == ["3.000000", "-1.234568", None]
 
 
-def test_ventas_codigo_envio_es_la_ultima_columna_un_texto_opcional():
-    # Contrato §10: codigo_envio (ShipToCode) va de último, en las dos empresas; puede llegar
-    # null si el documento no tiene dirección de envío. La API lo corta a 50 caracteres.
+def test_ventas_codigo_envio_va_despues_de_kilos_un_texto_opcional():
+    # Contrato §10: codigo_envio (ShipToCode) va después de kilos, en las dos empresas; puede
+    # llegar null si el documento no tiene dirección de envío. La API lo corta a 50 caracteres.
     ventas = PARTES["ventas"]
-    assert ventas.columnas[-1] == Columna("Código envío", "codigo_envio", TEXTO)
+    assert ventas.columnas[-4] == Columna("Código envío", "codigo_envio", TEXTO)
     alias = [c.hana for c in ventas.columnas]
     filas = [fila("ventas", 1, codigo_envio="  CEDI NORTE "), fila("ventas", 2, codigo_envio=None)]
     listas = preparar_filas(ventas, alias, [[f[a] for a in alias] for f in filas])
-    assert [f[-1] for f in listas] == ["CEDI NORTE", None]
+    assert [f[-4] for f in listas] == ["CEDI NORTE", None]
+
+
+def test_ventas_termina_con_familia_gsp_entrega_y_unidad_de_medida_textos_opcionales():
+    # Contrato §10 (2026-12-09): las tres van al final, en ese orden, y pueden llegar null
+    # (familia_gsp en Derivados, entrega en notas crédito y líneas que no salen de una entrega).
+    ventas = PARTES["ventas"]
+    assert ventas.columnas[-3:] == (
+        Columna("Familia GSP", "familia_gsp", TEXTO),
+        Columna("Entrega", "entrega", TEXTO),
+        Columna("Unidad medida", "unidad_medida", TEXTO),
+    )
+    alias = [c.hana for c in ventas.columnas]
+    filas = [
+        fila("ventas", 1, familia_gsp=" CERRADURAS ", entrega="1234", unidad_medida="Und"),
+        fila("ventas", 2, familia_gsp=None, entrega=None, unidad_medida=None),
+    ]
+    listas = preparar_filas(ventas, alias, [[f[a] for a in alias] for f in filas])
+    assert [f[-3:] for f in listas] == [["CERRADURAS", "1234", "Und"], [None, None, None]]
 
 
 def test_ventas_con_llave_repetida_falla():

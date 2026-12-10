@@ -305,6 +305,14 @@ _VENTAS = (
     # dos empresas. Opcional: un documento sin dirección de envío lo trae vacío. La API lo
     # corta a 50 caracteres (contrato §10).
     Columna("Código envío", "codigo_envio", TEXTO),
+    # Orden 20261209-bases-sap-044 (contrato §10, 2026-12-09), las tres al final y opcionales:
+    # - familia_gsp: OITM.U_GSP_FAMILIA, solo en Segurex; Derivados la trae en NULL, nunca ''.
+    # - entrega: BaseRef de la línea de factura que sale de una entrega (BaseType 15); NULL en
+    #   las demás líneas y en las notas crédito. La API la corta a 50 caracteres.
+    # - unidad_medida: unitMsr de INV1/RIN1. La API la corta a 100 caracteres.
+    Columna("Familia GSP", "familia_gsp", TEXTO),
+    Columna("Entrega", "entrega", TEXTO),
+    Columna("Unidad medida", "unidad_medida", TEXTO),
 )
 
 # Orden del contrato §11.2; el alias del SQL es el nombre del contrato (consulta propia).
