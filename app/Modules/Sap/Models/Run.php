@@ -153,16 +153,43 @@ final class Run extends Model
      */
     public function rowsOf(Part $part): LazyCollection
     {
+        return $this->batchesOf($part)->flatMap(fn (array $batch): array => $batch['rows']);
+    }
+
+    /**
+     * The batches the run received for a part, one at a time: their rows by
+     * column name, and the omittable columns their header left out, which
+     * read as null in the rows.
+     *
+     * @return LazyCollection<int, array{omitted: list<string>, rows: array<array<string, mixed>>}>
+     */
+    public function batchesOf(Part $part): LazyCollection
+    {
         $columns = array_keys($this->columnsOf($part));
 
         return DB::table('robot_batches')
             ->where('run_id', $this->id)
             ->where('parte', $part->value)
             ->lazyById(10, 'id')
-            ->flatMap(fn (object $batch): array => array_map(
-                fn (array $row): array => array_combine($columns, $row),
-                json_decode((string) $batch->rows, true, flags: JSON_THROW_ON_ERROR),
-            ));
+            ->map(fn (object $batch): array => [
+                'omitted' => self::omittedOf($batch),
+                'rows' => array_map(
+                    fn (array $row): array => array_combine($columns, $row),
+                    json_decode((string) $batch->rows, true, flags: JSON_THROW_ON_ERROR),
+                ),
+            ]);
+    }
+
+    /**
+     * The omittable columns a stored batch's header left out.
+     *
+     * @return list<string>
+     */
+    private static function omittedOf(object $batch): array
+    {
+        $omitted = $batch->omitted === null ? [] : json_decode((string) $batch->omitted, true, flags: JSON_THROW_ON_ERROR);
+
+        return array_values(array_filter(is_array($omitted) ? $omitted : [], is_string(...)));
     }
 
     /**
