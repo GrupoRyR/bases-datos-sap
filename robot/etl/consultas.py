@@ -176,6 +176,14 @@ KILOS_VENTAS = CampoMarcado(
     re.compile(r'CAST\([^\n]*?\)(?=[ \t]+AS[ \t]+"Kilos",?[ \t]*--[ \t]*@kilos)'),
     EMPRESAS_CON_KILOS,
 )
+# Familia GSP de VENTAS (orden 20261209-bases-sap-044, contrato §10): OITM.U_GSP_FAMILIA del
+# artículo de la línea, solo en Segurex. ventas.sql la lleva en el SELECT de afuera, después
+# del código de envío, con su marcador al final de la línea (después de la coma); en las demás
+# empresas, que no tienen el campo, cambia por un NULL del mismo tipo (nunca '').
+FAMILIA_GSP_VENTAS = CampoMarcado(
+    "@familia_gsp", "Familia GSP", "CAST(NULL AS NVARCHAR(255))",
+    re.compile(r'CAST\([^\n]*?\)(?=[ \t]+AS[ \t]+"Familia GSP",?[ \t]*--[ \t]*@familia_gsp)'),
+)
 # El envoltorio la nombra entre comillas (X."Kilos"): en HANA eso distingue mayúsculas, así
 # que la etiqueta va exacta; solo AS puede ir en minúsculas.
 _RE_ALIAS_KILOS = re.compile(r'\b(?i:AS)\s+"' + re.escape(ALIAS_KILOS) + '"')
@@ -199,14 +207,18 @@ def exigir_kilos(sql: str) -> None:
         )
 
 
-# Lo que llena la corrida complemento de VENTAS (contrato §10.5), además de la llave y la fecha.
-COLUMNAS_DEL_COMPLEMENTO = ("kilos", "codigo_envio")
+# Lo que llena la corrida complemento de VENTAS (contrato §10.5), además de la llave y la fecha:
+# siempre kilos y codigo_envio, y desde la orden 20261209-bases-sap-044 también ciudad_envio,
+# familia_gsp, entrega y unidad_medida (opcionales en el encabezado del lote; el robot las manda).
+COLUMNAS_DEL_COMPLEMENTO = (
+    "kilos", "codigo_envio", "ciudad_envio", "familia_gsp", "entrega", "unidad_medida",
+)
 
 
 def columnas_complemento() -> tuple[Columna, ...]:
     """Columnas del complemento de VENTAS, las de la parte ventas, en su orden: la llave, su
-    columna de la ventana (fecha_contabilizacion), kilos y codigo_envio (contrato §10.5). La
-    llave y la fecha son obligatorias; kilos y codigo_envio pueden llegar vacíos."""
+    columna de la ventana (fecha_contabilizacion) y COLUMNAS_DEL_COMPLEMENTO (contrato §10.5).
+    La llave y la fecha son obligatorias; las demás pueden llegar vacías."""
     ventas = PARTES["ventas"]
     return tuple(
         c for c in ventas.columnas
@@ -216,10 +228,10 @@ def columnas_complemento() -> tuple[Columna, ...]:
 
 def sql_complemento(sql: str, desde: date, hasta: date) -> str:
     """La consulta de ventas de una empresa (sql_de_empresa) con el rango de `desde` a
-    `hasta` (sql_rango), de la que solo salen la llave, la fecha, los kilos y el código de
-    envío.
+    `hasta` (sql_rango), de la que solo salen las columnas de columnas_complemento().
 
-    Las columnas van una por una, con las etiquetas de la consulta. Falla con ConfigError si
+    Las columnas van una por una, con las etiquetas de la consulta: son las mismas expresiones
+    de la corrida completa, también los NULL de cada empresa. Falla con ConfigError si
     la consulta no trae kilos (exigir_kilos) o no tiene la expresión de la ventana. El
     conteo es sql_contar de esta misma consulta.
     """
@@ -371,13 +383,17 @@ def sql_id_pedido_app(sql: str, empresa: str) -> str:
 
 def sql_ventas(sql: str, empresa: str) -> str:
     """La consulta de ventas para una empresa (contrato §10): el id del pedido de la app
-    como en sql_id_pedido_app y los kilos tal cual en EMPRESAS_CON_KILOS; en las demás, la
-    expresión marcada `-- @kilos` cambia por KILOS_NULO.
+    como en sql_id_pedido_app, los kilos tal cual en EMPRESAS_CON_KILOS (en las demás, la
+    expresión marcada `-- @kilos` cambia por KILOS_NULO) y la familia GSP tal cual en
+    Segurex (en las demás, la expresión marcada `-- @familia_gsp` cambia por su NULL).
 
-    Falla igual que sql_id_pedido_app si una de las dos marcas falta, se repite o su
-    expresión no se reconoce: sin la de kilos, Segurex leería NumInSale como kilos.
+    Falla igual que sql_id_pedido_app si una de las tres marcas falta, se repite o su
+    expresión no se reconoce: sin la de kilos, Segurex leería NumInSale como kilos, y sin la
+    de la familia GSP, Derivados pediría un campo que no tiene.
     """
-    return _campos_de_empresa(sql, empresa, (ID_PEDIDO_APP_VENTAS, KILOS_VENTAS), "ventas")
+    return _campos_de_empresa(
+        sql, empresa, (ID_PEDIDO_APP_VENTAS, KILOS_VENTAS, FAMILIA_GSP_VENTAS), "ventas"
+    )
 
 
 def sql_pedidos(sql: str, empresa: str) -> str:

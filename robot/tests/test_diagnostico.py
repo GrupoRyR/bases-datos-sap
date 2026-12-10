@@ -42,7 +42,7 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
-              "produccion_fechas", "produccion_fecha_real"]
+              "pais_origen", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
@@ -1341,3 +1341,83 @@ def test_ventas_vs_contabilidad_en_sqlite_suma_el_mayor_por_mes_cuenta_y_tipo():
         (mes, "41950501", "OTROS", "otro_operacional", 30.0, 0.0, 0.0, 30.0, 0.0, 30.0, 900.0),
         (mes, "42100501", "FINANCIEROS", "no_operacional", 5.0, 0.0, 0.0, 0.0, 5.0, 5.0, 900.0),
     ]
+
+
+# --- País de origen de los artículos (orden 20261209-bases-sap-044, pedido panel-003) -------
+# Cuántos artículos activos de OITM tienen país de origen (CountryOrg) y cuántos países distintos
+# hay. Solo conteos, en las dos empresas: ningún código ni nombre de artículo.
+
+PAIS_ORIGEN = "diagnostico/pais_origen"
+SQL_PAIS_ORIGEN = CONSULTAS / "pais_origen.sql"
+COLUMNAS_PAIS_ORIGEN = ["articulos_activos", "con_pais", "sin_pais", "paises_distintos"]
+
+
+def test_pais_origen_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=PAIS_ORIGEN)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "pais_origen" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_PAIS_ORIGEN), "120;90;30;7"]
+        f = _fila(_resumen(e), empresa, "pais_origen")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "1", "", "")
+    assert _lineas_con(caplog, "País de origen") == [
+        f"País de origen {empresa} (artículos activos de OITM, CountryOrg): articulos_activos=120, "
+        "con_pais=90, sin_pais=30, paises_distintos=7."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_pais_origen_que_falla_queda_en_su_parte_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][PAIS_ORIGEN][0]["con_pais"] = "no-es-numero"
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX pais_origen")]
+    resumen = _resumen(e)
+    for parte in ("bancos_propios", "ciudad_envio", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "País de origen")
+
+
+def test_pais_origen_solo_cuenta_articulos_activos():
+    texto = SQL_PAIS_ORIGEN.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado and "CountryOrg" in encabezado
+    codigo, afuera = _afuera(SQL_PAIS_ORIGEN)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_PAIS_ORIGEN
+    assert not re.search(r"SELECT\s+\*", codigo)
+    # Cada columna es un conteo: ningún código, nombre ni país sale como valor.
+    assert all(e.startswith("COUNT(") for e in _elementos(afuera)), _elementos(afuera)
+    for prohibida in ('"ItemCode"', '"ItemName"', '"FrgnName"', "GROUP BY"):
+        assert prohibida not in codigo, prohibida
+    # Activo como en MAESTROS (articulos.sql): ni validFor = 'N' ni frozenFor = 'Y'.
+    assert '"validFor"' in codigo and '"frozenFor"' in codigo
+
+
+def test_pais_origen_en_sqlite_cuenta_con_y_sin_pais_y_los_distintos():
+    """Artículos inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.execute('CREATE TABLE "OITM" ("ItemCode" TEXT, "validFor" TEXT, "frozenFor" TEXT, "CountryOrg" TEXT)')
+    con.executemany('INSERT INTO "OITM" VALUES (?, ?, ?, ?)', [
+        ("A1", "Y", "N", "CO"),
+        ("A2", "Y", "N", "CN"),
+        ("A3", "Y", "N", " CO "),   # el mismo país con espacios
+        ("A4", "Y", "N", "  "),     # vacío: sin país
+        ("A5", "Y", "N", None),     # sin país
+        ("A6", None, None, "US"),   # sin marcas: activo, como en articulos.sql
+        ("A7", "N", "N", "DE"),     # inactivo: no cuenta
+        ("A8", "Y", "Y", "IT"),     # congelado: no cuenta
+    ])
+    filas = con.execute(SQL_PAIS_ORIGEN.read_text(encoding="utf-8")).fetchall()
+    assert filas == [(6, 4, 2, 3)]  # CO, CN y US
+
+
+def test_pais_origen_en_sqlite_sin_articulos_da_ceros():
+    con = sqlite3.connect(":memory:")
+    con.execute('CREATE TABLE "OITM" ("ItemCode" TEXT, "validFor" TEXT, "frozenFor" TEXT, "CountryOrg" TEXT)')
+    assert con.execute(SQL_PAIS_ORIGEN.read_text(encoding="utf-8")).fetchall() == [(0, 0, 0, 0)]

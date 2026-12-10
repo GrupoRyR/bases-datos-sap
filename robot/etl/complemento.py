@@ -1,17 +1,19 @@
 """Complemento de VENTAS (orden 016): llena `kilos` y `codigo_envio` en los meses que ya
-tiene la app, a mano.
+tiene la app, a mano; desde la orden 20261209-bases-sap-044, también `ciudad_envio`,
+`familia_gsp`, `entrega` y `unidad_medida` (consultas.COLUMNAS_DEL_COMPLEMENTO).
 
 Va como el histórico (historico.py): un tramo por mes, de --desde a --hasta, hasta el día
 antes de la ventana nocturna, con la misma planeación y las mismas dos fases
 (historico.dos_fases):
     FASE 1 - con VPN:  por empresa, la ventana de HANA, los tramos y, por tramo, la
                        consulta del complemento (consultas.sql_complemento: la llave, la
-                       fecha, los kilos y el código de envío) y su COUNT(*) en la misma conexión
+                       fecha y las columnas que llena) y su COUNT(*) en la misma conexión
     FASE 2 - sin VPN:  por tramo, del más viejo al más nuevo y empresa por empresa, una
                        corrida `complemento` en la API
-Corre en las dos empresas: el código de envío (ShipToCode) es de verdad en las dos; los
-kilos solo en consultas.EMPRESAS_CON_KILOS (Derivados), y en las demás la consulta los trae
-en NULL (consultas.sql_ventas), así que Segurex los manda en null. Un tramo sin ventas en
+Corre en las dos empresas, con las mismas expresiones de la corrida completa: el código y la
+ciudad de envío, la entrega y la unidad de medida son de verdad en las dos; los kilos solo en
+consultas.EMPRESAS_CON_KILOS (Derivados) y la familia GSP solo en Segurex. En las demás, la
+consulta los trae en NULL (consultas.sql_ventas) y van en null. Un tramo sin ventas en
 SAP no se envía (`vacío`); uno que falla (`falló`) no frena a los demás. Repetir un mes no
 hace daño: la API vuelve a escribir los mismos valores (no hay 409 por un rango ya cargado,
 como en el histórico).
@@ -20,10 +22,14 @@ No escribe CSV: los tramos quedan en memoria hasta que baja la VPN, como en el h
 y el respaldo de esas ventas ya es el CSV del histórico (VENTAS\\<EMPRESA>\\historico). Si
 un tramo falla, se vuelve a correr el comando.
 
-Los kilos son una columna de queries/ventas/ventas.sql, la expresión de «Tot KG» de
-«AnálisisVentas-1» (consultas.KILOS_VENTAS). Si la consulta no la trae, el modo no corre:
-run_robot llama a revisar_consulta() antes de esperar el candado o subir la VPN, y cada
-tramo la vuelve a exigir (consultas.sql_ventas y consultas.sql_complemento).
+Las seis columnas que llena son columnas de queries/ventas/ventas.sql, la misma consulta de la
+corrida completa, y el complemento las saca por su etiqueta (consultas.sql_complemento): kilos
+es la expresión de «Tot KG» de «AnálisisVentas-1» (consultas.KILOS_VENTAS), familia_gsp el
+campo marcado de Segurex (consultas.FAMILIA_GSP_VENTAS) y las demás no cambian por empresa.
+Si la consulta no trae los kilos, el modo no corre: run_robot llama a revisar_consulta() antes
+de esperar el candado o subir la VPN, y cada tramo los vuelve a exigir (consultas.sql_ventas
+y consultas.sql_complemento). Si le falta otra de las seis, HANA rechaza la consulta del tramo
+(invalid column name) y ese tramo falla sin enviar nada.
 """
 from __future__ import annotations
 
@@ -66,8 +72,9 @@ LLENO = "lleno"
 # - ventana_desde es el día 1 del mes, desde PRIMER_MES, y ventana_hasta un día de ese mes
 #   anterior a la ventana nocturna, como el histórico (envio._iniciar); si no, 422;
 # - lotes de la parte ventas con exactamente las columnas de consultas.columnas_complemento():
-#   la llave, fecha_contabilizacion, kilos y codigo_envio. kilos y codigo_envio pueden ir
-#   null en una fila, nunca faltar; el cierre los escribe también cuando son null;
+#   la llave, fecha_contabilizacion, kilos, codigo_envio y las opcionales que el robot manda
+#   (ciudad_envio, familia_gsp, entrega y unidad_medida). Salvo la llave y la fecha, pueden ir
+#   null en una fila, nunca faltar del encabezado; el cierre las escribe también cuando son null;
 # - cierre con conteo_sap {"ventas": N}, el COUNT(*) del tramo (el tipo está en
 #   trabajos.TIPOS_CON_CONTEO por eso). Si N no es lo recibido, 422 en conteo_sap.ventas;
 #   si las llaves no cuadran con MySQL, 422 en filas.ventas con los conteos `sobran` y

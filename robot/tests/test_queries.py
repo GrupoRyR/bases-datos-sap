@@ -263,6 +263,27 @@ ADICION_ENVIO = (
     + COLUMNA_ENVIO
 )
 SUBCONSULTA_ENVIO = 'T0."Comments", T0."ShipToCode",\n'
+# Familia GSP, entrega y unidad de medida (orden 20261209-bases-sap-044): las tres últimas
+# columnas, después del código de envío, y unitMsr en las dos subconsultas.
+COLUMNA_FAMILIA_GSP = '    CAST(T4."U_GSP_FAMILIA" AS NVARCHAR(255)) AS "Familia GSP", -- @familia_gsp\n'
+COLUMNA_ENTREGA = (
+    '    CASE WHEN X."ObjType" = 13 AND X."BaseType" = 15 THEN X."BaseRef" END AS "Entrega",\n'
+)
+COLUMNA_UNIDAD = '    X."UnidadMedida"                                           AS "Unidad medida"'
+ADICION_044 = (
+    ",\n"
+    "    -- Familia GSP (orden 20261209-bases-sap-044): OITM.U_GSP_FAMILIA del articulo de\n"
+    "    -- la linea, la «Familia» del informe gerencial de ventas. No es \"Familia\" (el\n"
+    "    -- grupo del articulo). Solo Segurex: en Derivados el campo no existe y el robot\n"
+    "    -- cambia la expresion marcada al final de la linea por un NULL (consultas.py).\n"
+    + COLUMNA_FAMILIA_GSP
+    + "    -- Entrega: el numero de la entrega de la que sale la linea de factura (BaseRef\n"
+    "    -- con BaseType 15). NULL si la linea no sale de una entrega y en las notas credito.\n"
+    + COLUMNA_ENTREGA
+    + "    -- Unidad de venta de la linea tal como la muestra SAP (unitMsr de INV1/RIN1).\n"
+    + COLUMNA_UNIDAD
+)
+SUBCONSULTA_UNIDAD = 'T1."BaseRef", T1."unitMsr" AS "UnidadMedida",\n'
 # La ciudad de envío (orden 20261204-bases-sap-037): el nombre del municipio de envío del
 # documento y, si falta, CityS. Reemplaza el NULL del gestor, con la dirección del documento
 # (INV12/RIN12) unida en cada subconsulta y @HBT_MUNICIPIO afuera.
@@ -290,7 +311,7 @@ UNION_DIRECCION = {
 UNION_MUNICIPIO = 'LEFT JOIN "@HBT_MUNICIPIO" T8 ON T8."Code" = X."MunicipioEnvio"\n'
 
 
-def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta_los_kilos_y_el_envio():
+def test_ventas_es_la_consulta_del_gestor_mas_sus_columnas_propias():
     texto = _texto(VENTAS)
     # Cada adición aparece donde debe y una sola vez (la columna, la nota y las dos subconsultas;
     # los kilos y el código de envío, en ese orden, después de "Comentarios" y antes del FROM).
@@ -298,7 +319,8 @@ def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta_los_kilos_y_el_e
     assert texto.count(COLUMNA_GANANCIA) == 1
     assert texto.count(SUBCONSULTA_GANANCIA) == 2
     assert texto.count(SUBCONSULTA_ENVIO) == 2
-    assert texto.count('AS "Comentarios"' + ADICION_KILOS + ADICION_ENVIO + "\nFROM (\n") == 1
+    assert texto.count('AS "Comentarios"' + ADICION_KILOS + ADICION_ENVIO + ADICION_044 + "\nFROM (\n") == 1
+    assert texto.count(SUBCONSULTA_UNIDAD) == 2
     assert texto.count(CIUDAD) == 1
     assert texto.count(SUBCONSULTA_CIUDAD) == 2
     for union in UNION_DIRECCION.values():
@@ -312,7 +334,8 @@ def test_ventas_es_la_consulta_del_gestor_mas_la_ganancia_bruta_los_kilos_y_el_e
         .replace(UNION_DIRECCION["RIN1"], "")
         .replace(UNION_MUNICIPIO, "")
         .replace(NOTA_GANANCIA, "")
-        .replace(ADICION_KILOS + ADICION_ENVIO, "")
+        .replace(ADICION_KILOS + ADICION_ENVIO + ADICION_044, "")
+        .replace(SUBCONSULTA_UNIDAD, 'T1."BaseRef",\n')
         .replace(SUBCONSULTA_ENVIO, 'T0."Comments",\n')
         .replace(COLUMNA_GANANCIA, "")
         .replace(SUBCONSULTA_GANANCIA, 'T1."VatSum",\n')
@@ -345,7 +368,7 @@ def test_ventas_trae_las_etiquetas_del_esquema_y_un_solo_marcador():
 
 def test_ventas_kilos_va_antes_del_envio_con_el_signo_de_la_cantidad():
     sql = _texto(VENTAS)
-    assert _alias(sql[:sql.index("\nFROM (\n")])[-2:] == ["Kilos", "Código envío"]  # SELECT de afuera
+    assert _alias(sql[:sql.index("\nFROM (\n")])[-5:-3] == ["Kilos", "Código envío"]  # SELECT de afuera
     assert sql.count("@kilos") == 1
     assert sql.count(COLUMNA_KILOS + "\n") == 1
     # OITM ya está unida una vez como T4 (LEFT JOIN, después del UNION: no se pierde ninguna
@@ -366,7 +389,7 @@ def test_ventas_codigo_envio_es_el_ship_to_code_del_documento_en_las_dos_empresa
     # no cambia por empresa.
     assert codigo.count('T0."ShipToCode"') == 2
     assert codigo.count('X."ShipToCode"') == 1
-    assert sql.count(COLUMNA_ENVIO + "\nFROM (\n") == 1
+    assert sql.count(COLUMNA_ENVIO + ",\n") == 1
 
 
 def test_ventas_ciudad_envio_une_la_direccion_de_cada_documento_y_el_municipio():
@@ -990,3 +1013,20 @@ def test_cxp_con_la_configuracion_por_defecto_derivados_trae_sus_pe_y_sus_antici
     assert trans_ids("saldos_favor", "SGX") == [203, 204]
     assert trans_ids("cuentas_por_pagar", "SDC") == [201, 202, 210, 211, 143851]
     assert trans_ids("saldos_favor", "SDC") == [204, 212, 213, 214]
+
+
+def test_ventas_termina_con_familia_gsp_entrega_y_unidad_de_medida():
+    sql = _texto(VENTAS)
+    assert _alias(sql[:sql.index("\nFROM (\n")])[-4:] == [
+        "Código envío", "Familia GSP", "Entrega", "Unidad medida"]
+    assert sql.count(COLUMNA_UNIDAD + "\nFROM (\n") == 1
+    codigo = _sin_comentarios(sql)
+    # Familia GSP: el campo de usuario del artículo ya unido como T4, con un solo marcador para
+    # que Derivados, que no lo tiene, lo reciba en NULL (nunca '').
+    assert sql.count("@familia_gsp") == 1
+    assert codigo.count('T4."U_GSP_FAMILIA"') == 1
+    # Entrega: solo en facturas (objeto 13) cuya línea sale de una entrega (BaseType 15).
+    assert codigo.count(COLUMNA_ENTREGA.strip()) == 1
+    # Unidad de medida: unitMsr de la línea en las dos subconsultas, sin marcador.
+    assert codigo.count('T1."unitMsr"') == 2
+    assert "--" not in COLUMNA_UNIDAD and "--" not in COLUMNA_ENTREGA
