@@ -32,13 +32,14 @@ Sources:
 - 2026-12-11, user: build it now, accounts included («Incluye las cuentas»), off until the VPS.
 - 2026-12-11, user: the robot keeps running as `SEGUREX\Claude`, with no dedicated Windows account («no sin cuenta propia, que siga acá en este usuario»). Risk C2 accepted; study action U1 dropped.
 - 2026-12-11, coordinator: because the robot's key lives under the user that the AI sessions share, accounts use `crypto_box_seal`, not `crypto_box`. The robot key then cannot decrypt what it sealed. Integrity (study H2) comes from a separate Ed25519 signature by the robot over the context (company, partner, account id, key version) plus the ciphertext. The signature never covers the plain number: account numbers are short enough to brute-force against a signature. Tesorería must be told; it changes its T1.
-- 2026-12-11, coordinator: email source, still to confirm with a fill-rate count.
+- 2026-12-11, coordinator: email source, confirmed by the fill-rate count of order 052 (TB-01).
   - The catalog (2026-12-06) has no payments-email user field.
   - Candidates:
     - `OCRD.E_Mail`, the general email;
     - `OCPR.E_MailL` of the default contact `OCRD.CntctPrsn`;
     - `U_HBT_MailRecep_FE`, the e-invoice reception email, which serves another purpose.
-  - Proposal: `OCRD.E_Mail`, falling back to the default contact's `E_MailL`, first valid address only.
+  - Rule: `OCRD.E_Mail`, falling back to the default contact's `E_MailL`, first valid address only. Tesorería agreed.
+  - Counts (suppliers without `EM`, all): SGX 2154, 1019 with `E_Mail`, 3 more from the contact, 1132 with none; SDC 829, 692 with `E_Mail`, 1 more from the contact, 136 with none. Tesorería must handle a null email.
 - On the VPS the views get `GRANT SELECT` per view to a Tesorería read-only user. The schema is `tesoreria_sap`, with its own write user (study H4).
 
 ## Constraints
@@ -55,7 +56,7 @@ Sources:
 
 | ID | Task | Zone / route | Status |
 |---|---|---|---|
-| TB-01 | Robot read-only diagnostic: email fill rates for suppliers (`E_Mail`, default contact `E_MailL`, both empty), counts only | Robot agent | pending |
+| TB-01 | Robot read-only diagnostic: email fill rates for suppliers (`E_Mail`, default contact `E_MailL`, both empty), counts only | Robot agent | done: PR #149 (b01182e), run 2026-12-11 13:46 |
 | TB-02 | Base: `tesoreria` connection with its own user variables. Rule changes in `CLAUDE.md`, plan §5 and contract §14.1 that allow `OCRB` only in this dataset, only encrypted | Coordinator, user's yes | pending |
 | TB-03 | Contract: new dataset `TESORERIA` in `docs/contrato-robot.md` (beneficiaries, accounts, changes), and the `bases-tesoreria` hub contract v1 with `contract_notice` | Coordinator | pending |
 | TB-04 | Robot: beneficiaries query and batch, with supplier email (choice from TB-01), behind `BASES_SAP_TESORERIA` | Robot agent | pending |
@@ -96,3 +97,4 @@ Sources:
 ## Progress
 
 - 2026-12-11: task document created. Email candidates found in the catalog. Waiting for TB-01 and the user's yes on TB-02.
+- 2026-12-11: TB-01 done (order 052, PR #149). Email rule fixed. TB-02 approved by the user («Sí, apruebo»); TB-02 and TB-03 in progress.
