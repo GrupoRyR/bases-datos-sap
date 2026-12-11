@@ -28,7 +28,12 @@ ONNM no está confirmada en el catálogo) y los bancos propios de DSC1 con su cu
 (bancos_propios: banco, nombre, cuenta de mayor, su nombre y cuántas cuentas), sin el número de
 cuenta bancaria. Para el Panel (orden 20261209-bases-sap-044) cuenta los artículos activos
 con y sin país de origen (OITM.CountryOrg) y cuántos países distintos hay (pais_origen), sin
-códigos ni nombres. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
+códigos ni nombres. Para la pregunta del Panel 20261210-panel-002 (orden 20261211-bases-sap-050)
+lista los textos de unidad de medida (unitMsr) de las líneas de facturas y notas crédito de D1
+(SOCIO_D1) desde DESDE_D1, con cuántas líneas trae cada uno (unidades_d1, las dos empresas), y en
+Derivados las series de las entregas de esa ventana con cuántas son base de facturas de D1
+(entregas_series) y cuántos números de entrega se repiten entre series (entregas_repetidas); solo
+conteos, textos de unidad y nombres de serie. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
 entradas de producto terminado de los últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
@@ -63,6 +68,9 @@ se repite la consulta, basta con volver a correr el diagnóstico.
         banco;nombre_banco;cuenta_mayor;nombre_cuenta_mayor;cuentas
     _DIAGNOSTICO\\<EMPRESA>\\pais_origen\\aaaa-mm-dd_hhmm.csv
         articulos_activos;con_pais;sin_pais;paises_distintos
+    _DIAGNOSTICO\\<EMPRESA>\\unidades_d1\\aaaa-mm-dd_hhmm.csv       unidad_medida;lineas
+    _DIAGNOSTICO\\SDC\\entregas_series\\aaaa-mm-dd_hhmm.csv         serie;nombre_serie;entregas;entregas_d1
+    _DIAGNOSTICO\\SDC\\entregas_repetidas\\aaaa-mm-dd_hhmm.csv      alcance;numeros_repetidos
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
     _DIAGNOSTICO\\SGX\\produccion_fecha_real\\aaaa-mm-dd_hhmm.csv  fuente;relacion;documentos
     _DIAGNOSTICO\\resumen\\aaaa-mm-dd_hhmm.csv
@@ -74,8 +82,9 @@ lee con la VPN arriba y `Diagnostico.escribir()` guarda con la VPN abajo.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable
 
@@ -122,6 +131,23 @@ BANCOS_PROPIOS = "bancos_propios"
 CONSULTA_BANCOS_PROPIOS = "diagnostico/bancos_propios.sql"
 PAIS_ORIGEN = "pais_origen"
 CONSULTA_PAIS_ORIGEN = "diagnostico/pais_origen.sql"
+# D1 y su ventana (orden 20261211-bases-sap-050, pregunta del Panel 20261210-panel-002). Las
+# consultas los traen como literales marcados (-- @socio_d1, -- @desde_d1) para correr tal cual en
+# el Query Manager; sql_d1 los cambia por estos valores, que son los que valen.
+SOCIO_D1 = "CN1046AS"
+DESDE_D1 = date(2025, 1, 1)
+_RE_SOCIO_D1 = re.compile(r"'[^'\n]*'(?=[ \t]*--[ \t]*@socio_d1\b)")
+_RE_DESDE_D1 = re.compile(r"'\d{4}-\d{2}-\d{2}'(?=[ \t]*--[ \t]*@desde_d1\b)")
+ENTREGAS_SERIES = "entregas_series"
+CONSULTA_ENTREGAS_SERIES = "diagnostico/entregas_series.sql"
+ENTREGAS_REPETIDAS = "entregas_repetidas"
+CONSULTA_ENTREGAS_REPETIDAS = "diagnostico/entregas_repetidas.sql"
+# Alcances de entregas_repetidas.sql, en el orden del log; uno que no sale va en 0.
+ALCANCES_REPETIDAS = ("todas", "d1")
+# Empresas con entregas de D1 (las «mulas» del Panel son de Derivados).
+EMPRESAS_ENTREGAS = ("SDC",)
+UNIDADES_D1 = "unidades_d1"
+CONSULTA_UNIDADES_D1 = "diagnostico/unidades_d1.sql"
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -135,6 +161,18 @@ RELACIONES_FECHA_REAL = ("igual", "un_dia_antes", "antes_mas", "despues", "sin_d
 COLUMNAS_RESUMEN = [
     "empresa", "conjunto", "parte", "filas", "conteo_sap", "activos", "inactivos", "ventana_desde", "error",
 ]
+
+
+def sql_d1(sql: str) -> str:
+    """La consulta con SOCIO_D1 y DESDE_D1 en lugar de sus literales marcados. Falla si no trae
+    los dos marcadores: así nunca corre con un socio o una fecha que no son los de aquí."""
+    if not re.fullmatch(r"[A-Za-z0-9]+", SOCIO_D1):
+        raise ValueError(f"SOCIO_D1 no es un código de socio válido: {SOCIO_D1!r}")
+    sql, socios = _RE_SOCIO_D1.subn(f"'{SOCIO_D1}'", sql)
+    sql, fechas = _RE_DESDE_D1.subn(f"'{DESDE_D1.isoformat()}'", sql)
+    if not socios or not fechas:
+        raise ValueError("La consulta de D1 no trae los marcadores -- @socio_d1 y -- @desde_d1.")
+    return sql
 
 
 @dataclass
@@ -195,6 +233,12 @@ class Diagnostico:
     bancos_propios: dict[str, list[tuple[str, str, int]]] = field(default_factory=dict)
     # Empresa -> columna -> conteo de pais_origen (si salió bien).
     pais_origen: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> (serie, nombre, entregas, entregas de D1) de entregas_series (si salió bien).
+    entregas_series: dict[str, list[tuple[str, str, int, int]]] = field(default_factory=dict)
+    # Empresa -> alcance -> números de entrega repetidos entre series (si salió bien).
+    entregas_repetidas: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Empresa -> (texto de unidad, líneas) de unidades_d1, de más a menos líneas (si salió bien).
+    unidades_d1: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -238,6 +282,9 @@ class Diagnostico:
         self._leer_ventas_vs_contabilidad(conn, empresa, esquema_db)
         self._leer_configuracion_pagos(conn, empresa, esquema_db)
         self._leer_pais_origen(conn, empresa, esquema_db)
+        self._leer_unidades_d1(conn, empresa, esquema_db)
+        if empresa in EMPRESAS_ENTREGAS:
+            self._leer_entregas(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
             self._leer_fechas_produccion(conn, empresa, esquema_db)
             self._leer_fecha_real_produccion(conn, empresa, esquema_db)
@@ -263,17 +310,19 @@ class Diagnostico:
 
     def _leer_conteos(
         self, conn: Any, empresa: str, esquema_db: str, parte: str, consulta: str,
-        procesar: Callable[[list[str], list[tuple]], None],
+        procesar: Callable[[list[str], list[tuple]], None], preparar: Callable[[str], str] | None = None,
     ) -> None:
         """Una consulta de conteos del diagnóstico: guarda su parte y pasa columnas y filas a
         `procesar`. Si la consulta falla, o su respuesta no es la esperada (otra columna, un
-        conteo que no es número), queda como error de la parte y lo demás sigue."""
+        conteo que no es número), queda como error de la parte y lo demás sigue. `preparar`
+        cambia el texto antes de correrlo (sql_d1 en las de D1)."""
         p = ParteDiagnostico(empresa, "DIAGNOSTICO", parte)
         self.partes.append(p)
         try:
-            columnas, datos = hana.ejecutar(
-                conn, consultas.leer(consulta, esquema_db), f"{empresa} {parte}", esquema_db
-            )
+            sql = consultas.leer(consulta, esquema_db)
+            if preparar is not None:
+                sql = preparar(sql)
+            columnas, datos = hana.ejecutar(conn, sql, f"{empresa} {parte}", esquema_db)
             p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
             procesar(columnas, datos)
         except Exception as exc:
@@ -342,6 +391,37 @@ class Diagnostico:
             self.pais_origen[empresa] = {c: int(v) for c, v in zip(columnas, fila)}
 
         self._leer_conteos(conn, empresa, esquema_db, PAIS_ORIGEN, CONSULTA_PAIS_ORIGEN, conteos)
+
+    def _leer_entregas(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Las series de las entregas desde DESDE_D1, cuántas son base de facturas de D1 y
+        cuántos números de entrega se repiten entre series (orden 20261211-bases-sap-050,
+        pregunta del Panel 20261210-panel-002). Solo conteos y nombres de serie."""
+
+        def series(columnas: list[str], datos: list[tuple]) -> None:
+            i = [columnas.index(c) for c in ("serie", "nombre_serie", "entregas", "entregas_d1")]
+            self.entregas_series[empresa] = [
+                (texto_crudo(f[i[0]]), texto_crudo(f[i[1]]), int(f[i[2]]), int(f[i[3]])) for f in datos
+            ]
+
+        def repetidas(columnas: list[str], datos: list[tuple]) -> None:
+            alcance, numeros = columnas.index("alcance"), columnas.index("numeros_repetidos")
+            conteos = dict.fromkeys(ALCANCES_REPETIDAS, 0)
+            conteos.update({str(f[alcance]): int(f[numeros]) for f in datos})
+            self.entregas_repetidas[empresa] = conteos
+
+        self._leer_conteos(conn, empresa, esquema_db, ENTREGAS_SERIES, CONSULTA_ENTREGAS_SERIES, series, sql_d1)
+        self._leer_conteos(conn, empresa, esquema_db, ENTREGAS_REPETIDAS, CONSULTA_ENTREGAS_REPETIDAS, repetidas,
+                           sql_d1)
+
+    def _leer_unidades_d1(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Los textos distintos de unitMsr en las líneas de facturas y notas crédito de D1 desde
+        DESDE_D1, con cuántas líneas trae cada uno (orden 20261211-bases-sap-050)."""
+
+        def unidades(columnas: list[str], datos: list[tuple]) -> None:
+            unidad, lineas = columnas.index("unidad_medida"), columnas.index("lineas")
+            self.unidades_d1[empresa] = [(texto_crudo(f[unidad]), int(f[lineas])) for f in datos]
+
+        self._leer_conteos(conn, empresa, esquema_db, UNIDADES_D1, CONSULTA_UNIDADES_D1, unidades, sql_d1)
 
     def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
@@ -524,6 +604,8 @@ class Diagnostico:
                     "País de origen %s (artículos activos de OITM, CountryOrg): %s.",
                     empresa, ", ".join(f"{c}={n}" for c, n in self.pais_origen[empresa].items()),
                 )
+            self._mostrar_entregas(empresa)
+            self._mostrar_unidades_d1(empresa)
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
@@ -585,6 +667,44 @@ class Diagnostico:
                 empresa, sum(n for _, _, n in filas),
                 ", ".join(f"{b}={m or 'sin cuenta de mayor'}" for b, m, _ in filas) or "ninguno",
             )
+
+    def _mostrar_entregas(self, empresa: str) -> None:
+        """Una línea con las series de entrega y los números repetidos: solo conteos y nombres de
+        serie, ningún número de documento."""
+        series = self.entregas_series.get(empresa)
+        repetidas = self.entregas_repetidas.get(empresa)
+        if series is None and repetidas is None:
+            return
+        partes = []
+        if series is not None:
+            partes.append(
+                f"{len(series)} series, {sum(s[2] for s in series)} entregas, "
+                f"{sum(s[3] for s in series)} de D1 ("
+                + (", ".join(f"serie {s} {n or 'sin nombre'}={e}/{d}" for s, n, e, d in series) or "ninguna")
+                + ")"
+            )
+        if repetidas is not None:
+            partes.append("números repetidos entre series: "
+                          + ", ".join(f"{a}={repetidas[a]}" for a in ALCANCES_REPETIDAS))
+        log.info(
+            "Entregas %s (ODLN no canceladas desde %s; D1 = %s, base de sus facturas; por serie, "
+            "entregas/de D1): %s.", empresa, DESDE_D1.isoformat(), SOCIO_D1, "; ".join(partes),
+        )
+
+    def _mostrar_unidades_d1(self, empresa: str) -> None:
+        """Los textos de unidad de D1 con sus líneas; sin líneas de D1, lo dice."""
+        unidades = self.unidades_d1.get(empresa)
+        if unidades is None:
+            return
+        if not unidades:
+            log.info("Unidades de medida de D1 %s (%s, facturas y notas crédito desde %s): sin líneas de D1.",
+                     empresa, SOCIO_D1, DESDE_D1.isoformat())
+            return
+        log.info(
+            "Unidades de medida de D1 %s (%s, unitMsr de facturas y notas crédito desde %s): %d textos, "
+            "%d líneas (%s).", empresa, SOCIO_D1, DESDE_D1.isoformat(), len(unidades),
+            sum(n for _, n in unidades), ", ".join(f"{u!r}={n}" for u, n in unidades),
+        )
 
     @staticmethod
     def _mostrar(filas: list[list[Any]]) -> None:

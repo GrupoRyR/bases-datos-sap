@@ -9,6 +9,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 import diagnostico
 import esquema
 import extraccion
@@ -42,11 +44,13 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
-              "pais_origen", "produccion_fechas", "produccion_fecha_real"]
+              "pais_origen", "unidades_d1", "entregas_series", "entregas_repetidas", "produccion_fechas",
+              "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
+    # Las series de las entregas de D1 son solo de SDC (orden 20261211-bases-sap-050).
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
         (emp, p) for emp in ("SGX", "SDC") for p in partes
-        if emp == "SGX" or not p.startswith("produccion_")
+        if (emp == "SGX" and not p.startswith("entregas_")) or (emp == "SDC" and not p.startswith("produccion_"))
     ]
     for parte in esquema.PARTES_POR_CONJUNTO["PRODUCCION"]:
         f = _fila(resumen, "SGX", parte)
@@ -1421,3 +1425,223 @@ def test_pais_origen_en_sqlite_sin_articulos_da_ceros():
     con = sqlite3.connect(":memory:")
     con.execute('CREATE TABLE "OITM" ("ItemCode" TEXT, "validFor" TEXT, "frozenFor" TEXT, "CountryOrg" TEXT)')
     assert con.execute(SQL_PAIS_ORIGEN.read_text(encoding="utf-8")).fetchall() == [(0, 0, 0, 0)]
+
+
+# --- Entregas y unidades de D1 (orden 20261211-bases-sap-050, pregunta panel-002) -------------
+# Las series de las entregas de Derivados desde 2025-01, cuántas son base de facturas de D1 y
+# cuántos números de entrega se repiten entre series; y los textos de unitMsr de las líneas de D1.
+# Solo conteos, textos de unidad y nombres de serie: ningún número de documento ni monto.
+
+ENTREGAS_SERIES = "diagnostico/entregas_series"
+ENTREGAS_REPETIDAS = "diagnostico/entregas_repetidas"
+UNIDADES_D1 = "diagnostico/unidades_d1"
+SQL_ENTREGAS_SERIES = CONSULTAS / "entregas_series.sql"
+SQL_ENTREGAS_REPETIDAS = CONSULTAS / "entregas_repetidas.sql"
+SQL_UNIDADES_D1 = CONSULTAS / "unidades_d1.sql"
+SQL_D1 = (SQL_ENTREGAS_SERIES, SQL_ENTREGAS_REPETIDAS, SQL_UNIDADES_D1)
+
+
+def _csv_d1(e, empresa: str, parte: str) -> list[str]:
+    ruta = e.csv_dir / "_DIAGNOSTICO" / empresa / parte / "2026-10-26_0200.csv"
+    return ruta.read_text(encoding="utf-8-sig").splitlines()
+
+
+def test_entregas_solo_en_sdc_y_unidades_en_las_dos_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    assert _csv_d1(e, "SDC", "entregas_series") == [
+        "serie;nombre_serie;entregas;entregas_d1", "25;Primaria;340;30", "77;;12;2"]
+    assert _csv_d1(e, "SDC", "entregas_repetidas") == ["alcance;numeros_repetidos", "todas;5", "d1;1"]
+    for empresa in ("SGX", "SDC"):
+        assert _csv_d1(e, empresa, "unidades_d1") == ["unidad_medida;lineas", "Caja;80", "UND;15", ";2"]
+        assert [x.tipo for x in e.hana.de(empresa, parte=UNIDADES_D1)] == ["todo"]
+        f = _fila(_resumen(e), empresa, "unidades_d1")
+        assert (f["conjunto"], f["filas"], f["error"]) == ("DIAGNOSTICO", "3", "")
+    # Las «mulas» de D1 son de Derivados: Segurex no consulta las entregas.
+    assert not e.hana.de("SGX", parte=ENTREGAS_SERIES) and not e.hana.de("SGX", parte=ENTREGAS_REPETIDAS)
+    assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "entregas_series").exists()
+    assert _lineas_con(caplog, "Entregas") == [
+        "Entregas SDC (ODLN no canceladas desde 2025-01-01; D1 = CN1046AS, base de sus facturas; por serie, "
+        "entregas/de D1): 2 series, 352 entregas, 32 de D1 (serie 25 Primaria=340/30, serie 77 sin nombre=12/2); "
+        "números repetidos entre series: todas=5, d1=1."
+    ]
+    assert _lineas_con(caplog, "Unidades de medida de D1") == [
+        f"Unidades de medida de D1 {empresa} (CN1046AS, unitMsr de facturas y notas crédito desde 2025-01-01): "
+        "3 textos, 97 líneas ('Caja'=80, 'UND'=15, ''=2)."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_las_consultas_de_d1_corren_con_el_socio_y_la_fecha_de_diagnostico(escenario, monkeypatch):
+    e = escenario
+    _, fallos = _correr(e, ("SDC",))
+    assert fallos == []
+    for parte, veces in ((ENTREGAS_SERIES, 1), (ENTREGAS_REPETIDAS, 1), (UNIDADES_D1, 2)):
+        [x] = e.hana.de("SDC", parte=parte)
+        assert x.params == ()
+        assert x.sql.count("'CN1046AS'  -- @socio_d1") == veces
+        assert "'2025-01-01'  -- @desde_d1" in x.sql
+
+
+def test_sql_d1_cambia_los_literales_marcados_por_las_constantes(monkeypatch):
+    monkeypatch.setattr(diagnostico, "SOCIO_D1", "CN9999XX")
+    monkeypatch.setattr(diagnostico, "DESDE_D1", date(2026, 3, 1))
+    for ruta in SQL_D1:
+        texto = ruta.read_text(encoding="utf-8")
+        cambiado = diagnostico.sql_d1(texto)
+        assert "CN1046AS" not in cambiado and "'2025-01-01'" not in cambiado
+        marcados = {m: len(re.findall(rf"'[^'\n]*'[ \t]*--[ \t]*@{m}", texto)) for m in ("socio_d1", "desde_d1")}
+        assert cambiado.count("'CN9999XX'") == marcados["socio_d1"] > 0
+        assert cambiado.count("'2026-03-01'") == marcados["desde_d1"] > 0
+
+
+def test_sql_d1_sin_marcadores_falla(monkeypatch):
+    with pytest.raises(ValueError, match="marcadores"):
+        diagnostico.sql_d1('SELECT 1 AS "x" FROM "OINV" WHERE "CardCode" = \'CN1046AS\'')
+    monkeypatch.setattr(diagnostico, "SOCIO_D1", "CN' OR '1'='1")
+    with pytest.raises(ValueError, match="código de socio"):
+        diagnostico.sql_d1(SQL_UNIDADES_D1.read_text(encoding="utf-8"))
+
+
+def test_las_consultas_de_d1_traen_los_valores_de_diagnostico():
+    # Para el Query Manager el SQL trae los literales; deben ser los mismos de diagnostico.py.
+    for ruta in SQL_D1:
+        texto = ruta.read_text(encoding="utf-8")
+        socios = re.findall(r"'([^'\n]*)'[ \t]*--[ \t]*@socio_d1", texto)
+        fechas = re.findall(r"'([^'\n]*)'[ \t]*--[ \t]*@desde_d1", texto)
+        assert socios and set(socios) == {diagnostico.SOCIO_D1}, ruta.name
+        assert fechas and set(fechas) == {diagnostico.DESDE_D1.isoformat()}, ruta.name
+
+
+def test_sin_lineas_de_d1_escribe_el_csv_vacio_y_lo_dice(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][UNIDADES_D1] = []
+    _, fallos = _correr(e, ("SGX",))
+    assert fallos == []
+    assert _csv_d1(e, "SGX", "unidades_d1") == ["unidad_medida;lineas"]
+    assert _fila(_resumen(e), "SGX", "unidades_d1")["filas"] == "0"
+    assert _lineas_con(caplog, "Unidades de medida de D1") == [
+        "Unidades de medida de D1 SGX (CN1046AS, facturas y notas crédito desde 2025-01-01): sin líneas de D1."
+    ]
+
+
+def test_sin_fila_de_un_alcance_lo_muestra_en_cero(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][ENTREGAS_REPETIDAS] = [{"alcance": "todas", "numeros_repetidos": 3}]
+    _, fallos = _correr(e, ("SDC",))
+    assert fallos == []
+    [linea] = _lineas_con(caplog, "Entregas")
+    assert linea.endswith("números repetidos entre series: todas=3, d1=0.")
+
+
+def test_entregas_que_fallan_quedan_en_su_parte_y_lo_demas_sigue(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][ENTREGAS_SERIES][0]["entregas"] = "no-es-numero"
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC entregas_series")]
+    resumen = _resumen(e)
+    for parte in ("entregas_repetidas", "unidades_d1", "pais_origen"):
+        assert _fila(resumen, "SDC", parte)["error"] == ""
+    # La línea del log sale solo con lo que sí se leyó.
+    [linea] = _lineas_con(caplog, "Entregas")
+    assert "series," not in linea and "todas=5, d1=1" in linea
+
+
+@pytest.mark.parametrize("ruta", SQL_D1, ids=lambda r: r.name)
+def test_las_consultas_de_d1_solo_traen_conteos_textos_de_unidad_y_series(ruta):
+    texto = ruta.read_text(encoding="utf-8")
+    codigo, afuera = _afuera(ruta)
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    columnas = {
+        "entregas_series.sql": ["serie", "nombre_serie", "entregas", "entregas_d1"],
+        "entregas_repetidas.sql": ["alcance", "numeros_repetidos"],
+        "unidades_d1.sql": ["unidad_medida", "lineas"],
+    }[ruta.name]
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == columnas
+    # Ni montos, ni artículos, ni nombres de socio: el SELECT de afuera no los trae.
+    for prohibida in ('"LineTotal"', '"DocTotal"', '"Price"', '"ItemCode"', '"Dscription"', '"CardName"',
+                      '"Quantity"', '"BaseRef"'):
+        assert prohibida not in codigo, prohibida
+    # El número de entrega solo agrupa: nunca sale en el SELECT de afuera.
+    assert '"DocNum"' not in afuera
+    assert "-- @socio_d1" in texto and "-- @desde_d1" in texto
+
+
+# Tablas mínimas para correr las consultas de D1 en SQLite, con datos inventados.
+_TABLAS_D1 = {
+    "ODLN": ('"DocEntry" INTEGER', '"DocNum" INTEGER', '"Series" INTEGER', '"DocDate" TEXT', '"CANCELED" TEXT'),
+    "NNM1": ('"Series" INTEGER', '"SeriesName" TEXT', '"ObjectCode" TEXT'),
+    "OINV": ('"DocEntry" INTEGER', '"CardCode" TEXT', '"DocDate" TEXT', '"CANCELED" TEXT'),
+    "INV1": ('"DocEntry" INTEGER', '"BaseType" INTEGER', '"BaseEntry" INTEGER', '"unitMsr" TEXT'),
+    "ORIN": ('"DocEntry" INTEGER', '"CardCode" TEXT', '"DocDate" TEXT', '"CANCELED" TEXT'),
+    "RIN1": ('"DocEntry" INTEGER', '"unitMsr" TEXT'),
+}
+
+
+def _sqlite_d1() -> sqlite3.Connection:
+    con = sqlite3.connect(":memory:")
+    for tabla, columnas in _TABLAS_D1.items():
+        con.execute(f'CREATE TABLE "{tabla}" ({", ".join(columnas)})')
+    con.executemany('INSERT INTO "NNM1" VALUES (?, ?, ?)', [
+        (10, "Primaria", "15"), (20, "Bodega 2", "15"), (10, "Facturas", "13"),  # la 13 no es de entregas
+    ])
+    con.executemany('INSERT INTO "ODLN" VALUES (?, ?, ?, ?, ?)', [
+        (1, 100, 10, "2025-02-01", "N"),  # D1
+        (2, 100, 20, "2025-02-02", "N"),  # D1, mismo DocNum en otra serie
+        (3, 101, 10, "2025-03-01", "N"),  # de otro cliente
+        (4, 101, 20, "2025-03-02", "N"),  # de otro cliente, 101 repetido solo en 'todas'
+        (5, 102, 30, "2025-04-01", "N"),  # serie sin nombre en NNM1, D1
+        (6, 103, 10, "2025-05-01", "Y"),  # cancelada: no cuenta
+        (7, 100, 30, "2024-12-31", "N"),  # antes de la ventana: no cuenta
+    ])
+    con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?, ?)', [
+        (50, "CN1046AS", "2025-02-05", "N"),
+        (51, "CN1046AS", "2025-04-05", "N"),
+        (52, "C0001", "2025-03-05", "N"),
+        (53, "CN1046AS", "2025-05-05", "Y"),  # cancelada
+        (54, "CN1046AS", "2024-12-30", "N"),  # antes de la ventana
+    ])
+    con.executemany('INSERT INTO "INV1" VALUES (?, ?, ?, ?)', [
+        (50, 15, 1, "Caja"), (50, 15, 2, "Caja"), (50, 15, 2, "UND"),  # dos líneas de la entrega 2
+        (51, 15, 5, None),
+        (52, 15, 3, "Caja"), (52, 15, 4, "Caja"),
+        (53, 15, 3, "Caja"),  # factura cancelada: la entrega 3 no es de D1
+        (54, -1, None, "Bulto"),
+    ])
+    con.executemany('INSERT INTO "ORIN" VALUES (?, ?, ?, ?)', [
+        (70, "CN1046AS", "2025-06-01", "N"), (71, "C0001", "2025-06-01", "N"),
+    ])
+    con.executemany('INSERT INTO "RIN1" VALUES (?, ?)', [(70, "UND"), (71, "Caja")])
+    return con
+
+
+def _correr_sqlite(con: sqlite3.Connection, ruta: Path) -> list[tuple]:
+    return con.execute(diagnostico.sql_d1(ruta.read_text(encoding="utf-8"))).fetchall()
+
+
+def test_entregas_series_en_sqlite_cuenta_por_serie_y_las_de_d1():
+    filas = _correr_sqlite(_sqlite_d1(), SQL_ENTREGAS_SERIES)
+    assert filas == [(10, "Primaria", 2, 1), (20, "Bodega 2", 2, 1), (30, None, 1, 1)]
+
+
+def test_entregas_repetidas_en_sqlite_cuenta_los_numeros_en_mas_de_una_serie():
+    filas = _correr_sqlite(_sqlite_d1(), SQL_ENTREGAS_REPETIDAS)
+    assert filas == [("todas", 2), ("d1", 1)]  # 100 y 101; de D1 solo 100
+
+
+def test_unidades_d1_en_sqlite_cuenta_las_lineas_por_texto_con_las_notas_credito():
+    filas = _correr_sqlite(_sqlite_d1(), SQL_UNIDADES_D1)
+    assert filas == [("Caja", 2), ("UND", 2), (None, 1)]
+
+
+def test_unidades_d1_en_sqlite_sin_lineas_de_d1_no_trae_filas():
+    con = _sqlite_d1()
+    con.execute('DELETE FROM "OINV" WHERE "CardCode" = \'CN1046AS\'')
+    con.execute('DELETE FROM "ORIN" WHERE "CardCode" = \'CN1046AS\'')
+    assert _correr_sqlite(con, SQL_UNIDADES_D1) == []

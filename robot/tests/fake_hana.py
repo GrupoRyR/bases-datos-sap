@@ -236,6 +236,19 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "diagnostico/pais_origen": [
             dict(zip(("articulos_activos", "con_pais", "sin_pais", "paises_distintos"), (120, 90, 30, 7)))
         ],
+        # Entregas y unidades de D1 (orden 20261211-bases-sap-050): series, conteos y unidades
+        # inventados. Una serie sin nombre en NNM1 y una unidad NULL.
+        "diagnostico/entregas_series": [
+            {"serie": 25, "nombre_serie": "Primaria", "entregas": 340, "entregas_d1": 30},
+            {"serie": 77, "nombre_serie": None, "entregas": 12, "entregas_d1": 2},
+        ],
+        "diagnostico/entregas_repetidas": [
+            {"alcance": "todas", "numeros_repetidos": 5}, {"alcance": "d1", "numeros_repetidos": 1},
+        ],
+        "diagnostico/unidades_d1": [
+            {"unidad_medida": "Caja", "lineas": 80}, {"unidad_medida": "UND", "lineas": 15},
+            {"unidad_medida": None, "lineas": 2},
+        ],
         # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
         "diagnostico/ventas_vs_contabilidad": [
             dict(zip(("mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
