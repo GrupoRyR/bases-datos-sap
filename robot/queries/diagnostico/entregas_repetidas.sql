@@ -4,9 +4,11 @@
 -- si un mismo DocNum sale en dos series, el Panel junta dos entregas en una sola mula.
 --
 -- Dos filas:
---   alcance            'todas': las entregas no canceladas de la ventana;
---                      'd1': solo las de D1 de entregas_series.sql (base de una línea de una
---                      factura de D1 no cancelada);
+--   alcance            'todas': las entregas no canceladas de la ventana, por fecha de la
+--                      entrega (ODLN."DocDate");
+--                      'd1': las de D1 de entregas_series.sql: base de una línea de una factura
+--                      de D1 no cancelada de la ventana, por fecha de la factura (OINV."DocDate"),
+--                      como el Panel saca la entrega; la entrega puede ser de antes;
 --   numeros_repetidos  cuántos DocNum aparecen en más de una serie dentro de ese alcance.
 -- Ningún número de documento sale de HANA: solo cuántos se repiten.
 --
@@ -39,9 +41,9 @@ FROM (
         WHERE L."BaseType" = 15
           AND F."CardCode" = 'CN1046AS'  -- @socio_d1
           AND F."CANCELED" = 'N'
+          AND F."DocDate" >= '2025-01-01'  -- @desde_d1
     ) D ON D."entrega" = E."DocEntry"
     WHERE E."CANCELED" = 'N'
-      AND E."DocDate" >= '2025-01-01'  -- @desde_d1
     GROUP BY E."DocNum"
     HAVING COUNT(DISTINCT E."Series") > 1
 ) R

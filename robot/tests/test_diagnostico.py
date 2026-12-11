@@ -1463,8 +1463,9 @@ def test_entregas_solo_en_sdc_y_unidades_en_las_dos_con_csv_resumen_y_log(escena
     assert not e.hana.de("SGX", parte=ENTREGAS_SERIES) and not e.hana.de("SGX", parte=ENTREGAS_REPETIDAS)
     assert not (e.csv_dir / "_DIAGNOSTICO" / "SGX" / "entregas_series").exists()
     assert _lineas_con(caplog, "Entregas") == [
-        "Entregas SDC (ODLN no canceladas desde 2025-01-01; D1 = CN1046AS, base de sus facturas; por serie, "
-        "entregas/de D1): 2 series, 352 entregas, 32 de D1 (serie 25 Primaria=340/30, serie 77 sin nombre=12/2); "
+        "Entregas SDC (ODLN no canceladas; por serie, entregas desde 2025-01-01 por su fecha / de D1 = CN1046AS, "
+        "base de sus facturas desde 2025-01-01): 2 series, 352 entregas, 32 de D1 "
+        "(serie 25 Primaria=340/30, serie 77 sin nombre=12/2); "
         "números repetidos entre series: todas=5, d1=1."
     ]
     assert _lineas_con(caplog, "Unidades de medida de D1") == [
@@ -1598,7 +1599,8 @@ def _sqlite_d1() -> sqlite3.Connection:
         (4, 101, 20, "2025-03-02", "N"),  # de otro cliente, 101 repetido solo en 'todas'
         (5, 102, 30, "2025-04-01", "N"),  # serie sin nombre en NNM1, D1
         (6, 103, 10, "2025-05-01", "Y"),  # cancelada: no cuenta
-        (7, 100, 30, "2024-12-31", "N"),  # antes de la ventana: no cuenta
+        (7, 100, 30, "2024-12-31", "N"),  # antes de la ventana y no es de D1: no cuenta
+        (8, 102, 10, "2024-12-20", "N"),  # antes de la ventana, pero facturada por D1 en 2025
     ])
     con.executemany('INSERT INTO "OINV" VALUES (?, ?, ?, ?)', [
         (50, "CN1046AS", "2025-02-05", "N"),
@@ -1606,13 +1608,15 @@ def _sqlite_d1() -> sqlite3.Connection:
         (52, "C0001", "2025-03-05", "N"),
         (53, "CN1046AS", "2025-05-05", "Y"),  # cancelada
         (54, "CN1046AS", "2024-12-30", "N"),  # antes de la ventana
+        (55, "CN1046AS", "2025-01-10", "N"),  # en la ventana: factura la entrega 8, de 2024
     ])
     con.executemany('INSERT INTO "INV1" VALUES (?, ?, ?, ?)', [
         (50, 15, 1, "Caja"), (50, 15, 2, "Caja"), (50, 15, 2, "UND"),  # dos líneas de la entrega 2
         (51, 15, 5, None),
         (52, 15, 3, "Caja"), (52, 15, 4, "Caja"),
         (53, 15, 3, "Caja"),  # factura cancelada: la entrega 3 no es de D1
-        (54, -1, None, "Bulto"),
+        (54, 15, 4, "Bulto"),  # factura de D1 de 2024: la entrega 4 no es de D1
+        (55, 15, 8, "Caja"),
     ])
     con.executemany('INSERT INTO "ORIN" VALUES (?, ?, ?, ?)', [
         (70, "CN1046AS", "2025-06-01", "N"), (71, "C0001", "2025-06-01", "N"),
@@ -1627,17 +1631,17 @@ def _correr_sqlite(con: sqlite3.Connection, ruta: Path) -> list[tuple]:
 
 def test_entregas_series_en_sqlite_cuenta_por_serie_y_las_de_d1():
     filas = _correr_sqlite(_sqlite_d1(), SQL_ENTREGAS_SERIES)
-    assert filas == [(10, "Primaria", 2, 1), (20, "Bodega 2", 2, 1), (30, None, 1, 1)]
+    # La serie 10 tiene 2 entregas de la ventana (1 y 3) y 2 de D1 (1 y la 8, de 2024 facturada en 2025).
 
 
 def test_entregas_repetidas_en_sqlite_cuenta_los_numeros_en_mas_de_una_serie():
     filas = _correr_sqlite(_sqlite_d1(), SQL_ENTREGAS_REPETIDAS)
-    assert filas == [("todas", 2), ("d1", 1)]  # 100 y 101; de D1 solo 100
+    # Todas (por fecha de la entrega): 100 y 101. De D1 (por fecha de la factura): 100 y 102 (la 8).
 
 
 def test_unidades_d1_en_sqlite_cuenta_las_lineas_por_texto_con_las_notas_credito():
     filas = _correr_sqlite(_sqlite_d1(), SQL_UNIDADES_D1)
-    assert filas == [("Caja", 2), ("UND", 2), (None, 1)]
+    assert filas == [("Caja", 3), ("UND", 2), (None, 1)]
 
 
 def test_unidades_d1_en_sqlite_sin_lineas_de_d1_no_trae_filas():

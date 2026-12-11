@@ -393,9 +393,10 @@ class Diagnostico:
         self._leer_conteos(conn, empresa, esquema_db, PAIS_ORIGEN, CONSULTA_PAIS_ORIGEN, conteos)
 
     def _leer_entregas(self, conn: Any, empresa: str, esquema_db: str) -> None:
-        """Las series de las entregas desde DESDE_D1, cuántas son base de facturas de D1 y
-        cuántos números de entrega se repiten entre series (orden 20261211-bases-sap-050,
-        pregunta del Panel 20261210-panel-002). Solo conteos y nombres de serie."""
+        """Por serie, las entregas desde DESDE_D1 (por su fecha) y las de D1 (base de facturas de D1
+        desde DESDE_D1, por la fecha de la factura, como el Panel saca la entrega), y cuántos
+        números de entrega se repiten entre series (orden 20261211-bases-sap-050, pregunta del
+        Panel 20261210-panel-002). Solo conteos y nombres de serie."""
 
         def series(columnas: list[str], datos: list[tuple]) -> None:
             i = [columnas.index(c) for c in ("serie", "nombre_serie", "entregas", "entregas_d1")]
@@ -687,8 +688,9 @@ class Diagnostico:
             partes.append("números repetidos entre series: "
                           + ", ".join(f"{a}={repetidas[a]}" for a in ALCANCES_REPETIDAS))
         log.info(
-            "Entregas %s (ODLN no canceladas desde %s; D1 = %s, base de sus facturas; por serie, "
-            "entregas/de D1): %s.", empresa, DESDE_D1.isoformat(), SOCIO_D1, "; ".join(partes),
+            "Entregas %s (ODLN no canceladas; por serie, entregas desde %s por su fecha / de D1 = %s, base de "
+            "sus facturas desde %s): %s.", empresa, DESDE_D1.isoformat(), SOCIO_D1, DESDE_D1.isoformat(),
+            "; ".join(partes),
         )
 
     def _mostrar_unidades_d1(self, empresa: str) -> None:
