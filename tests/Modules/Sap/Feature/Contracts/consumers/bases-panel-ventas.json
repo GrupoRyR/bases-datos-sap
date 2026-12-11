@@ -134,6 +134,38 @@
             "nullable": true,
             "readers": ["LectorVentasAgregadas"],
             "meaning": "Shipping address code (ShipToCode), the delivery site."
+        },
+        {
+            "name": "ciudad",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "The client's city; a Segurex client's cities fall back to it when ciudad_envio is NULL."
+        },
+        {
+            "name": "familia_gsp",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Product family of the item (OITM.U_GSP_FAMILIA): SGX only, NULL in SDC and while the robot does not fill it."
+        },
+        {
+            "name": "entrega",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Delivery number of a line that comes from a delivery (INV1.BaseRef when BaseType = 15); NULL otherwise and on credit notes. Distinct values of the non-negative lines are the mulas of SDC."
+        },
+        {
+            "name": "unidad_medida",
+            "type": "text",
+            "mysql_types": ["varchar", "char", "text"],
+            "nullable": true,
+            "readers": ["LectorVentasAgregadas"],
+            "meaning": "Sales unit of measure of the line (INV1/RIN1.unitMsr), the unit of an SDC product."
         }
     ]
 }
