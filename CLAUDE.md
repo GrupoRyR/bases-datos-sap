@@ -15,11 +15,16 @@ Central store of SAP Business One master data for the Grupo RYR apps (Segurex SG
 - One exception, for the coordinator session only (user decision, 2026-11-25): it may run the robot's read-only modes against SAP on the TI PC, today `run_robot.py --catalogo` and `--diagnostico`, plus any later mode the robot documents as read-only (for example, reading the text of a saved query in `OUQR`).
   - The robot raises the VPN and uses its own `.env`. The coordinator never reads the `.env` or any credential, and never connects to HANA with its own scripts or ad-hoc queries.
   - Only outside the blocked slots and away from the 02:00 run. The robot's lock and slot checks are never bypassed, so never with `--forzar`.
-  - Nothing is written to SAP. The password columns of `OUSR` and the ID number, salary and bank fields of `OHEM` stay excluded.
+  - Nothing is written to SAP. The password columns of `OUSR` and the ID number, salary and bank fields of `OHEM` stay excluded, and no catalog or diagnostic mode ever reads a bank account number from `OCRB`.
   - Each run is reported to the user with its outcome. Extracted data stays in `BASES_SAP_CSV_DIR`, never in the repo or in chat.
 - Never read or edit any `.env`. Propose `.env.example` lines; the user copies them in.
 - Never commit data extracted from SAP. CSV output lives outside the repo, in `BASES_SAP_CSV_DIR`.
 - Never select password columns from `OUSR`, nor ID number, salary or bank fields from `OHEM`. List columns one by one; never `SELECT *` on SAP tables.
+- Business partner bank accounts (`OCRB`) are never read, with one narrow exception (user decision, 2026-12-11): the TESORERIA dataset's single accounts query (contract §15).
+  - The same query may read the partner's default account (`OCRD.DflAccount`) only to flag the default account in memory.
+  - The robot encrypts each account number in memory before anything is written or sent. The number is never written to CSV, logs or state files, and TESORERIA writes no CSV at all.
+  - Employee accounts are not in SAP; the `OHEM` bank, ID number and salary fields stay forbidden.
+  - Every other dataset, `CUENTAS_POR_PAGAR` included, still never reads `OCRB`.
 - Archive-only categories (plan §5) are written to CSV and never sent to the API or MySQL.
 - The app never deletes master rows; rows missing from a full run are marked inactive.
 - No secrets in the repository.
@@ -55,7 +60,7 @@ Everything outside these zones (`bootstrap/`, `config/`, `routes/`, `app/Provide
 ## Migrations and connections
 
 - Each module's migrations start with its reserved prefix (`config/modules.php`), e.g. `2026_11_02_000001_create_…`.
-- MAESTROS tables live on the `maestros` connection and CARTERA tables on `cartera`; everything else on `app`. A migration or model on a dataset connection declares `protected $connection = 'maestros';` (or `'cartera'`).
+- MAESTROS tables live on the `maestros` connection, CARTERA and CUENTAS_POR_PAGAR tables on `cartera`, VENTAS, PEDIDOS and PRODUCCION tables on `ventas`, and TESORERIA tables on `tesoreria`; everything else on `app`. A migration or model on a dataset connection declares `protected $connection = 'maestros';` (or `'cartera'`, `'ventas'` or `'tesoreria'`).
 - Consumer apps read stable `v_*` views with a read-only MySQL user, never the tables.
 
 ## Protections of `main`

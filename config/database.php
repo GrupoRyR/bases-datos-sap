@@ -70,10 +70,12 @@ return [
     | Database Connections
     |--------------------------------------------------------------------------
     |
-    | Four databases (docs/plan-bases-sap.md, section 3): "app" holds the
+    | Five databases (docs/plan-bases-sap.md, section 3): "app" holds the
     | app's own data; "maestros", "cartera" and "ventas" each hold one SAP
-    | dataset. They live on the same server and are built by $connection
-    | above.
+    | dataset. "tesoreria" holds the TESORERIA dataset (docs/contrato-robot.md,
+    | section 15): beneficiaries and encrypted supplier bank accounts, read
+    | only by Tesoreria. They live on the same server and are built by
+    | $connection above.
     |
     */
 
@@ -99,6 +101,13 @@ return [
             env('DB_VENTAS_DATABASE', 'ventas_sap'),
             env('DB_VENTAS_USERNAME') ?: null,
             env('DB_VENTAS_PASSWORD') ?: null,
+        ),
+
+        // Own write user advised (security study H4); falls back to DB_USERNAME like the others.
+        'tesoreria' => $connection(
+            env('DB_TESORERIA_DATABASE', 'tesoreria_sap'),
+            env('DB_TESORERIA_USERNAME') ?: null,
+            env('DB_TESORERIA_PASSWORD') ?: null,
         ),
 
     ],

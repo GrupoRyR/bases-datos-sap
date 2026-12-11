@@ -142,7 +142,7 @@ Un módulo usa otro **solo por su espacio `App\Modules\<Otro>\Contracts`**, y so
 
 ## 4. Bases de datos y conexiones
 
-Cuatro bases en el mismo servidor MySQL (§3 del plan), una conexión por base:
+Cinco bases en el mismo servidor MySQL (§3 del plan), una conexión por base:
 
 | Conexión | Base | Qué guarda |
 |---|---|---|
@@ -150,6 +150,7 @@ Cuatro bases en el mismo servidor MySQL (§3 del plan), una conexión por base:
 | `maestros` | `maestros_sap` | Tablas del conjunto MAESTROS |
 | `cartera` | `cartera_sap` | Tablas del conjunto CARTERA |
 | `ventas` | `ventas_sap` | Tablas de los conjuntos VENTAS, PEDIDOS y PRODUCCION |
+| `tesoreria` | `tesoreria_sap` | Tablas del conjunto TESORERIA (contrato §15): beneficiarios, cuentas bancarias cifradas y su registro de cambios. Usuario propio de escritura (`DB_TESORERIA_USERNAME`); si falta, usa el de `DB_USERNAME` como las demás |
 
 - Una migración de un conjunto declara su conexión; el migrador la usa en `up()` y `down()`:
 
@@ -165,8 +166,9 @@ Cuatro bases en el mismo servidor MySQL (§3 del plan), una conexión por base:
   };
   ```
 
-- Los modelos de un conjunto declaran `protected $connection = 'maestros';` (o `'cartera'` o `'ventas'`).
+- Los modelos de un conjunto declaran `protected $connection = 'maestros';` (o `'cartera'`, `'ventas'` o `'tesoreria'`).
 - **Las apps nunca leen tablas.** Leen vistas estables `v_*` (`v_clientes`, `v_articulos`, `v_cartera`…) con un usuario MySQL de solo lectura por app, con permiso solo en las bases que usa (§3 y §4 del plan).
+- **TESORERIA es la excepción.** Sus vistas (`v_beneficiarios`, `v_cuentas_bancarias`, `v_cuentas_bancarias_cambios`) solo las lee el usuario de solo lectura de Tesorería, y en el VPS se le dan con `GRANT SELECT` vista por vista, nunca sobre toda la base. El panel y la API de consulta nunca leen este conjunto. Mientras la app siga en GoDaddy, el conjunto queda apagado.
 - Nunca se borran filas de los maestros: lo que falta en una corrida completa queda inactivo.
 - **Prefijos de migraciones:** cada módulo usa el suyo (`config/modules.php`) y numera con el sufijo: `2026_11_02_000001_create_…`. La base usa `0001_01_01_*`.
 - **Seeders y factories:** `app/Modules/<Modulo>/database/seeders/` (`App\Modules\<Modulo>\Database\Seeders`) y `database/factories/` (`…\Database\Factories`). `composer.json` ya trae su entrada PSR-4. `DatabaseSeeder` corre `<Modulo>DatabaseSeeder` siempre y `<Modulo>DemoSeeder` solo en `local`, si existen.

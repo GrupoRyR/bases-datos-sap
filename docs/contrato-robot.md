@@ -1,19 +1,19 @@
 # Contrato del robot
 
-Versión 1. Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
+Versión 1.1 (2026-12-11: se agrega el conjunto TESORERIA, §15; cambio menor y compatible, los conjuntos y partes anteriores no cambian). Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
 
 ## 1. Términos
 
 | Término | Qué es | Valores |
 |---|---|---|
 | Empresa | Empresa de SAP | `SGX` (esquema `SEGUREX`), `SDC` (esquema `HBT_SDERIVADOS`) |
-| Conjunto | Grupo de datos con su propia base MySQL | `MAESTROS` (`maestros_sap`), `CARTERA` (`cartera_sap`), `VENTAS` (`ventas_sap`), `PEDIDOS` (también en `ventas_sap`, §11), `PRODUCCION` (también en `ventas_sap`, solo `SGX`, §12), `CUENTAS_POR_PAGAR` (también en `cartera_sap`, §14) |
-| Parte | Tabla lógica dentro de un conjunto (§5, §6, §10, §11, §12 y §14) | `clientes`, `proveedores`, `direcciones`, `contactos`, `articulos`, `grupos_articulos`, `marcas`, `precios`, `vendedores`, `grupos_clientes`, `condiciones_pago`, `municipios`, `cartera`, `ventas`, `pedidos`, `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico`, `cuentas_por_pagar`, `saldos_favor` |
+| Conjunto | Grupo de datos con su propia base MySQL | `MAESTROS` (`maestros_sap`), `CARTERA` (`cartera_sap`), `VENTAS` (`ventas_sap`), `PEDIDOS` (también en `ventas_sap`, §11), `PRODUCCION` (también en `ventas_sap`, solo `SGX`, §12), `CUENTAS_POR_PAGAR` (también en `cartera_sap`, §14), `TESORERIA` (`tesoreria_sap`, §15) |
+| Parte | Tabla lógica dentro de un conjunto (§5, §6, §10, §11, §12, §14 y §15) | `clientes`, `proveedores`, `direcciones`, `contactos`, `articulos`, `grupos_articulos`, `marcas`, `precios`, `vendedores`, `grupos_clientes`, `condiciones_pago`, `municipios`, `cartera`, `ventas`, `pedidos`, `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico`, `cuentas_por_pagar`, `saldos_favor`, `beneficiarios`, `cuentas_bancarias` |
 | Corrida | Un envío completo del robot: iniciar, lotes y cerrar (§4) | Tipo `completa`, `solicitud`, `historico` (solo `VENTAS`, §10.4) o `complemento` (solo `VENTAS`, §10.5) |
 | Lote | Hasta 1.000 filas de una sola parte | Numerados desde 1 en cada corrida |
 | Solicitud | Pedido de actualización de una app o del panel (§7) | Estados en §7.2 |
 | Versión | El commit que corre el servidor, al que el robot se actualiza (§13.1, `POST /api/robot/v1/version`) | 40 caracteres hexadecimales en minúscula, o `null` |
-| Totales | Filas, sumas exactas y nulos de MySQL por grupo, para comparar con SAP (§13.2, `POST /api/robot/v1/totales`) | Solo `MAESTROS`, `CARTERA`, `VENTAS` y `CUENTAS_POR_PAGAR` |
+| Totales | Filas, sumas exactas y nulos de MySQL por grupo, para comparar con SAP (§13.2, `POST /api/robot/v1/totales`) | Solo `MAESTROS`, `CARTERA`, `VENTAS`, `CUENTAS_POR_PAGAR` y `TESORERIA` |
 | Comparación | Lo que el robot informa al comparar sus totales de SAP con los de MySQL; se guarda y nunca se aplica (§13.3, `POST /api/robot/v1/comparaciones`) | `cuadra` `true` o `false`, con sus `diferencias` |
 
 Solo existen los conjuntos y partes de esta tabla. Las tablas que van solo a la carpeta (plan §5) **nunca** se envían: la API responde 422 a cualquier conjunto o parte desconocidos.
@@ -115,7 +115,7 @@ Una corrida abierta que pasa **30 minutos sin recibir lotes** queda `vencida`, s
 ```
 
 - `batch`: entero desde 1, consecutivo en la corrida (no por parte). Hasta **1.000 filas** por lote y una sola parte.
-- `columns`: exactamente las columnas de la parte (§5, §6, §10, §11 o §12), en cualquier orden y sin repetir; en una corrida `complemento`, solo las de §10.5. Cada fila de `rows` es una lista con un valor por columna, en ese orden. **Excepciones de transición:** un lote de `VENTAS` puede omitir `ganancia_bruta`, `kilos`, `codigo_envio`, `familia_gsp`, `entrega` y `unidad_medida` (§10); uno de `clientes` o `proveedores`, `contacto_principal` y `tipo_documento`, y uno de `contactos`, `telefono_2` (§5.2). La API acepta ambos encabezados, con y sin esa columna, y guarda `null` cuando falta. Cualquier otra columna que falte o sobre sigue dando 422. Existen porque el robot del PC de TI se actualiza después del servidor y la corrida de las 02:00 no debe fallar entre los dos.
+- `columns`: exactamente las columnas de la parte (§5, §6, §10, §11, §12, §14 o §15), en cualquier orden y sin repetir; en una corrida `complemento`, solo las de §10.5. Cada fila de `rows` es una lista con un valor por columna, en ese orden. **Excepciones de transición:** un lote de `VENTAS` puede omitir `ganancia_bruta`, `kilos`, `codigo_envio`, `familia_gsp`, `entrega` y `unidad_medida` (§10); uno de `clientes` o `proveedores`, `contacto_principal` y `tipo_documento`, y uno de `contactos`, `telefono_2` (§5.2). La API acepta ambos encabezados, con y sin esa columna, y guarda `null` cuando falta. Cualquier otra columna que falte o sobre sigue dando 422. Existen porque el robot del PC de TI se actualiza después del servidor y la corrida de las 02:00 no debe fallar entre los dos.
 - Valores: enteros como número JSON; montos como texto decimal con punto, hasta 2 decimales y sin separador de miles (`"1234567.89"`), con `-` si son negativos; cantidades y tasas (solo en `VENTAS`, `PEDIDOS` y `PRODUCCION`, §10, §11 y §12) igual que los montos pero con hasta 6 decimales (`"2.500000"`); booleanos como `true`/`false`; fechas `"AAAA-MM-DD"`; horas ISO 8601 con zona; texto hasta 4.000 caracteres, recortado; `null` si falta. Las columnas obligatorias no pueden llegar nulas ni vacías.
 - Una llave (§5, §6, §10, §11 y §12) no puede repetirse en la corrida, ni dentro del lote ni entre lotes.
 
@@ -240,6 +240,7 @@ Tipos: `slp_code`, `total_plazos`, `no_plazo` y `dias`, enteros; las `fecha_*`, 
 | `PEDIDOS` | `null` | `pedidos` |
 | `PRODUCCION` | `null` | `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico` |
 | `CUENTAS_POR_PAGAR` | `null` | `cuentas_por_pagar`, `saldos_favor` |
+| `TESORERIA` | `null` | `beneficiarios`, `cuentas_bancarias` (§15.1) |
 | `MAESTROS` | `null` | Todas, cada una en su modo de §5.1 |
 | `MAESTROS` | `clientes` | `clientes`, `direcciones`, `contactos` |
 | `MAESTROS` | `proveedores` | `proveedores`, `direcciones`, `contactos` |
@@ -315,6 +316,7 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 |---|---|---|
 | Servidor | `ROBOT_HMAC_KEYS` | Llaves del robot, `id:secreto` separadas por comas |
 | Servidor | `BASES_SAP_FRANJAS_BLOQUEADAS` | Horas bloqueadas, por defecto `00:00,05:00,06:00,12:00,12:30` |
+| Servidor | `DB_TESORERIA_DATABASE`, `DB_TESORERIA_USERNAME`, `DB_TESORERIA_PASSWORD` | Base de TESORERIA (por defecto `tesoreria_sap`) y su usuario de escritura propio; sin usuario, usa el de `DB_USERNAME` (§15) |
 | Robot | `BASES_SAP_API_URL` | Base de la app, p. ej. `https://<subdominio>` |
 | Robot | `BASES_SAP_ROBOT_KEY_ID`, `BASES_SAP_ROBOT_SECRET` | Su llave |
 | Robot | `BASES_SAP_CSV_DIR` | Carpeta de CSV, fuera del repo |
@@ -322,6 +324,7 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 | Robot | `HANA_<EMP>_CUENTAS_CXP` | Cuentas de proveedores de CUENTAS_POR_PAGAR, separadas por comas (§14.1). Opcional: sin ella, las de §14.1 |
 | Robot | `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` | `TransId` que CUENTAS_POR_PAGAR no trae, separados por comas (§14.1). Opcional: sin ella, los de §14.1 |
 | Robot | `HANA_<EMP>_CXP_PREFIJOS` | Prefijos del código del socio que entran a CUENTAS_POR_PAGAR, separados por comas, solo mayúsculas y dígitos (§14.1). Opcional: sin ella, los de §14.1 |
+| Robot | `BASES_SAP_TESORERIA` | Decide si el robot extrae, envía y compara TESORERIA (§15). **Apagado por defecto** (sin la variable, vacía o `false`), al revés de CUENTAS_POR_PAGAR; lo enciende un valor verdadero (`true`, `1`, `si`…) |
 
 ## 10. VENTAS
 
@@ -684,7 +687,7 @@ Solo lee. Cuerpo:
 {"conjunto": "VENTAS", "empresa": "SGX", "desde": "2025-01-01", "hasta": "2026-11-26"}
 ```
 
-- `conjunto`: `MAESTROS`, `CARTERA`, `VENTAS` o `CUENTAS_POR_PAGAR` (sus grupos, en §14.5). `PEDIDOS`, `PRODUCCION` o cualquier otro, 422 (por ahora no tienen totales).
+- `conjunto`: `MAESTROS`, `CARTERA`, `VENTAS`, `CUENTAS_POR_PAGAR` (sus grupos, en §14.5) o `TESORERIA` (sus grupos, en §15.8). `PEDIDOS`, `PRODUCCION` o cualquier otro, 422 (por ahora no tienen totales).
 - `empresa`: `SGX` o `SDC`.
 - `desde` y `hasta`: fechas `AAAA-MM-DD`, cada una opcional, **solo en `VENTAS`**. Filtran `fecha_contabilizacion`, las dos incluidas. `null` es lo mismo que no enviarla.
 
@@ -725,7 +728,7 @@ En `MAESTROS`: un grupo por parte (§5), todas y en el orden de §1, también la
 - 422 (`{"message": "La consulta no cumple el contrato.", "errors": {...}}`, como en §4.2):
   - `conjunto` que falta, desconocido o sin totales (`PEDIDOS`, `PRODUCCION`);
   - `empresa` que falta o desconocida;
-  - `desde` o `hasta` en `MAESTROS`, `CARTERA` o `CUENTAS_POR_PAGAR`;
+  - `desde` o `hasta` en `MAESTROS`, `CARTERA`, `CUENTAS_POR_PAGAR` o `TESORERIA`;
   - `desde` o `hasta` que no es una fecha `AAAA-MM-DD` real (un número, una hora o `2026-02-30`);
   - `desde` posterior a `hasta` (el error va en `hasta`).
 
@@ -754,7 +757,7 @@ El robot informa el resultado de comparar sus totales de SAP con los de §13.2. 
 - `cuadra`: `true` o `false` (booleano JSON). Con `true`, `diferencias` va vacía; con `false`, trae al menos una.
 - `diferencias`: lista, hasta **500**. Cada una es un objeto con exactamente estas cuatro llaves:
   - `clave`: la `clave` del grupo (§13.2), texto de 1 a 20 caracteres;
-  - `campo`: qué no cuadra, texto de 1 a 40: `filas`, `sumas.<nombre>` o `nulos.<nombre>` (p. ej. `sumas.total`, `nulos.kilos`);
+  - `campo`: qué no cuadra, texto de 1 a 40: `filas`, `sumas.<nombre>`, `nulos.<nombre>` o, solo en TESORERIA, `huellas.<nombre>` (p. ej. `sumas.total`, `nulos.kilos`, `huellas.cuentas`, §15.8);
   - `sap` y `mysql`: cada valor como texto, hasta 40 caracteres (los números también: `"1204"`, `"1234567.89"`), o `null` si el grupo no existe en ese lado.
   Si hay más de 500, el robot envía las primeras 500.
 
@@ -796,7 +799,7 @@ Origen: `etl/queries/cxp.sql` de CxPWeb, copiada con dos cambios: las cuentas y 
 - `cuentas_por_pagar`: saldo abierto **negativo**, `(BalDueDeb - BalDueCred) < 0` (lo que se debe). `saldos_favor`: saldo **positivo**, `> 0` (anticipos, pagos y notas crédito sin cruzar). Los anticipos de `13300504` y `13301505` tienen saldo positivo, así que van a `saldos_favor`.
 - `JDT1."TransId"` no está entre los asientos excluidos de la empresa. Por defecto `SGX` excluye `143851` (decisión de tesorería: un asiento de PN900689026 en `22100505`) y `SDC` ninguno. Se cambian con `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` (§9).
 
-Prohibido unir `OCRB` o traer cuentas bancarias, `IBAN`, `DflAccount`, `TrsfrAcct` o `TrsfrRef`.
+Prohibido unir `OCRB` o traer cuentas bancarias, `IBAN`, `DflAccount`, `TrsfrAcct` o `TrsfrRef`. La prohibición sigue en CUENTAS_POR_PAGAR aunque exista TESORERIA: la única consulta que lee `OCRB` es la de cuentas de TESORERIA, y solo con el número cifrado en memoria (§15.4).
 
 ### 14.2 Columnas
 
@@ -838,3 +841,179 @@ El robot compara con la regla de §13.2 en `--comparar --conjunto CUENTAS_POR_PA
 - **`--comparar`** debe cuadrar en las dos empresas: prueba que lo que hay en MySQL es lo que trae la consulta de SAP.
 - **`SGX` contra CxPWeb.** Misma consulta y mismo SAP: a la misma hora, filas y `por_pagar` por cuenta deben ser iguales.
 - **`SDC` contra el informe de SAP.** Nunca pasó por CxPWeb: el usuario saca «Antigüedad de saldos de proveedores» a la hora de una corrida y se comparan, por cuenta, el total por pagar y los proveedores con saldo. Las diferencias se explican antes de darlo por bueno (prefijos distintos de los de §14.1, asientos manuales, otras cuentas). Si el informe trae las `2370xxxx` de nómina, esas líneas no entran aquí (§14.1).
+
+## 15. TESORERIA
+
+Aprobado por el usuario el 2026-12-04 (cuentas completas pero cifradas, base `tesoreria_sap` y conexión `tesoreria`) y el 2026-12-11 («Sí, apruebo»: se construye ya, con las cuentas, y queda apagado hasta pasar al VPS). Plan de trabajo: `odd/tasks/tesoreria-beneficiarios.md`.
+
+Los beneficiarios de los pagos de Tesorería y las cuentas bancarias de los proveedores, de `SGX` y `SDC`, más un registro de los cambios de cuenta. Se guarda en `tesoreria_sap` (conexión `tesoreria`, §9). Cada parte tiene su tabla; Tesorería lee solo las vistas de §15.6. Cada fila en MySQL lleva además `empresa` (de la corrida) y `sincronizado_en` (lo pone la API). Única app que lo lee: Tesorería. **El panel y la API de consulta de las apps nunca leen este conjunto.**
+
+### 15.1 Interruptor, corridas y solicitudes
+
+- **Interruptor.** `BASES_SAP_TESORERIA` (§9), **apagado por defecto**, al revés de CUENTAS_POR_PAGAR. Apagado, el robot no extrae, no envía y no compara TESORERIA, y la nocturna queda igual que sin este conjunto.
+- **Solo corridas completas del conjunto.** La `completa` de las 02:00 y las de `solicitud` traen siempre las dos partes, en modo `todo` (§4.1). `fecha_corte`, `ventana_desde` y `ventana_hasta` no aplican: si llegan, 422.
+- **Solicitudes (§7.1).** `TESORERIA` | `null` | `beneficiarios`, `cuentas_bancarias`. Una app pide siempre el conjunto entero: una `parte` distinta de `null` da 422.
+- **Cierre (§4.3).** En una transacción: inserta o actualiza por llave, pone `sincronizado_en`, inactiva lo que no llegó (nunca borra) y escribe el registro de cambios (§15.5). `activas_mysql` son las filas de la empresa con `activo = true`, como en MAESTROS. Una parte con 0 filas no se aplica y la corrida falla. VALIDAR CON EL CATÁLOGO: que las dos empresas tengan cuentas de proveedores en `OCRB`; si una no tiene, se propone una excepción para `cuentas_bancarias`.
+- **Conteo nocturno.** `conteo_sap.<parte>` es el `COUNT(*)` de la misma consulta, en la misma conexión, justo después de extraer. Contar no lee números de cuenta.
+- PENDIENTE (TB-06): cómo responde la API a una corrida de TESORERIA en un servidor que no tiene configurada la conexión `tesoreria` (GoDaddy hoy).
+
+### 15.2 Sin carpeta y sin números en claro
+
+- TESORERIA **no escribe CSV**, ni de beneficiarios ni de cuentas: las cuentas son blanco de fraude y los beneficiarios traen correos personales. No deja nada en `BASES_SAP_CSV_DIR`.
+- El número de cuenta solo existe en la memoria del robot, entre la lectura de SAP y el cifrado (§15.4). Nunca va a un CSV, a un log, a un archivo de estado, a un mensaje de error ni al cuerpo de una petición.
+- Los errores se registran sin valores: solo la clase del error, la parte y el número de fila. Lo mismo el `error` de `fallar` (§4.4).
+- El catálogo y el diagnóstico que corre el coordinador nunca leen números de cuenta (`CLAUDE.md`).
+- `documento`, `tipo_documento` y `correo` son datos personales (Ley 1581 de 2012): ni el robot ni la API escriben sus valores en el log.
+
+### 15.3 `beneficiarios`
+
+Una fila por socio de `OCRD` con `CardType = 'S'`, incluidos los empleados (`CardCode` empieza por `EM`). Llave: `codigo`. Obligatorias en **negrita**.
+
+| Columna | Origen | Tipo |
+|---|---|---|
+| **`codigo`** | `CardCode` | Texto |
+| **`nombre`** | `CardName` | Texto |
+| **`tipo`** | `empleado` si `CardCode` empieza por `EM`; si no, `proveedor` | Texto |
+| `documento` | `LicTradNum` | Texto |
+| `tipo_documento` | `U_HBT_TipDoc`, la misma regla de `clientes` y `proveedores` en MAESTROS (§5.2): el tipo del documento cuyo número va en `documento`, hasta 50 caracteres | Texto |
+| `correo` | Regla de abajo. Solo para `proveedor`; `null` para `empleado` | Texto |
+| **`activo`** | La regla de socios de §5.1: `false` si `validFor = 'N'` o `frozenFor = 'Y'` | Booleano |
+
+**`correo`.**
+
+1. Origen: `OCRD.E_Mail`. Si no deja una dirección válida, el respaldo es `OCPR.E_MailL` del contacto por defecto del socio (`OCPR.CardCode = OCRD.CardCode` y `OCPR.Name = OCRD.CntctPrsn`).
+2. Si el campo trae varias direcciones separadas por `;` o `,`, se toma la primera, sin espacios alrededor.
+3. Es `null` si queda vacía o no es una dirección válida: una sola `@`, algo antes, un dominio con al menos un punto, sin espacios y hasta 254 caracteres. La API valida lo mismo (`null` o una dirección válida, si no 422). Ejemplo inventado: `proveedor@example.com`.
+4. PENDIENTE: el respaldo de `OCPR.E_MailL` queda sujeto al diagnóstico de llenado de la orden 052 (TB-01, solo conteos). Si el diagnóstico no lo justifica, se quita y `correo` sale solo de `OCRD.E_Mail`.
+
+### 15.4 `cuentas_bancarias`
+
+Una fila por cuenta de `OCRB` de un socio de `beneficiarios` (`OCRD.CardType = 'S'`). Las cuentas de los empleados no están en SAP: viven en la nómina. Llave: `codigo_socio` + `id_cuenta`.
+
+Una sola consulta del robot lee `OCRB`, con las columnas una por una. Lee el número y la cuenta por defecto del socio (`OCRD.BankCode` y `OCRD.DflAccount`) solo para cifrar y calcular `por_defecto` en memoria. Obligatorias en **negrita**.
+
+| Columna | Origen | Tipo |
+|---|---|---|
+| **`codigo_socio`** | `OCRB.CardCode` | Texto |
+| **`id_cuenta`** | Columna llave de `OCRB`, estable entre corridas. Nunca el número. VALIDAR CON EL CATÁLOGO (se espera `AbsEntry`) | Entero positivo |
+| **`banco_codigo`** | `OCRB.BankCode` | Texto |
+| `banco_nombre` | `ODSC.BankName` del mismo `BankCode`. VALIDAR CON EL CATÁLOGO si la unión también necesita el país | Texto |
+| `tipo_cuenta` | VALIDAR CON EL CATÁLOGO (un campo de `OCRB` o de usuario de la localización colombiana) | Texto, hasta 50 |
+| **`por_defecto`** | `true` si es la cuenta por defecto del socio: el robot compara en memoria `BankCode` y el número con `OCRD.BankCode` y `OCRD.DflAccount` | Booleano |
+| **`ultimos4`** | Los últimos 4 caracteres del número normalizado | Texto, exactamente 4 dígitos |
+| **`huella`** | Ver abajo | Texto, 64 hexadecimales en minúscula |
+| **`cifrado`** | Ver abajo | Texto, base64 |
+| **`firma`** | Ver abajo | Texto, base64 de 64 bytes |
+| **`version_llave`** | Ver abajo | Entero positivo |
+| **`activo`** | `true` en toda cuenta que está en SAP; la que deja de llegar queda `false` (§4.1). VALIDAR CON EL CATÁLOGO si `OCRB` tiene una bandera propia de cuenta activa | Booleano |
+
+**Número normalizado.** La columna del número en `OCRB` es VALIDAR CON EL CATÁLOGO (se espera `Account`). El robot le quita espacios, guiones y puntos y lo pasa a mayúscula. De ese número salen `numero`, `ultimos4` y `huella`. PENDIENTE: qué hacer con un número que no termina en 4 dígitos. Hasta decidirlo, el robot falla la corrida con la clase del error y el número de fila, sin valores.
+
+**Cifrado y firma**, en la memoria del robot, antes de escribir o enviar nada:
+
+- **`huella`**: HMAC-SHA256 del número normalizado (UTF-8) con la llave de huella del robot, en hexadecimal minúscula. La misma cuenta da la misma huella en cada corrida: es lo que compara el registro de cambios (§15.5). La llave de huella nunca sale del robot. Cambiarla cambia todas las huellas; PENDIENTE (TB-05) su procedimiento, para que no marque todas las cuentas como `cambiada`.
+- **`cifrado`**: base64 estándar, con relleno, de `crypto_box_seal` (libsodium; `SealedBox` de PyNaCl) hacia la llave pública de Tesorería. Lo que se sella es este JSON en UTF-8, sin espacios (valores inventados):
+
+  ```json
+  {"empresa":"SGX","codigo_socio":"PN000000001","id_cuenta":7,"banco_codigo":"07","tipo_cuenta":"ahorros","numero":"000012345678"}
+  ```
+
+  Con `crypto_box_seal` la llave del robot no puede abrir lo que selló: solo Tesorería, con su llave privada. Al abrirlo, Tesorería comprueba que `empresa`, `codigo_socio`, `id_cuenta`, `banco_codigo` y `tipo_cuenta` coinciden con la fila.
+- **`firma`**: base64 de la firma Ed25519 separada (64 bytes) del robot sobre estos bytes:
+
+  ```text
+  UTF-8("{empresa}|{codigo_socio}|{id_cuenta}|{version_llave}|") + los bytes de cifrado (decodificado del base64)
+  ```
+
+  `id_cuenta` y `version_llave` van en decimal, sin ceros a la izquierda. La firma **nunca cubre el número en claro**: un número de cuenta es tan corto que se podría adivinar contra la firma. Tesorería verifica la firma con la llave pública del robot antes de abrir `cifrado` (su tarea T1). La API no tiene llaves y no la verifica.
+- **`version_llave`**: la versión del juego de llaves con que se selló y firmó (la pública de Tesorería y la de firma del robot). Sube en 1 al rotar cualquiera de las dos. PENDIENTE (TB-05 y T1 de Tesorería): cómo se rotan y cómo recibe Tesorería la llave pública de firma.
+- **Llaves.** El robot las lee de archivos fuera del repo, nunca del repo ni de una variable con la llave en texto. PENDIENTE (TB-05): los nombres de las variables con sus rutas, que se agregan a §9.
+
+**Validación de la API.** 422 como en §4.2, con la fila y la columna en `errors` y **nunca el valor** en el mensaje, si:
+
+- `ultimos4` no son exactamente 4 dígitos;
+- `huella` no son 64 hexadecimales en minúscula;
+- `cifrado` no es base64 válido o, decodificado, tiene menos de 49 bytes (48 del sobre más el contenido);
+- `firma` no es base64 de exactamente 64 bytes;
+- `version_llave` no es un entero positivo;
+- **número en claro:** `cifrado` o cualquier otra columna de texto de la fila parece un número de cuenta, es decir, trae solo dígitos, espacios o guiones y tiene 6 dígitos o más. Esta regla aplica a `cuentas_bancarias`, no a `beneficiarios`, donde `documento` sí es un número.
+
+### 15.5 Registro de cambios: `cuentas_bancarias_cambios`
+
+Lo lleva la API, no el robot. Al aplicar cada corrida bien cerrada, compara por (`empresa`, `codigo_socio`, `id_cuenta`) la `huella` y el estado de antes con lo que llegó, y agrega una fila por cuenta que cambió:
+
+| `tipo_cambio` | Cuándo |
+|---|---|
+| `nueva` | La cuenta no existía en MySQL |
+| `cambiada` | Existía y llegó con otra `huella`, también si estaba inactiva y vuelve con otro número |
+| `reactivada` | Estaba inactiva y vuelve con la misma `huella` |
+| `inactivada` | Estaba activa y no llegó en la corrida, o llegó con `activo = false` |
+
+Columnas:
+
+- `id`: entero creciente, único y estable, que nunca se reutiliza. Tesorería lo usa para saber qué cambios ya leyó.
+- `empresa`, `sap_card_code` (el `codigo_socio`) e `id_cuenta`.
+- `tipo_cambio`.
+- `ultimos4_antes` (`null` en `nueva`), `ultimos4_despues` (`null` en `inactivada`) y `banco_codigo` (el de después; en `inactivada`, el último conocido).
+- `detectado_en`: el `aplicada_en` de la corrida (§4.3).
+- `cambiado_en_sap`: `null`. PENDIENTE: todavía no hay una fuente confiable de la hora del cambio en SAP.
+
+Reglas:
+
+- **Solo se inserta.** La app nunca actualiza ni borra filas de esta tabla, y la purga de §15.7 no la toca.
+- Una cuenta que cambia da exactamente una fila por corrida.
+- Solo se compara la `huella`: un cambio de banco o de tipo de cuenta con el mismo número no da fila. PENDIENTE (Tesorería): si también debe registrarse.
+- PENDIENTE (Tesorería): si la primera carga de cada empresa registra todas sus cuentas como `nueva` o no registra ninguna.
+
+### 15.6 Vistas y permisos
+
+| Vista | Qué trae |
+|---|---|
+| `v_beneficiarios` | `empresa`, las columnas de §15.3 y `sincronizado_en` |
+| `v_cuentas_bancarias` | `empresa`, todas las columnas de §15.4 **menos `huella`**, y `sincronizado_en` |
+| `v_cuentas_bancarias_cambios` | Todas las columnas de §15.5 |
+
+- En el VPS, cada vista se da con `GRANT SELECT`, una por una, al usuario de solo lectura de Tesorería. Nunca permiso sobre la base entera ni sobre las tablas, y ninguna otra app ni agente recibe permiso en `tesoreria_sap`.
+- Mientras la app siga en GoDaddy, donde cPanel da permisos por base y no se podrían aislar estas vistas, el conjunto queda apagado.
+- Una prueba de arquitectura comprueba que el panel y la API de consulta de las apps no leen este conjunto (TB-08).
+
+### 15.7 Retención
+
+30 días después de que una cuenta o su socio quedan inactivos, la API pone `cifrado` y `firma` en `null`. La fila, `huella`, `ultimos4` y el registro de cambios se quedan. Si la cuenta vuelve a estar activa, la siguiente corrida trae `cifrado` y `firma` de nuevo.
+
+### 15.8 Totales y comparación (§13.2)
+
+En `TESORERIA`, sin `desde` ni `hasta`, dos grupos en este orden: `beneficiarios` y `cuentas_bancarias`.
+
+- `filas` son las filas de la empresa con `activo = true`. `sumas` y `nulos` van vacíos, `{}`.
+- Además, solo en TESORERIA, cada grupo trae `huellas`: `{}` en `beneficiarios` y `{"cuentas": "<agregado>"}` en `cuentas_bancarias`.
+- **Agregado.** Las líneas `codigo_socio|id_cuenta|huella` de las cuentas activas de la empresa, ordenadas por bytes de menor a mayor y unidas por `\n`, sin salto final. Se calcula su SHA-256 en hexadecimal minúscula y se envían los primeros 32 caracteres, que caben en los 40 de §13.3. Sin cuentas activas, el agregado es `e3b0c44298fc1c149afbf4c8996fb924` (el SHA-256 de la cadena vacía).
+
+```json
+{"conjunto": "TESORERIA", "empresa": "SGX", "grupos": [{"clave": "beneficiarios", "filas": 1500, "sumas": {}, "nulos": {}, "huellas": {}}, {"clave": "cuentas_bancarias", "filas": 900, "sumas": {}, "nulos": {}, "huellas": {"cuentas": "0123456789abcdef0123456789abcdef"}}]}
+```
+
+(Cifras y agregado inventados.)
+
+- El robot saca el mismo agregado de SAP con las huellas que acaba de calcular, con la misma consulta única de cuentas. Nunca viajan números, `ultimos4` ni huellas sueltas: solo conteos y el agregado.
+- **Regla para cuadrar**: la de §13.2, y además `huellas.cuentas` igual como texto. Si no cuadra, la diferencia va con `campo` = `huellas.cuentas` (§13.3).
+- El robot compara después de cada corrida `completa` bien cerrada y con `--comparar --conjunto TESORERIA`, solo si `BASES_SAP_TESORERIA` está encendido.
+
+### 15.9 Validación con SAP (antes de encenderlo)
+
+- **Columnas de `OCRB`, sin leer números.** El coordinador confirma con el catálogo, o con un modo de solo lectura que liste los nombres y tipos de las columnas, nunca sus valores:
+  - la columna de `id_cuenta`, con un conteo por empresa: `COUNT(*)` igual a `COUNT(DISTINCT <columna>)`;
+  - la columna de `tipo_cuenta`;
+  - la columna del número;
+  - la unión con `ODSC` para `banco_nombre`;
+  - si `OCRB` tiene bandera de cuenta activa;
+  - que las dos empresas tengan cuentas de proveedores.
+
+  Ni el catálogo ni el diagnóstico seleccionan la columna del número.
+- **Correo.** El diagnóstico de llenado de la orden 052 (TB-01, solo conteos) decide si queda el respaldo de `OCPR.E_MailL` (§15.3).
+- **Con fakes, antes del primer número real:**
+  - un número inventado (`000012345678`) no aparece en ningún CSV, log, archivo de estado ni cuerpo de petición (TB-05);
+  - la API rechaza con 422 un número en claro (TB-06);
+  - una cuenta cambiada agrega exactamente una fila de cambio (TB-07).
+- **`--comparar --conjunto TESORERIA`** cuadra en las dos empresas.
+- Antes del primer número real, el usuario hace sus pasos U2, U3, U5, U7 y U12 de `odd/tasks/tesoreria-beneficiarios.md`.
