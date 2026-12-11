@@ -33,8 +33,14 @@ lista los textos de unidad de medida (unitMsr) de las líneas de facturas y nota
 (SOCIO_D1) desde DESDE_D1, con cuántas líneas trae cada uno (unidades_d1, las dos empresas), y en
 Derivados las series de las entregas de esa ventana con cuántas son base de facturas de D1
 (entregas_series) y cuántos números de entrega se repiten entre series (entregas_repetidas); solo
-conteos, textos de unidad y nombres de serie. En Segurex (la empresa de PRODUCCION) cuenta además cómo se fechan las
-entradas de producto terminado de los últimos 30 días
+conteos, textos de unidad y nombres de serie. Para el maestro de beneficiarios de Tesorería (orden
+20261211-bases-sap-052, tarea TB-01) cuenta, en todos los proveedores sin EM y en los activos, cuántos
+tienen correo en OCRD.E_Mail, si parece válido o trae varios, cuántos solo lo tienen en su contacto
+por defecto (OCPR.E_MailL), cuántos no tienen ninguno y, para comparar, cuántos tienen el correo de
+factura electrónica (U_HBT_MailRecep_FE; si el campo no existe en la empresa, la consulta se repite
+con esa columna en NULL y el log lo dice) (correos_proveedores); solo conteos. En Segurex (la
+empresa de PRODUCCION) cuenta además cómo se fechan las entradas de producto terminado de los
+últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
 las mismas entradas, si otra fecha (TaxDate o los reportes de tiempo de BEAS_ARBZEIT)
 guarda el día real del trabajo frente al DocDate (produccion_fecha_real); solo conteos,
@@ -69,6 +75,9 @@ se repite la consulta, basta con volver a correr el diagnóstico.
     _DIAGNOSTICO\\<EMPRESA>\\pais_origen\\aaaa-mm-dd_hhmm.csv
         articulos_activos;con_pais;sin_pais;paises_distintos
     _DIAGNOSTICO\\<EMPRESA>\\unidades_d1\\aaaa-mm-dd_hhmm.csv       unidad_medida;lineas
+    _DIAGNOSTICO\\<EMPRESA>\\correos_proveedores\\aaaa-mm-dd_hhmm.csv
+        alcance;proveedores;con_correo;con_correo_valido;con_varios;solo_contacto;con_correo_fe;
+        sin_ninguno
     _DIAGNOSTICO\\SDC\\entregas_series\\aaaa-mm-dd_hhmm.csv         serie;nombre_serie;entregas;entregas_d1
     _DIAGNOSTICO\\SDC\\entregas_repetidas\\aaaa-mm-dd_hhmm.csv      alcance;numeros_repetidos
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
@@ -148,6 +157,15 @@ ALCANCES_REPETIDAS = ("todas", "d1")
 EMPRESAS_ENTREGAS = ("SDC",)
 UNIDADES_D1 = "unidades_d1"
 CONSULTA_UNIDADES_D1 = "diagnostico/unidades_d1.sql"
+CORREOS_PROVEEDORES = "correos_proveedores"
+CONSULTA_CORREOS_PROVEEDORES = "diagnostico/correos_proveedores.sql"
+# Alcances de correos_proveedores.sql, en el orden del log.
+ALCANCES_CORREOS = ("todos", "activos")
+# Campo de usuario del correo de factura electrónica: puede no existir en una empresa. Su columna
+# va marcada (-- @correo_fe) para que sql_sin_correo_fe la cambie por NULL.
+CAMPO_CORREO_FE = "U_HBT_MailRecep_FE"
+COLUMNA_CORREO_FE = "con_correo_fe"
+_RE_CORREO_FE = re.compile(r'^([ \t]*)(?!--)\S[^\n]*?([ \t]+AS[ \t]+"[^"]+")(?=[^\n]*--[ \t]*@correo_fe\b)', re.M)
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -172,6 +190,15 @@ def sql_d1(sql: str) -> str:
     sql, fechas = _RE_DESDE_D1.subn(f"'{DESDE_D1.isoformat()}'", sql)
     if not socios or not fechas:
         raise ValueError("La consulta de D1 no trae los marcadores -- @socio_d1 y -- @desde_d1.")
+    return sql
+
+
+def sql_sin_correo_fe(sql: str) -> str:
+    """La consulta con NULL en lugar de cada columna marcada -- @correo_fe. Falla si no trae la
+    marca o si CAMPO_CORREO_FE sigue en el código: así la repetición nunca lo vuelve a pedir."""
+    sql, marcadas = _RE_CORREO_FE.subn(r"\1NULL\2", sql)
+    if not marcadas or CAMPO_CORREO_FE in re.sub(r"--[^\n]*", "", sql):
+        raise ValueError(f"La consulta no trae {CAMPO_CORREO_FE} solo en columnas marcadas -- @correo_fe.")
     return sql
 
 
@@ -239,6 +266,12 @@ class Diagnostico:
     entregas_repetidas: dict[str, dict[str, int]] = field(default_factory=dict)
     # Empresa -> (texto de unidad, líneas) de unidades_d1, de más a menos líneas (si salió bien).
     unidades_d1: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
+    # Empresa -> alcance -> columna -> conteo de correos_proveedores (con_correo_fe None si el
+    # campo no se pudo leer) (si salió bien).
+    correos_proveedores: dict[str, dict[str, dict[str, int | None]]] = field(default_factory=dict)
+    # Empresa -> error de la consulta con CAMPO_CORREO_FE, si se repitió sin él. Texto completo
+    # del driver, como en _fallo: solo va al log local, nunca al resumen.
+    sin_correo_fe: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -283,6 +316,7 @@ class Diagnostico:
         self._leer_configuracion_pagos(conn, empresa, esquema_db)
         self._leer_pais_origen(conn, empresa, esquema_db)
         self._leer_unidades_d1(conn, empresa, esquema_db)
+        self._leer_correos_proveedores(conn, empresa, esquema_db)
         if empresa in EMPRESAS_ENTREGAS:
             self._leer_entregas(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
@@ -423,6 +457,34 @@ class Diagnostico:
             self.unidades_d1[empresa] = [(texto_crudo(f[unidad]), int(f[lineas])) for f in datos]
 
         self._leer_conteos(conn, empresa, esquema_db, UNIDADES_D1, CONSULTA_UNIDADES_D1, unidades, sql_d1)
+
+    def _leer_correos_proveedores(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántos proveedores tienen correo en OCRD.E_Mail o en su contacto por defecto (orden
+        20261211-bases-sap-052, tarea TB-01). Si la consulta falla tal cual y sale con
+        CAMPO_CORREO_FE en NULL (sql_sin_correo_fe), el que faltaba era ese campo: con_correo_fe
+        queda en None y el log lo dice. Si falla también así, ese es el error de la parte."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", CORREOS_PROVEEDORES)
+        self.partes.append(p)
+        etiqueta = f"{empresa} {CORREOS_PROVEEDORES}"
+        try:
+            sql = consultas.leer(CONSULTA_CORREOS_PROVEEDORES, esquema_db)
+            try:
+                columnas, datos = hana.ejecutar(conn, sql, etiqueta, esquema_db)
+            except Exception as exc:
+                columnas, datos = hana.ejecutar(conn, sql_sin_correo_fe(sql), f"{etiqueta} sin {CAMPO_CORREO_FE}",
+                                                esquema_db)
+                self.sin_correo_fe[empresa] = str(exc)
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            alcance = columnas.index("alcance")
+            self.correos_proveedores[empresa] = {
+                str(f[alcance]): {
+                    c: None if v is None and c == COLUMNA_CORREO_FE else int(v)
+                    for c, v in zip(columnas, f) if c != "alcance"
+                }
+                for f in datos
+            }
+        except Exception as exc:
+            self._fallo(p, exc)
 
     def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
@@ -607,6 +669,7 @@ class Diagnostico:
                 )
             self._mostrar_entregas(empresa)
             self._mostrar_unidades_d1(empresa)
+            self._mostrar_correos_proveedores(empresa)
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
@@ -706,6 +769,27 @@ class Diagnostico:
             "Unidades de medida de D1 %s (%s, unitMsr de facturas y notas crédito desde %s): %d textos, "
             "%d líneas (%s).", empresa, SOCIO_D1, DESDE_D1.isoformat(), len(unidades),
             sum(n for _, n in unidades), ", ".join(f"{u!r}={n}" for u, n in unidades),
+        )
+
+    def _mostrar_correos_proveedores(self, empresa: str) -> None:
+        """Los conteos de correos por alcance; si CAMPO_CORREO_FE no se pudo leer, un aviso con
+        el error de HANA, que va al log local como en _fallo."""
+        por_alcance = self.correos_proveedores.get(empresa)
+        if por_alcance is None:
+            return
+        if empresa in self.sin_correo_fe:
+            log.warning(
+                "Correos de proveedores %s: no se pudo leer %s (¿no existe en la empresa?); la consulta se "
+                "repitió sin él y %s=null. Error de la consulta con el campo: %s",
+                empresa, CAMPO_CORREO_FE, COLUMNA_CORREO_FE, self.sin_correo_fe[empresa],
+            )
+        log.info(
+            "Correos de proveedores %s (proveedores sin EM; OCRD.E_Mail y, si está vacío, el E_MailL del "
+            "contacto por defecto; %s = %s, solo para comparar): %s.", empresa, COLUMNA_CORREO_FE, CAMPO_CORREO_FE,
+            "; ".join(
+                f"{a}: " + ", ".join(f"{c}={'null' if n is None else n}" for c, n in por_alcance[a].items())
+                for a in ALCANCES_CORREOS if a in por_alcance
+            ) or "sin filas",
         )
 
     @staticmethod

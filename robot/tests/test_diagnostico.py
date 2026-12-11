@@ -44,8 +44,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
-              "pais_origen", "unidades_d1", "entregas_series", "entregas_repetidas", "produccion_fechas",
-              "produccion_fecha_real"]
+              "pais_origen", "unidades_d1", "correos_proveedores", "entregas_series", "entregas_repetidas",
+              "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     # Las series de las entregas de D1 son solo de SDC (orden 20261211-bases-sap-050).
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
@@ -1649,3 +1649,189 @@ def test_unidades_d1_en_sqlite_sin_lineas_de_d1_no_trae_filas():
     con.execute('DELETE FROM "OINV" WHERE "CardCode" = \'CN1046AS\'')
     con.execute('DELETE FROM "ORIN" WHERE "CardCode" = \'CN1046AS\'')
     assert _correr_sqlite(con, SQL_UNIDADES_D1) == []
+
+
+# --- Correos de los proveedores (orden 20261211-bases-sap-052, tarea TB-01) -------------------
+# Cuántos proveedores tienen correo en OCRD.E_Mail o en el contacto por defecto (OCPR.E_MailL),
+# para el maestro de beneficiarios de Tesorería. Solo conteos, en las dos empresas.
+
+CORREOS = "diagnostico/correos_proveedores"
+SQL_CORREOS = CONSULTAS / "correos_proveedores.sql"
+COLUMNAS_CORREOS = ["alcance", "proveedores", "con_correo", "con_correo_valido", "con_varios",
+                    "solo_contacto", "con_correo_fe", "sin_ninguno"]
+CONTEXTO_CORREOS = ("proveedores sin EM; OCRD.E_Mail y, si está vacío, el E_MailL del contacto por defecto; "
+                    "con_correo_fe = U_HBT_MailRecep_FE, solo para comparar")
+
+
+def test_correos_proveedores_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CORREOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "correos_proveedores" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_CORREOS), "todos;40;30;27;3;4;25;6", "activos;32;26;24;2;3;22;3"]
+        f = _fila(_resumen(e), empresa, "correos_proveedores")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "2", "", "")
+    assert _lineas_con(caplog, "Correos de proveedores") == [
+        f"Correos de proveedores {empresa} ({CONTEXTO_CORREOS}): "
+        "todos: proveedores=40, con_correo=30, con_correo_valido=27, con_varios=3, solo_contacto=4, "
+        "con_correo_fe=25, sin_ninguno=6; "
+        "activos: proveedores=32, con_correo=26, con_correo_valido=24, con_varios=2, solo_contacto=3, "
+        "con_correo_fe=22, sin_ninguno=3."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_correos_proveedores_sin_el_campo_de_fe_sale_con_null_y_lo_dice_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.campos_que_faltan[("SGX", CORREOS)] = {"U_HBT_MailRecep_FE"}
+    _, fallos = _correr(e)
+    assert fallos == []
+    # SGX: la consulta tal cual falla y se repite sin el campo; SDC lo tiene y corre una vez.
+    sgx = e.hana.de("SGX", parte=CORREOS)
+    assert len(sgx) == 2
+    assert '"U_HBT_MailRecep_FE"' in sgx[0].sql
+    assert '"U_HBT_MailRecep_FE"' not in re.sub(r"--[^\n]*", "", sgx[1].sql)
+    assert len(e.hana.de("SDC", parte=CORREOS)) == 1
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SGX" / "correos_proveedores" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+        ";".join(COLUMNAS_CORREOS), "todos;40;30;27;3;4;;6", "activos;32;26;24;2;3;;3"]
+    assert _fila(_resumen(e), "SGX", "correos_proveedores")["error"] == ""
+    [sgx_linea, sdc_linea] = [t for t in _lineas_con(caplog, "Correos de proveedores") if "(proveedores sin EM;" in t]
+    assert "con_correo_fe=null" in sgx_linea and "con_correo_fe=null" not in sdc_linea
+    [aviso] = _lineas_con(caplog, "Correos de proveedores SGX: no se pudo leer U_HBT_MailRecep_FE")
+    assert "con_correo_fe=null" in aviso and "invalid column name" in aviso
+    revisar_fases(e.linea)
+
+
+def test_correos_proveedores_que_falla_tambien_sin_el_campo_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CORREOS))
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX correos_proveedores")]
+    assert len(e.hana.de("SGX", parte=CORREOS)) == 2
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "correos_proveedores")["filas"] == ""
+    for parte in ("pais_origen", "unidades_d1", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Correos de proveedores")
+
+
+def test_correos_proveedores_con_un_conteo_que_no_es_numero_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][CORREOS][0]["con_varios"] = "no-es-numero"
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC correos_proveedores")]
+    # Un dato malo no es un campo que falta: no se repite la consulta.
+    assert len(e.hana.de("SDC", parte=CORREOS)) == 1
+    assert not _lineas_con(caplog, "Correos de proveedores")
+
+
+def test_correos_proveedores_solo_trae_conteos():
+    texto = SQL_CORREOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    for nombre in ("E_Mail", "E_MailL", "CntctPrsn", "U_HBT_MailRecep_FE", "activos"):
+        assert nombre in encabezado, nombre
+    codigo, afuera = _afuera(SQL_CORREOS)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_CORREOS
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    # Salvo el alcance, cada columna es un conteo: ningún correo, nombre ni código sale como valor.
+    [alcance, *conteos] = _elementos(afuera)
+    assert alcance == 'A."alcance" AS "alcance"'
+    assert all(c.startswith("COUNT(") for c in conteos), conteos
+    # Proveedores sin los empleados (EM), y el contacto por defecto por CardCode y CntctPrsn.
+    assert "\"CardType\" = 'S'" in codigo and "NOT LIKE 'EM%'" in codigo
+    assert '"OCPR"' in codigo and '"CntctPrsn"' in codigo
+    for prohibida in ('"CardName"', '"Phone1"', '"LicTradNum"'):
+        assert prohibida not in codigo, prohibida
+    # Una sola línea marcada, la de con_correo_fe, y es la única que nombra el campo de FE.
+    marcadas = [linea for linea in texto.splitlines() if re.search(r"--\s*@correo_fe\b", linea)]
+    assert len(marcadas) == 1 and 'AS "con_correo_fe"' in marcadas[0]
+    assert [linea for linea in codigo.splitlines() if "U_HBT_MailRecep_FE" in linea] == [
+        re.sub(r"--[^\n]*", "", marcadas[0])]
+
+
+def test_sql_sin_correo_fe_cambia_la_columna_marcada_por_null():
+    texto = SQL_CORREOS.read_text(encoding="utf-8")
+    sin_fe = diagnostico.sql_sin_correo_fe(texto)
+    assert "U_HBT_MailRecep_FE" not in re.sub(r"--[^\n]*", "", sin_fe)
+    assert re.search(r'^\s*NULL\s+AS\s+"con_correo_fe",\s*--\s*@correo_fe\b', sin_fe, re.M)
+    # Lo demás queda igual.
+    assert [l for l in sin_fe.splitlines() if "@correo_fe" not in l] == [
+        l for l in texto.splitlines() if "@correo_fe" not in l]
+
+
+def test_sql_sin_correo_fe_falla_sin_la_marca():
+    with pytest.raises(ValueError):
+        diagnostico.sql_sin_correo_fe('SELECT COUNT(*) AS "proveedores" FROM "OCRD" T0')
+
+
+def _sqlite_correos(con_campo_fe: bool = True) -> sqlite3.Connection:
+    """Proveedores, correos y contactos inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.execute('CREATE TABLE "DUMMY" ("DUMMY" TEXT)')
+    con.execute("INSERT INTO \"DUMMY\" VALUES ('X')")
+    fe = ', "U_HBT_MailRecep_FE" TEXT' if con_campo_fe else ""
+    con.execute(f'CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT, '
+                f'"E_Mail" TEXT, "CntctPrsn" TEXT{fe})')
+    con.execute('CREATE TABLE "OCPR" ("CardCode" TEXT, "Name" TEXT, "E_MailL" TEXT)')
+    proveedores = [
+        # CardCode, CardType, validFor, frozenFor, E_Mail, CntctPrsn, FE
+        ("PN1", "S", "Y", "N", "a@b.co", "Ana", "fe@b.co"),         # válido
+        ("PN2", "S", "Y", "N", " x@y.com ", None, None),            # válido con espacios
+        ("PN3", "S", "Y", "N", "a@b.co;c@d.co", "Luis", "  "),      # varios: no válido
+        ("PN4", "S", "Y", "N", "a@b.co, c@d.co", None, None),       # varios con coma
+        ("PN5", "S", "Y", "N", "sin-arroba", None, "fe@x.co"),      # con correo, no válido
+        ("PN6", "S", "Y", "N", "a@bco", None, None),                # sin punto después de la @
+        ("PN7", "S", "Y", "N", "   ", "Eva", None),                 # vacío: solo contacto
+        ("PN8", "S", "Y", "N", None, "Eva", None),                  # contacto con correo vacío: ninguno
+        ("PI1", "S", "N", "N", None, "Pía", "fe@z.co"),              # inactivo, solo contacto
+        ("PI2", "S", "Y", "Y", None, "Otro", None),                 # congelado, contacto que no existe
+        ("PI3", "S", None, None, None, None, None),                 # sin marcas: activo, ninguno
+        ("EM1", "S", "Y", "N", "e@m.co", None, None),               # empleado: no cuenta
+        ("C1", "C", "Y", "N", "c@l.co", None, None),                # cliente: no cuenta
+    ]
+    columnas = 7 if con_campo_fe else 6
+    con.executemany(f'INSERT INTO "OCRD" VALUES ({", ".join("?" * columnas)})',
+                    [p[:columnas] for p in proveedores])
+    con.executemany('INSERT INTO "OCPR" VALUES (?, ?, ?)', [
+        ("PN1", "Ana", "ana@b.co"),
+        ("PN7", "Eva", "eva@b.co"),
+        ("PN7", "Eva", "eva2@b.co"),   # nombre repetido: el proveedor cuenta una vez
+        ("PN7", "Otra", "otra@b.co"),  # no es el contacto por defecto
+        ("PN8", "Eva", "  "),
+        ("PN8", "Otra", "otra@b.co"),  # no es el contacto por defecto
+        ("PI1", "Pía", "pia@b.co"),
+        ("PN2", "Ana", "ana@b.co"),    # PN2 no tiene contacto por defecto
+    ])
+    return con
+
+
+def test_correos_proveedores_en_sqlite_cuenta_cada_caso_por_alcance():
+    filas = _sqlite_correos().execute(SQL_CORREOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        # alcance, proveedores, con_correo, valido, varios, solo_contacto, fe, sin_ninguno
+        ("todos", 11, 6, 2, 2, 2, 3, 3),
+        ("activos", 9, 6, 2, 2, 1, 2, 2),
+    ]
+
+
+def test_correos_proveedores_en_sqlite_sin_el_campo_de_fe_da_null():
+    sql = diagnostico.sql_sin_correo_fe(SQL_CORREOS.read_text(encoding="utf-8"))
+    filas = _sqlite_correos(con_campo_fe=False).execute(sql).fetchall()
+    assert filas == [("todos", 11, 6, 2, 2, 2, None, 3), ("activos", 9, 6, 2, 2, 1, None, 2)]
+
+
+def test_correos_proveedores_en_sqlite_sin_proveedores_da_las_dos_filas_en_cero():
+    con = _sqlite_correos()
+    con.execute('DELETE FROM "OCRD"')
+    assert con.execute(SQL_CORREOS.read_text(encoding="utf-8")).fetchall() == [
+        ("todos", 0, 0, 0, 0, 0, 0, 0), ("activos", 0, 0, 0, 0, 0, 0, 0)]

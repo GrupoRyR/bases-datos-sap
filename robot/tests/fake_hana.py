@@ -38,6 +38,11 @@ se aplica el envoltorio de los registros de archivo.py:
 - `X."<col>" >= ? AND X."<col>" < ?`  -> filas con desde <= col < hasta;
 - `X."<col>" < ?`                     -> filas con col < hasta.
 
+Una columna marcada (`-- @marca`) que el robot cambia por `NULL AS "<etiqueta>"`
+(diagnostico.sql_sin_correo_fe) se reconoce con la línea del archivo de vuelta, y esa etiqueta
+sale en None. `HanaFalsa.campos_que_faltan[(empresa, clave)]` simula campos que no existen en
+la empresa: una consulta que los nombra falla como en HANA (invalid column name).
+
 Un SELECT armado por el robot para una tabla @HBT_* se reconoce por su FROM y
 devuelve solo las columnas que pide (clave = nombre de la tabla).
 
@@ -92,6 +97,9 @@ OTRAS_CARPETAS = ("archivo", "catalogo", "diagnostico")
 _RE_HBT = re.compile(r'FROM "(@HBT\w*)" T0')
 _RE_REGISTRO_DESDE = re.compile(r'X\."([^"]+)" >= \? AND X\."\1" < \?')
 _RE_REGISTRO_HASTA = re.compile(r'X\."([^"]+)" < \?')
+# Una columna marcada (-- @marca) cambiada por NULL, y cualquier línea con una etiqueta y una marca.
+_RE_NULO_MARCADO = re.compile(r'^[ \t]*NULL[ \t]+AS[ \t]+"([^"]+)"[^\n]*--[ \t]*@(\w+)\b[^\n]*$', re.M)
+_RE_ETIQUETA_MARCADA = re.compile(r'^[^\n]*\bAS[ \t]+"([^"]+)"[^\n]*--[ \t]*@(\w+)\b[^\n]*$', re.M)
 _RE_LISTA_PRECIOS = re.compile(r'X\."lista_codigo" = (\d+)')
 # CUENTAS_POR_PAGAR (consultas.sql_cxp): las cuentas de la empresa y los asientos excluidos.
 _RE_CUENTAS_CXP = re.compile(r'X\."Cuenta visible" IN \(([^)]*)\)')
@@ -248,6 +256,12 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
         "diagnostico/unidades_d1": [
             {"unidad_medida": "Caja", "lineas": 80}, {"unidad_medida": "UND", "lineas": 15},
             {"unidad_medida": None, "lineas": 2},
+        ],
+        # Correos de los proveedores (orden 20261211-bases-sap-052): conteos inventados.
+        "diagnostico/correos_proveedores": [
+            dict(zip(("alcance", "proveedores", "con_correo", "con_correo_valido", "con_varios",
+                      "solo_contacto", "con_correo_fe", "sin_ninguno"), f))
+            for f in (("todos", 40, 30, 27, 3, 4, 25, 6), ("activos", 32, 26, 24, 2, 3, 22, 3))
         ],
         # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
         "diagnostico/ventas_vs_contabilidad": [
@@ -466,10 +480,13 @@ class _Cursor:
         # se reconoce el archivo con el filtro de vuelta como lo trae.
         prefijos_cxp = _RE_PREFIJOS_CXP.search(sql)
         original = _RE_PREFIJOS_CXP.sub(lambda _: _PREFIJOS_DEL_ARCHIVO, original)
+        # Columnas marcadas que el robot cambió por NULL: la línea del archivo, de vuelta.
+        nulas = tuple(m.group(1) for m in _RE_NULO_MARCADO.finditer(sql))
+        original = _RE_NULO_MARCADO.sub(lambda m: h.lineas_marcadas[(m.group(1), m.group(2))], original)
         parte = h.identificar(original, self.esquema, self.empresa)
         params = tuple(params or ())
         if parte not in esquema.PARTES:
-            self._otra(sql, parte, params)
+            self._otra(sql, parte, params, nulas)
             return
         proyeccion = _RE_PROYECCION.match(sql.lstrip())
         if sql.lstrip().upper().startswith("SELECT COUNT(*)"):
@@ -544,7 +561,7 @@ class _Cursor:
         self.description = [("ADD_DAYS(CURRENT_DATE,-6-DAYOFMONTH(CURRENT_DATE))",)]
         self._filas = [(dia,)]
 
-    def _otra(self, sql: str, clave: str, params: tuple) -> None:
+    def _otra(self, sql: str, clave: str, params: tuple, nulas: tuple[str, ...] = ()) -> None:
         """Consultas del archivo, del catálogo, del diagnóstico y de tablas @HBT_*."""
         h = self.hana
         desde = _RE_REGISTRO_DESDE.search(sql)
@@ -554,7 +571,11 @@ class _Cursor:
         h.linea.append(("hana", "consulta", self.empresa, clave, tipo))
         if (self.empresa, clave) in h.partes_que_fallan:
             raise RuntimeError(h.texto_de_falla)
-        filas = list(h.archivo.get(self.empresa, {}).get(clave, []))
+        codigo = re.sub(r"--[^\n]*", "", sql)
+        for campo in sorted(h.campos_que_faltan.get((self.empresa, clave), set())):
+            if f'"{campo}"' in codigo:
+                raise RuntimeError(f"invalid column name: {campo}")
+        filas = [{**f, **dict.fromkeys(nulas)} for f in h.archivo.get(self.empresa, {}).get(clave, [])]
         if desde:
             col = desde.group(1)
             filas = [f for f in filas if col in f and params[0] <= f[col] < params[1]]
@@ -595,6 +616,8 @@ class HanaFalsa:
     texto_de_falla: str = "falla simulada de la consulta"  # texto del driver en una falla
     columnas_que_faltan: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     archivo: dict[str, dict[str, list[dict]]] = field(default_factory=dict)  # empresa -> clave -> filas
+    # (empresa, clave del archivo) -> campos de SAP que no existen en esa empresa.
+    campos_que_faltan: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     _textos: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     _otras: dict[str, str] = field(default_factory=dict)
     ventanas: dict[str, list[date]] = field(default_factory=dict)  # empresa -> días, en orden
@@ -610,6 +633,14 @@ class HanaFalsa:
                     clave = ruta.relative_to(QUERIES).with_suffix("").as_posix()
                     self._otras[clave] = consultas.leer(f"{clave}.sql", "")
         return self._otras
+
+    @property
+    def lineas_marcadas(self) -> dict[tuple[str, str], str]:
+        """(etiqueta, marca) -> la línea del archivo que la trae, de todas las consultas."""
+        return {
+            (m.group(1), m.group(2)): m.group(0)
+            for texto in self.otras.values() for m in _RE_ETIQUETA_MARCADA.finditer(texto)
+        }
 
     @contextmanager
     def conectar(self, cfg_hana: HanaConfig, empresa: EmpresaHana) -> Iterator[ConexionFalsa]:
