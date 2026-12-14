@@ -57,8 +57,8 @@ Sources:
 | ID | Task | Zone / route | Status |
 |---|---|---|---|
 | TB-01 | Robot read-only diagnostic: email fill rates for suppliers (`E_Mail`, default contact `E_MailL`, both empty), counts only | Robot agent | done: PR #149 (b01182e), run 2026-12-11 13:46 |
-| TB-02 | Base: `tesoreria` connection with its own user variables. Rule changes in `CLAUDE.md`, plan §5 and contract §14.1 that allow `OCRB` only in this dataset, only encrypted | Coordinator, user's yes | pending |
-| TB-03 | Contract: new dataset `TESORERIA` in `docs/contrato-robot.md` (beneficiaries, accounts, changes), and the `bases-tesoreria` hub contract v1 with `contract_notice` | Coordinator | pending |
+| TB-02 | Base: `tesoreria` connection with its own user variables. Rule changes in `CLAUDE.md`, plan §5 and contract §14.1 that allow `OCRB` only in this dataset, only encrypted | Coordinator, user's yes | done (PR #148, f7f144d) |
+| TB-03 | Contract: new dataset `TESORERIA` in `docs/contrato-robot.md` (beneficiaries, accounts, changes), and the `bases-tesoreria` hub contract v1 with `contract_notice` | Coordinator | in progress: repo contract §15 done (PR #148); hub contract pending |
 | TB-04 | Robot: beneficiaries query and batch, with supplier email (choice from TB-01), behind `BASES_SAP_TESORERIA` | Robot agent | pending |
 | TB-05 | Robot: accounts query (`OCRB`), sealed box plus Ed25519 signature plus `ultimos4` plus HMAC fingerprint, in memory. No CSV. Keys read from files. Invented-number leak test (CSV, log, state, body). PyNaCl with hashes | Robot agent, security review | pending |
 | TB-06 | Sap: migrations on `tesoreria` (prefix `2026_11_02_`), apply endpoints, `v_beneficiarios`, `v_cuentas_bancarias`, rejection of plaintext numbers (422) | Datos y API agent | pending |
@@ -98,3 +98,4 @@ Sources:
 
 - 2026-12-11: task document created. Email candidates found in the catalog. Waiting for TB-01 and the user's yes on TB-02.
 - 2026-12-11: TB-01 done (order 052, PR #149). Email rule fixed. TB-02 approved by the user («Sí, apruebo»); TB-02 and TB-03 in progress.
+- 2026-12-14: the user kept the full encrypted number in v1 («No, mantén el cifrado»). PR #148 got a code review plus a security review. Fixes: the signature covers every field plus `firmado_en`; the fingerprint covers bank and type; the change log is informative only; Tesorería detects changes itself; the API verifies the signature; keys are pinned; values never reach logs. Merged with the user's yes (f7f144d) and deployed (run 49306169612). TB-02 done; TB-03 continues with the hub contract.
