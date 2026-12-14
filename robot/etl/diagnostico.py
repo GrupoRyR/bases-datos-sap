@@ -38,7 +38,12 @@ conteos, textos de unidad y nombres de serie. Para el maestro de beneficiarios d
 tienen correo en OCRD.E_Mail, si parece válido o trae varios, cuántos solo lo tienen en su contacto
 por defecto (OCPR.E_MailL), cuántos no tienen ninguno y, para comparar, cuántos tienen el correo de
 factura electrónica (U_HBT_MailRecep_FE; si el campo no existe en la empresa, la consulta se repite
-con esa columna en NULL y el log lo dice) (correos_proveedores); solo conteos. En Segurex (la
+con esa columna en NULL y el log lo dice) (correos_proveedores); solo conteos. Para la pregunta
+de Tesorería 20261214-tesoreria-013 (orden 20261214-bases-sap-053) cuenta y suma los pagos
+efectuados no cancelados de los últimos DIAS_PAGOS días (OVPM y sus líneas VPM2): por DocType, si
+los de proveedor se cruzan con facturas o quedan a cuenta, por medio de pago y por cuenta de mayor
+de la transferencia, con una muestra de hasta 3 pagos por caso y DocType (número y fecha del
+pago, nada del tercero) (pagos_efectuados); en el log, solo conteos. En Segurex (la
 empresa de PRODUCCION) cuenta además cómo se fechan las entradas de producto terminado de los
 últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
@@ -78,6 +83,7 @@ se repite la consulta, basta con volver a correr el diagnóstico.
     _DIAGNOSTICO\\<EMPRESA>\\correos_proveedores\\aaaa-mm-dd_hhmm.csv
         alcance;proveedores;con_correo;con_correo_valido;con_varios;solo_contacto;con_correo_fe;
         sin_ninguno
+    _DIAGNOSTICO\\<EMPRESA>\\pagos_efectuados\\aaaa-mm-dd_hhmm.csv    seccion;clave;pagos;total
     _DIAGNOSTICO\\SDC\\entregas_series\\aaaa-mm-dd_hhmm.csv         serie;nombre_serie;entregas;entregas_d1
     _DIAGNOSTICO\\SDC\\entregas_repetidas\\aaaa-mm-dd_hhmm.csv      alcance;numeros_repetidos
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
@@ -166,6 +172,15 @@ ALCANCES_CORREOS = ("todos", "activos")
 CAMPO_CORREO_FE = "U_HBT_MailRecep_FE"
 COLUMNA_CORREO_FE = "con_correo_fe"
 _RE_CORREO_FE = re.compile(r'^([ \t]*)(?!--)\S[^\n]*?([ \t]+AS[ \t]+"[^"]+")(?=[^\n]*--[ \t]*@correo_fe\b)', re.M)
+PAGOS_EFECTUADOS = "pagos_efectuados"
+CONSULTA_PAGOS_EFECTUADOS = "diagnostico/pagos_efectuados.sql"
+# Ventana de pagos_efectuados.sql (ADD_DAYS(CURRENT_DATE, -182)), para el texto del log.
+DIAS_PAGOS = 182
+# Secciones de pagos_efectuados.sql; los casos de cruce y los medios van en este orden en el log y
+# uno sin pagos va en 0.
+SECCIONES_PAGOS = ("doc_type", "cruce", "medio", "cuenta_transferencia", "muestra")
+CASOS_CRUCE = ("con_facturas", "solo_otras_lineas", "a_cuenta", "mixto")
+MEDIOS_PAGO = ("transferencia", "efectivo", "cheque", "tarjeta")
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -272,6 +287,8 @@ class Diagnostico:
     # Empresa -> error de la consulta con CAMPO_CORREO_FE, si se repitió sin él. Texto completo
     # del driver, como en _fallo: solo va al log local, nunca al resumen.
     sin_correo_fe: dict[str, str] = field(default_factory=dict)
+    # Empresa -> sección -> clave -> pagos de pagos_efectuados (si salió bien).
+    pagos_efectuados: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -317,6 +334,7 @@ class Diagnostico:
         self._leer_pais_origen(conn, empresa, esquema_db)
         self._leer_unidades_d1(conn, empresa, esquema_db)
         self._leer_correos_proveedores(conn, empresa, esquema_db)
+        self._leer_pagos_efectuados(conn, empresa, esquema_db)
         if empresa in EMPRESAS_ENTREGAS:
             self._leer_entregas(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
@@ -485,6 +503,24 @@ class Diagnostico:
             }
         except Exception as exc:
             self._fallo(p, exc)
+
+    def _leer_pagos_efectuados(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cómo se registran los pagos efectuados de los últimos DIAS_PAGOS días (orden
+        20261214-bases-sap-053, pregunta de Tesorería 20261214-tesoreria-013). Una sección que no es
+        de SECCIONES_PAGOS, un conteo o una suma que no es número dejan la parte en error."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            seccion, clave, pagos, total = (columnas.index(c) for c in ("seccion", "clave", "pagos", "total"))
+            por_seccion: dict[str, dict[str, int]] = {s: {} for s in SECCIONES_PAGOS}
+            for f in datos:
+                if str(f[seccion]) not in por_seccion:
+                    raise ValueError(f"{PAGOS_EFECTUADOS} trae una sección que no es de SECCIONES_PAGOS.")
+                if f[total] is not None:
+                    int(f[total])
+                por_seccion[str(f[seccion])][texto_crudo(f[clave])] = int(f[pagos])
+            self.pagos_efectuados[empresa] = por_seccion
+
+        self._leer_conteos(conn, empresa, esquema_db, PAGOS_EFECTUADOS, CONSULTA_PAGOS_EFECTUADOS, conteos)
 
     def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
@@ -670,6 +706,7 @@ class Diagnostico:
             self._mostrar_entregas(empresa)
             self._mostrar_unidades_d1(empresa)
             self._mostrar_correos_proveedores(empresa)
+            self._mostrar_pagos_efectuados(empresa)
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
@@ -790,6 +827,22 @@ class Diagnostico:
                 f"{a}: " + ", ".join(f"{c}={'null' if n is None else n}" for c, n in por_alcance[a].items())
                 for a in ALCANCES_CORREOS if a in por_alcance
             ) or "sin filas",
+        )
+
+    def _mostrar_pagos_efectuados(self, empresa: str) -> None:
+        """Solo conteos de pagos: las sumas, las cuentas y la muestra quedan en el CSV."""
+        secciones = self.pagos_efectuados.get(empresa)
+        if secciones is None:
+            return
+        cruce, medio = secciones["cruce"], secciones["medio"]
+        log.info(
+            "Pagos efectuados %s (OVPM no cancelados con DocDate de los últimos %d días; solo conteos, las "
+            "sumas quedan en el CSV): por DocType: %s; cruce de los S: %s; por medio: %s; cuentas de "
+            "transferencia: %d; muestra: %d pagos.", empresa, DIAS_PAGOS,
+            ", ".join(f"{t}={n}" for t, n in secciones["doc_type"].items()) or "ninguno",
+            ", ".join(f"{c}={cruce.get(c, 0)}" for c in CASOS_CRUCE),
+            ", ".join(f"{m}={medio.get(m, 0)}" for m in MEDIOS_PAGO),
+            len(secciones["cuenta_transferencia"]), len(secciones["muestra"]),
         )
 
     @staticmethod

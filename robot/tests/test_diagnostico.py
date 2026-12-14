@@ -44,8 +44,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
-              "pais_origen", "unidades_d1", "correos_proveedores", "entregas_series", "entregas_repetidas",
-              "produccion_fechas", "produccion_fecha_real"]
+              "pais_origen", "unidades_d1", "correos_proveedores", "pagos_efectuados", "entregas_series",
+              "entregas_repetidas", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     # Las series de las entregas de D1 son solo de SDC (orden 20261211-bases-sap-050).
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
@@ -1835,3 +1835,203 @@ def test_correos_proveedores_en_sqlite_sin_proveedores_da_las_dos_filas_en_cero(
     con.execute('DELETE FROM "OCRD"')
     assert con.execute(SQL_CORREOS.read_text(encoding="utf-8")).fetchall() == [
         ("todos", 0, 0, 0, 0, 0, 0, 0), ("activos", 0, 0, 0, 0, 0, 0, 0)]
+
+
+# --- Pagos efectuados (orden 20261214-bases-sap-053, pregunta tesoreria-013) ------------------
+# Cómo se registran los pagos efectuados de los últimos 182 días: por DocType, cruce con facturas,
+# medio de pago y cuenta de mayor de la transferencia, con una muestra sin datos del tercero.
+
+PAGOS = "diagnostico/pagos_efectuados"
+SQL_PAGOS = CONSULTAS / "pagos_efectuados.sql"
+COLUMNAS_PAGOS = ["seccion", "clave", "pagos", "total"]
+CSV_PAGOS = [
+    "seccion;clave;pagos;total",
+    "doc_type;A;4;2000000", "doc_type;C;1;50000", "doc_type;S;20;90000000",
+    "cruce;a_cuenta;3;1500000", "cruce;con_facturas;16;87000000", "cruce;solo_otras_lineas;1;1500000",
+    "cruce;mixto;2;8000000",
+    "medio;cheque;1;500000", "medio;transferencia;24;91550000",
+    "cuenta_transferencia;11100505|A;4;2000000", "cuenta_transferencia;11100505|S;15;80000000",
+    "cuenta_transferencia;11200510|S;5;9550000",
+    "muestra;a_cuenta|1201|2026-10-20|S|N;1;", "muestra;con_facturas|1205|2026-10-25|S|Y;1;",
+]
+
+
+def test_pagos_efectuados_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=PAGOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "pagos_efectuados" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == CSV_PAGOS
+        f = _fila(_resumen(e), empresa, "pagos_efectuados")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "14", "", "")
+    # Solo conteos: ni sumas, ni cuentas de mayor, ni la muestra.
+    assert _lineas_con(caplog, "Pagos efectuados") == [
+        f"Pagos efectuados {empresa} (OVPM no cancelados con DocDate de los últimos 182 días; solo conteos, "
+        "las sumas quedan en el CSV): por DocType: A=4, C=1, S=20; cruce de los S: con_facturas=16, "
+        "solo_otras_lineas=1, a_cuenta=3, mixto=2; por medio: transferencia=24, efectivo=0, cheque=1, "
+        "tarjeta=0; cuentas de transferencia: 3; muestra: 2 pagos."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_pagos_efectuados_sin_pagos_escribe_el_csv_vacio_y_lo_dice(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][PAGOS] = []
+    _, fallos = _correr(e, ("SDC",))
+    assert fallos == []
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SDC" / "pagos_efectuados" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == ["seccion;clave;pagos;total"]
+    assert _lineas_con(caplog, "Pagos efectuados") == [
+        "Pagos efectuados SDC (OVPM no cancelados con DocDate de los últimos 182 días; solo conteos, las sumas "
+        "quedan en el CSV): por DocType: ninguno; cruce de los S: con_facturas=0, solo_otras_lineas=0, "
+        "a_cuenta=0, mixto=0; por medio: transferencia=0, efectivo=0, cheque=0, tarjeta=0; cuentas de "
+        "transferencia: 0; muestra: 0 pagos."]
+
+
+@pytest.mark.parametrize("columna, valor", [("pagos", "no-es-numero"), ("total", "no-es-numero"),
+                                            ("seccion", "otra")])
+def test_pagos_efectuados_inesperados_quedan_en_su_parte_y_lo_demas_sigue(escenario, caplog, columna, valor):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][PAGOS][0][columna] = valor
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX pagos_efectuados")]
+    resumen = _resumen(e)
+    for parte in ("correos_proveedores", "unidades_d1", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Pagos efectuados")
+
+
+def test_pagos_efectuados_que_falla_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SDC", PAGOS))
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC pagos_efectuados")]
+    assert _fila(_resumen(e), "SDC", "pagos_efectuados")["filas"] == ""
+    assert not _lineas_con(caplog, "Pagos efectuados")
+
+
+def test_pagos_efectuados_solo_trae_conteos_sumas_y_la_muestra_sin_datos_del_tercero():
+    texto = SQL_PAGOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON EL CATÁLOGO" in encabezado and "VPM2" in encabezado
+    assert "VALIDAR CON DATOS REALES" in encabezado and "DocTotal" in encabezado
+    codigo, afuera = _afuera(SQL_PAGOS)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_PAGOS
+    assert _elementos(afuera) == [
+        'X."seccion" AS "seccion"', 'X."clave" AS "clave"', 'COUNT(X."DocEntry") AS "pagos"',
+        'CAST(ROUND(SUM(X."importe"), 0) AS BIGINT) AS "total"']
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    assert "?" not in codigo
+    # Solo las columnas de OVPM de la orden (las del catálogo) y DocNum e InvType de VPM2.
+    assert set(re.findall(r'T0\."(\w+)"', codigo)) == {
+        "DocEntry", "DocNum", "DocType", "Canceled", "DocDate", "CashSum", "CreditSum", "CheckSum",
+        "TrsfrAcct", "TrsfrSum", "PayNoDoc", "NoDocSum"}
+    assert set(re.findall(r'\bV\."(\w+)"', codigo)) == {"DocNum", "InvType"}
+    for prohibida in ('"CardCode"', '"CardName"', '"LicTradNum"', '"Comments"', '"CounterRef"', '"Ref1"',
+                      '"Ref2"', '"JrnlMemo"', '"Address"', '"BankAcct"', '"BnkAccount"', '"CheckAcct"'):
+        assert prohibida not in codigo, prohibida
+    # La ventana: no cancelados, de los últimos DIAS_PAGOS días hasta hoy.
+    assert "T0.\"Canceled\" = 'N'" in codigo
+    assert f"ADD_DAYS(CURRENT_DATE, -{diagnostico.DIAS_PAGOS})" in codigo
+    assert 'T0."DocDate" <= CURRENT_DATE' in codigo
+
+
+def _sqlite_pagos() -> tuple[sqlite3.Connection, date]:
+    """Pagos y líneas inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
+    con.create_function("TO_VARCHAR", 2, lambda d, formato: d[:10])
+    con.execute('CREATE TABLE "DUMMY" ("DUMMY" TEXT)')
+    con.execute("INSERT INTO \"DUMMY\" VALUES ('X')")
+    con.execute('CREATE TABLE "OVPM" ("DocEntry" INT, "DocNum" INT, "DocType" TEXT, "Canceled" TEXT, '
+                '"DocDate" TEXT, "CashSum" NUMERIC, "CreditSum" NUMERIC, "CheckSum" NUMERIC, '
+                '"TrsfrAcct" TEXT, "TrsfrSum" NUMERIC, "PayNoDoc" TEXT, "NoDocSum" NUMERIC)')
+    con.execute('CREATE TABLE "VPM2" ("DocNum" INT, "InvType" TEXT)')
+    hoy = date.fromisoformat(con.execute("SELECT CURRENT_DATE").fetchone()[0])
+    return con, hoy
+
+
+def _dia(hoy: date, dias: int) -> str:
+    return (hoy - timedelta(days=dias)).isoformat()
+
+
+def _pagos_de_prueba(con: sqlite3.Connection, hoy: date) -> None:
+    con.executemany('INSERT INTO "OVPM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        # DocEntry, DocNum, DocType, Canceled, DocDate, Cash, Credit, Check, TrsfrAcct, Trsfr, PayNoDoc, NoDocSum
+        (1, 101, "S", "N", _dia(hoy, 1), 0, 0, 0, "1110", 1000.4, "N", 0),       # una factura
+        (2, 102, "S", "N", _dia(hoy, 2), 0, 0, 0, "1110", 500, "N", 200),        # factura y a cuenta: mixto
+        (3, 103, "S", "N", _dia(hoy, 3), 0, 0, 300, None, 0, "N", 0),            # solo otras líneas, cheque
+        (4, 104, "S", "N", _dia(hoy, 4), 100, 0, 0, None, 0, "N", 0),            # sin líneas: a cuenta
+        (5, 105, "S", "N", _dia(hoy, 5), 0, 0, 0, "1120", 700, "Y", 700),        # otra línea y PayNoDoc
+        (6, 106, "C", "N", _dia(hoy, 6), 0, 50, 0, None, 0, "N", 0),             # cliente con tarjeta
+        (7, 107, "A", "N", _dia(hoy, 7), 0, 0, 0, "1110", 80, "N", 0),           # a una cuenta
+        (8, 108, "S", "N", _dia(hoy, 182), 0, 0, 0, "1110", 10, "N", 0),         # primer día de la ventana
+        (9, 109, "S", "N", _dia(hoy, 183), 0, 0, 0, "1110", 9999, "N", 0),       # fuera de la ventana
+        (10, 110, "S", "Y", _dia(hoy, 1), 0, 0, 0, "1110", 9999, "N", 0),        # cancelado
+        (11, 111, "S", "N", _dia(hoy, -1), 0, 0, 0, "1110", 9999, "N", 0),       # mañana
+        (12, 112, "S", "N", _dia(hoy, 8), 20, 0, 0, "1110", 30, "N", 0),         # dos medios, a cuenta
+    ])
+    con.executemany('INSERT INTO "VPM2" VALUES (?, ?)', [
+        (1, "18"), (1, "18"),   # dos líneas de factura: el pago cuenta una vez
+        (2, "18"),
+        (3, "30"),              # un asiento
+        (5, "19"),
+        (8, "18"),
+        (9, "18"), (10, "18"),
+    ])
+
+
+def test_pagos_efectuados_en_sqlite_cuenta_cada_seccion():
+    con, hoy = _sqlite_pagos()
+    _pagos_de_prueba(con, hoy)
+    filas = con.execute(SQL_PAGOS.read_text(encoding="utf-8")).fetchall()
+    muestra = [
+        # a_cuenta|S: 104, 105 y 112, del más reciente al más antiguo.
+        ("muestra", f"a_cuenta|104|{_dia(hoy, 4)}|S|N", 1, None),
+        ("muestra", f"a_cuenta|105|{_dia(hoy, 5)}|S|N", 1, None),
+        ("muestra", f"a_cuenta|112|{_dia(hoy, 8)}|S|N", 1, None),
+    ]
+    assert filas == [
+        ("doc_type", "A", 1, 80),
+        ("doc_type", "C", 1, 50),
+        ("doc_type", "S", 7, 2660),
+        ("cruce", "a_cuenta", 3, 850),
+        ("cruce", "con_facturas", 3, 1510),
+        ("cruce", "solo_otras_lineas", 1, 300),
+        ("cruce", "mixto", 1, 500),
+        ("medio", "cheque", 1, 300),
+        ("medio", "efectivo", 2, 120),
+        ("medio", "tarjeta", 1, 50),
+        ("medio", "transferencia", 6, 2320),
+        ("cuenta_transferencia", "1110|A", 1, 80),
+        ("cuenta_transferencia", "1110|S", 4, 1540),
+        ("cuenta_transferencia", "1120|S", 1, 700),
+        ("muestra", f"a_cuenta|107|{_dia(hoy, 7)}|A|N", 1, None),
+        ("muestra", f"a_cuenta|106|{_dia(hoy, 6)}|C|N", 1, None),
+        *muestra,
+        ("muestra", f"con_facturas|101|{_dia(hoy, 1)}|S|Y", 1, None),
+        ("muestra", f"con_facturas|102|{_dia(hoy, 2)}|S|Y", 1, None),
+        ("muestra", f"con_facturas|108|{_dia(hoy, 182)}|S|Y", 1, None),
+        ("muestra", f"solo_otras_lineas|103|{_dia(hoy, 3)}|S|N", 1, None),
+    ]
+
+
+def test_pagos_efectuados_en_sqlite_la_muestra_trae_los_3_mas_recientes_por_caso_y_tipo():
+    con, hoy = _sqlite_pagos()
+    con.executemany('INSERT INTO "OVPM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (n, 200 + n, "S", "N", _dia(hoy, 10 - n), 0, 0, 0, "1110", 1, "N", 0) for n in range(1, 6)
+    ])
+    muestra = [f[1] for f in con.execute(SQL_PAGOS.read_text(encoding="utf-8")) if f[0] == "muestra"]
+    assert muestra == [f"a_cuenta|{200 + n}|{_dia(hoy, 10 - n)}|S|N" for n in (5, 4, 3)]
+
+
+def test_pagos_efectuados_en_sqlite_sin_pagos_no_trae_filas():
+    con, _ = _sqlite_pagos()
+    assert con.execute(SQL_PAGOS.read_text(encoding="utf-8")).fetchall() == []
