@@ -33,6 +33,7 @@ Cada conjunto tiene su carpeta en `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_D
 | VENTAS | Líneas de facturas y notas crédito de clientes, la base de Comisiones en el gestor de cartera | `ventas_sap` | Primera versión (decidido el 29/10/2026) |
 | RECAUDOS, CRUCES | El resto de lo que usa Comisiones en el gestor de cartera | Se define al moverlos | Cuando sus consultas estén verificadas contra SAP |
 | CUENTAS_POR_PAGAR | Lo que hoy trae CxPWeb-ETL, de las dos empresas (contrato §14) | `cartera_sap` | Aprobado el 2026-11-30 |
+| TESORERIA | Beneficiarios (proveedores y empleados `EM`) con el correo del proveedor, y las cuentas bancarias de proveedores cifradas, para Tesorería (contrato §15). No escribe CSV | `tesoreria_sap` | Aprobado el 2026-12-11; apagado (`BASES_SAP_TESORERIA=false`) hasta pasar al VPS |
 | EXISTENCIAS | Inventario disponible, para el gestor de clientes que incluirá Toma de pedidos | Se define al planearlo | Segunda versión |
 
 ## 2. Cómo funciona
@@ -78,6 +79,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 - **Bases en GoDaddy**, porque cPanel da permisos por base y no por tabla:
   - `bases_sap`: la app (solicitudes, corridas, usuarios del panel, apps conectadas, auditoría).
   - Una base por conjunto que va a MySQL: `maestros_sap`, `cartera_sap` y `ventas_sap`. Cada app recibe permiso solo en las que usa.
+  - `tesoreria_sap` (conexión `tesoreria`, con su propio usuario de escritura): el conjunto TESORERIA. Solo se enciende en el VPS, donde Tesorería recibe `GRANT SELECT` vista por vista con su usuario de solo lectura; en GoDaddy cPanel da permisos por base y no se podría aislar.
 - **Un usuario MySQL de solo lectura por app y por agente**, para poder cortar uno sin tocar los demás. Cada app tiene además su propia llave para pedir actualizaciones.
 - **MySQL remoto** abierto solo para las IP que autorice el usuario (para conectar un agente o una app fuera de GoDaddy), con conexión cifrada. Nunca abierto a cualquier IP.
 - **Panel:** ingreso con la cuenta de Microsoft (Entra ID) y marca de Segurex, porque el panel es de TI.
@@ -136,7 +138,7 @@ Nunca se envían a la app ni a MySQL. Carpeta: `C:\Users\Claude\Documents\CEREBR
 | `USUARIOS_Y_PERMISOS` | Usuarios sin contraseñas, permisos adicionales por usuario y por grupo, árbol de permisos | `OUSR` (columnas sin claves), `USR3`, `UGR1`, `OUPT`, `UPT1` | Cada domingo |
 | `LICENCIAS` | Asignación de licencias. No está en la base: vive en un archivo del servidor de licencias. TI la exporta a mano desde «Administración de licencias» | — | Cada mes |
 | `CONTABILIDAD` | Plan de cuentas, centros de costo, normas de reparto, proyectos, períodos, monedas, tasas de cambio, impuestos y retenciones | `OACT`, `OPRC`, `OOCR`, `OPRJ`, `OFPR`, `OCRN`, `ORTT`, `OSTC`, `OWHT` | Cada domingo; tasas de cambio cada noche |
-| `BANCOS` | Bancos, cuentas bancarias propias y formas de pago. Las cuentas bancarias de clientes y proveedores (`OCRB`) quedan fuera: ninguna app las usa y un archivo con ellas sería blanco de fraude | `ODSC`, `DSC1`, `OPYM` | Cada domingo |
+| `BANCOS` | Bancos, cuentas bancarias propias y formas de pago. Las cuentas bancarias de clientes y proveedores (`OCRB`) quedan fuera de la carpeta: un archivo con ellas sería blanco de fraude. Solo las lee el conjunto TESORERIA, cifradas y sin CSV (contrato §15) | `ODSC`, `DSC1`, `OPYM` | Cada domingo |
 | `INVENTARIO` | Bodegas, unidades de medida, listas de materiales y precios especiales | `OWHS`, `OUOM`, `OUGP`, `OITT`, `ITT1`, `OSPP`, `SPP1` | Cada domingo |
 | `ORGANIZACION` | Empresa, sucursales, departamentos, cargos, territorios, sectores y empleados (solo nombre, cargo, área y correo) | `OADM`, `OBPL`, `OUDP`, `OHPS`, `OTER`, `OIND`, `OHEM` | Cada domingo |
 | `VENTAS_Y_CRM` | Actividades, oportunidades, formas de envío, países y departamentos | `OCLG`, `OOPR`, `OPR1`, `OSHP`, `OCRY`, `OCST` | Cada domingo |
@@ -152,7 +154,13 @@ Reglas:
 
 - Los nombres de tabla salen de la documentación de SAP Business One y se confirman con el catálogo antes de la primera extracción. Si el historial de documentos y asientos (`ADOC`, `ADO1`, `AJDT`, `AJD1`) resulta muy grande, se le avisa al usuario con las cifras antes de extraerlo.
 - Los permisos estándar de SAP vienen codificados en un solo campo de `OUSR` y no se pueden leer por SQL; los adicionales y por grupo sí.
-- Nunca se extraen contraseñas de `OUSR`, cédula, salario o cuentas bancarias de `OHEM`, ni la tabla `OCRB`. Las columnas se listan una por una; nunca `SELECT *`.
+- Nunca se extraen contraseñas de `OUSR`, ni cédula, salario o cuentas bancarias de `OHEM`. Las columnas se listan una por una; nunca `SELECT *`.
+- La tabla `OCRB` (cuentas bancarias de socios) nunca se extrae, con una sola excepción (decisión del usuario, 2026-12-11): la única consulta de cuentas del conjunto TESORERIA (contrato §15).
+  - Esa consulta puede leer la cuenta por defecto del socio (`OCRD.DflAccount`) solo para marcarla en memoria.
+  - El robot cifra el número en memoria antes de escribir o enviar nada. El número nunca va a un CSV, a un log ni a un archivo de estado, y TESORERIA no escribe CSV.
+  - El catálogo y el diagnóstico del coordinador nunca leen números de cuenta.
+  - Las cuentas de empleados no están en SAP; los campos de banco, cédula y salario de `OHEM` siguen prohibidos.
+  - Ningún otro conjunto lee `OCRB`, tampoco CUENTAS_POR_PAGAR (contrato §14.1).
 - La carpeta no se comparte ni se sincroniza con OneDrive: tiene datos personales y registros de acceso.
 
 ## 6. Cuándo se considera estable
