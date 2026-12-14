@@ -69,6 +69,8 @@ jobs:
       DB_MAESTROS_DATABASE: maestros_sap_test
       DB_CARTERA_DATABASE: cartera_sap_test
       DB_VENTAS_DATABASE: ventas_sap_test
+      DB_EMPLEADOS_DATABASE: empleados_sap_test
+      DB_TESORERIA_DATABASE: tesoreria_sap_test
       DB_USERNAME: root
       DB_PASSWORD: root
     steps:
@@ -87,7 +89,9 @@ jobs:
           "CREATE DATABASE IF NOT EXISTS bases_sap_test;
           CREATE DATABASE IF NOT EXISTS maestros_sap_test;
           CREATE DATABASE IF NOT EXISTS cartera_sap_test;
-          CREATE DATABASE IF NOT EXISTS ventas_sap_test;"
+          CREATE DATABASE IF NOT EXISTS ventas_sap_test;
+          CREATE DATABASE IF NOT EXISTS empleados_sap_test;
+          CREATE DATABASE IF NOT EXISTS tesoreria_sap_test;"
 
       - name: Install PHP dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
