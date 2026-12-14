@@ -884,7 +884,7 @@ Una fila por socio de `OCRD` con `CardType = 'S'`, incluidos los empleados (`Car
 1. Origen: `OCRD.E_Mail`. Si no deja una dirección válida, el respaldo es `OCPR.E_MailL` del contacto por defecto del socio (`OCPR.CardCode = OCRD.CardCode` y `OCPR.Name = OCRD.CntctPrsn`).
 2. Si el campo trae varias direcciones separadas por `;` o `,`, se toma la primera, sin espacios alrededor.
 3. Es `null` si queda vacía o no es una dirección válida: una sola `@`, algo antes, un dominio con al menos un punto, sin espacios y hasta 254 caracteres. La API valida lo mismo (`null` o una dirección válida, si no 422). Ejemplo inventado: `proveedor@example.com`.
-4. PENDIENTE: el respaldo de `OCPR.E_MailL` queda sujeto al diagnóstico de llenado de la orden 052 (TB-01, solo conteos). Si el diagnóstico no lo justifica, se quita y `correo` sale solo de `OCRD.E_Mail`.
+4. El respaldo de `OCPR.E_MailL` se mantiene: el diagnóstico de llenado de la orden 052 (TB-01, 2026-12-11) lo confirmó y Tesorería lo aceptó (ticket `20261211-tesoreria-012`). Cubre a pocos proveedores, pero no cuesta una consulta aparte.
 
 ### 15.4 `cuentas_bancarias`
 
