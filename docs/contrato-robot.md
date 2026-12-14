@@ -1002,12 +1002,12 @@ Columnas:
 
 Reglas:
 
-- **Solo se inserta.** La app nunca actualiza ni borra filas de esta tabla, y la purga de §15.7 no la toca.
+- **Solo se inserta.** La app nunca borra filas de esta tabla ni cambia sus columnas, salvo la purga de `ultimos4_antes` y `ultimos4_despues` de §15.7.
 - Una cuenta que cambia da exactamente una fila por corrida.
 - Solo se compara la `huella`. Como incluye `banco_codigo` y `tipo_cuenta` (§15.4), un cambio de banco o de tipo con el mismo número también da `cambiada`.
 - **Es informativo, no un control de pagos.** Un usuario con escritura en MySQL podría alterarlo. Tesorería detecta los cambios por su cuenta al abrir el sobre (§15.4, su T1).
-- PENDIENTE (TB-06 y TB-07): el usuario de escritura no tiene `UPDATE` ni `DELETE` sobre `cuentas_bancarias_cambios`, y lo impone MySQL (permisos o un trigger que los rechace), no solo la app.
-- PENDIENTE (Tesorería): si la primera carga de cada empresa registra todas sus cuentas como `nueva` o no registra ninguna.
+- PENDIENTE (TB-06 y TB-07): el usuario de escritura no tiene `DELETE` sobre `cuentas_bancarias_cambios`, y su `UPDATE` se limita a las columnas `ultimos4_antes` y `ultimos4_despues` para la purga. Lo impone MySQL (permisos por columna o un trigger que rechace lo demás), no solo la app.
+- **Primera carga, sin filas** (Tesorería, 2026-12-14). Si antes de aplicar la corrida la empresa no tiene ninguna fila en `cuentas_bancarias`, la corrida es la línea base y no agrega filas a este registro. Así el bloqueo de 72 horas de Tesorería sobre las cuentas `nueva` y `cambiada` no frena los pagos de los primeros días. Desde la corrida siguiente se registra todo cambio.
 
 ### 15.6 Vistas y permisos
 
@@ -1027,9 +1027,9 @@ Reglas:
 - 30 días después de que una cuenta o su socio quedan inactivos, la API pone `cifrado` y `firma` en `null`.
 - `huella` también pasa a `null`, pero solo cuando la cuenta misma lleva 30 días inactiva. La purga nunca toca la `huella` de una cuenta activa, así el agregado de §15.8 sigue cuadrando.
 - Por eso `cifrado`, `firma` y `huella` son obligatorias en el lote (§15.4), pero pueden ser `null` en MySQL y en `v_cuentas_bancarias`.
-- La fila, `ultimos4` y el registro de cambios se quedan.
+- La fila y su `ultimos4` se quedan. El registro de cambios sigue su propia regla, al final de esta sección.
 - Si la cuenta vuelve a estar activa, la siguiente corrida trae `cifrado`, `firma` y `huella` de nuevo. Si su `huella` ya se había purgado, el registro de cambios marca `cambiada` (§15.5).
-- PENDIENTE (Tesorería): cuánto tiempo guarda el registro de cambios los `ultimos4`; por ejemplo, el plazo de conservación de los libros de comercio.
+- **`ultimos4` del registro de cambios.** Propuesta de Tesorería (2026-12-14): 30 días después de `detectado_en`, la API pone `ultimos4_antes` y `ultimos4_despues` en `null`. La fila y el resto de sus columnas se quedan. Tesorería solo los lee dentro de su ventana de 72 horas, y 30 días cubren además la conciliación del mes. PENDIENTE (usuario): el plazo final se decide cuando el contrato del centro `bases-tesoreria` v1 pase por su aprobación.
 
 ### 15.8 Totales y comparación (§13.2)
 
