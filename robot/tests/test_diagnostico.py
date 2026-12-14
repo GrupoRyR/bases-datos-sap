@@ -44,8 +44,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
-              "pais_origen", "unidades_d1", "entregas_series", "entregas_repetidas", "produccion_fechas",
-              "produccion_fecha_real"]
+              "pais_origen", "unidades_d1", "correos_proveedores", "pagos_efectuados", "entregas_series",
+              "entregas_repetidas", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     # Las series de las entregas de D1 son solo de SDC (orden 20261211-bases-sap-050).
     assert [(f["empresa"], f["parte"]) for f in resumen] == [
@@ -1649,3 +1649,389 @@ def test_unidades_d1_en_sqlite_sin_lineas_de_d1_no_trae_filas():
     con.execute('DELETE FROM "OINV" WHERE "CardCode" = \'CN1046AS\'')
     con.execute('DELETE FROM "ORIN" WHERE "CardCode" = \'CN1046AS\'')
     assert _correr_sqlite(con, SQL_UNIDADES_D1) == []
+
+
+# --- Correos de los proveedores (orden 20261211-bases-sap-052, tarea TB-01) -------------------
+# Cuántos proveedores tienen correo en OCRD.E_Mail o en el contacto por defecto (OCPR.E_MailL),
+# para el maestro de beneficiarios de Tesorería. Solo conteos, en las dos empresas.
+
+CORREOS = "diagnostico/correos_proveedores"
+SQL_CORREOS = CONSULTAS / "correos_proveedores.sql"
+COLUMNAS_CORREOS = ["alcance", "proveedores", "con_correo", "con_correo_valido", "con_varios",
+                    "solo_contacto", "con_correo_fe", "sin_ninguno"]
+CONTEXTO_CORREOS = ("proveedores sin EM; OCRD.E_Mail y, si está vacío, el E_MailL del contacto por defecto; "
+                    "con_correo_fe = U_HBT_MailRecep_FE, solo para comparar")
+
+
+def test_correos_proveedores_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=CORREOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "correos_proveedores" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_CORREOS), "todos;40;30;27;3;4;25;6", "activos;32;26;24;2;3;22;3"]
+        f = _fila(_resumen(e), empresa, "correos_proveedores")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "2", "", "")
+    assert _lineas_con(caplog, "Correos de proveedores") == [
+        f"Correos de proveedores {empresa} ({CONTEXTO_CORREOS}): "
+        "todos: proveedores=40, con_correo=30, con_correo_valido=27, con_varios=3, solo_contacto=4, "
+        "con_correo_fe=25, sin_ninguno=6; "
+        "activos: proveedores=32, con_correo=26, con_correo_valido=24, con_varios=2, solo_contacto=3, "
+        "con_correo_fe=22, sin_ninguno=3."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_correos_proveedores_sin_el_campo_de_fe_sale_con_null_y_lo_dice_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.campos_que_faltan[("SGX", CORREOS)] = {"U_HBT_MailRecep_FE"}
+    _, fallos = _correr(e)
+    assert fallos == []
+    # SGX: la consulta tal cual falla y se repite sin el campo; SDC lo tiene y corre una vez.
+    sgx = e.hana.de("SGX", parte=CORREOS)
+    assert len(sgx) == 2
+    assert '"U_HBT_MailRecep_FE"' in sgx[0].sql
+    assert '"U_HBT_MailRecep_FE"' not in re.sub(r"--[^\n]*", "", sgx[1].sql)
+    assert len(e.hana.de("SDC", parte=CORREOS)) == 1
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SGX" / "correos_proveedores" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [
+        ";".join(COLUMNAS_CORREOS), "todos;40;30;27;3;4;;6", "activos;32;26;24;2;3;;3"]
+    assert _fila(_resumen(e), "SGX", "correos_proveedores")["error"] == ""
+    [sgx_linea, sdc_linea] = [t for t in _lineas_con(caplog, "Correos de proveedores") if "(proveedores sin EM;" in t]
+    assert "con_correo_fe=null" in sgx_linea and "con_correo_fe=null" not in sdc_linea
+    [aviso] = _lineas_con(caplog, "Correos de proveedores SGX: no se pudo leer U_HBT_MailRecep_FE")
+    assert "con_correo_fe=null" in aviso and "invalid column name" in aviso
+    revisar_fases(e.linea)
+
+
+def test_correos_proveedores_que_falla_tambien_sin_el_campo_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", CORREOS))
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX correos_proveedores")]
+    assert len(e.hana.de("SGX", parte=CORREOS)) == 2
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "correos_proveedores")["filas"] == ""
+    for parte in ("pais_origen", "unidades_d1", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Correos de proveedores")
+
+
+def test_correos_proveedores_con_un_conteo_que_no_es_numero_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][CORREOS][0]["con_varios"] = "no-es-numero"
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC correos_proveedores")]
+    # Un dato malo no es un campo que falta: no se repite la consulta.
+    assert len(e.hana.de("SDC", parte=CORREOS)) == 1
+    assert not _lineas_con(caplog, "Correos de proveedores")
+
+
+def test_correos_proveedores_solo_trae_conteos():
+    texto = SQL_CORREOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    for nombre in ("E_Mail", "E_MailL", "CntctPrsn", "U_HBT_MailRecep_FE", "activos"):
+        assert nombre in encabezado, nombre
+    codigo, afuera = _afuera(SQL_CORREOS)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_CORREOS
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    # Salvo el alcance, cada columna es un conteo: ningún correo, nombre ni código sale como valor.
+    [alcance, *conteos] = _elementos(afuera)
+    assert alcance == 'A."alcance" AS "alcance"'
+    assert all(c.startswith("COUNT(") for c in conteos), conteos
+    # Proveedores sin los empleados (EM), y el contacto por defecto por CardCode y CntctPrsn.
+    assert "\"CardType\" = 'S'" in codigo and "NOT LIKE 'EM%'" in codigo
+    assert '"OCPR"' in codigo and '"CntctPrsn"' in codigo
+    for prohibida in ('"CardName"', '"Phone1"', '"LicTradNum"'):
+        assert prohibida not in codigo, prohibida
+    # Una sola línea marcada, la de con_correo_fe, y es la única que nombra el campo de FE.
+    marcadas = [linea for linea in texto.splitlines() if re.search(r"--\s*@correo_fe\b", linea)]
+    assert len(marcadas) == 1 and 'AS "con_correo_fe"' in marcadas[0]
+    assert [linea for linea in codigo.splitlines() if "U_HBT_MailRecep_FE" in linea] == [
+        re.sub(r"--[^\n]*", "", marcadas[0])]
+
+
+def test_sql_sin_correo_fe_cambia_la_columna_marcada_por_null():
+    texto = SQL_CORREOS.read_text(encoding="utf-8")
+    sin_fe = diagnostico.sql_sin_correo_fe(texto)
+    assert "U_HBT_MailRecep_FE" not in re.sub(r"--[^\n]*", "", sin_fe)
+    assert re.search(r'^\s*NULL\s+AS\s+"con_correo_fe",\s*--\s*@correo_fe\b', sin_fe, re.M)
+    # Lo demás queda igual.
+    assert [l for l in sin_fe.splitlines() if "@correo_fe" not in l] == [
+        l for l in texto.splitlines() if "@correo_fe" not in l]
+
+
+def test_sql_sin_correo_fe_falla_sin_la_marca():
+    with pytest.raises(ValueError):
+        diagnostico.sql_sin_correo_fe('SELECT COUNT(*) AS "proveedores" FROM "OCRD" T0')
+
+
+def _sqlite_correos(con_campo_fe: bool = True) -> sqlite3.Connection:
+    """Proveedores, correos y contactos inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.execute('CREATE TABLE "DUMMY" ("DUMMY" TEXT)')
+    con.execute("INSERT INTO \"DUMMY\" VALUES ('X')")
+    fe = ', "U_HBT_MailRecep_FE" TEXT' if con_campo_fe else ""
+    con.execute(f'CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT, '
+                f'"E_Mail" TEXT, "CntctPrsn" TEXT{fe})')
+    con.execute('CREATE TABLE "OCPR" ("CardCode" TEXT, "Name" TEXT, "E_MailL" TEXT)')
+    proveedores = [
+        # CardCode, CardType, validFor, frozenFor, E_Mail, CntctPrsn, FE
+        ("PN1", "S", "Y", "N", "a@b.co", "Ana", "fe@b.co"),         # válido
+        ("PN2", "S", "Y", "N", " x@y.com ", None, None),            # válido con espacios
+        ("PN3", "S", "Y", "N", "a@b.co;c@d.co", "Luis", "  "),      # varios: no válido
+        ("PN4", "S", "Y", "N", "a@b.co, c@d.co", None, None),       # varios con coma
+        ("PN5", "S", "Y", "N", "sin-arroba", None, "fe@x.co"),      # con correo, no válido
+        ("PN6", "S", "Y", "N", "a@bco", None, None),                # sin punto después de la @
+        ("PN7", "S", "Y", "N", "   ", "Eva", None),                 # vacío: solo contacto
+        ("PN8", "S", "Y", "N", None, "Eva", None),                  # contacto con correo vacío: ninguno
+        ("PI1", "S", "N", "N", None, "Pía", "fe@z.co"),              # inactivo, solo contacto
+        ("PI2", "S", "Y", "Y", None, "Otro", None),                 # congelado, contacto que no existe
+        ("PI3", "S", None, None, None, None, None),                 # sin marcas: activo, ninguno
+        ("EM1", "S", "Y", "N", "e@m.co", None, None),               # empleado: no cuenta
+        ("C1", "C", "Y", "N", "c@l.co", None, None),                # cliente: no cuenta
+    ]
+    columnas = 7 if con_campo_fe else 6
+    con.executemany(f'INSERT INTO "OCRD" VALUES ({", ".join("?" * columnas)})',
+                    [p[:columnas] for p in proveedores])
+    con.executemany('INSERT INTO "OCPR" VALUES (?, ?, ?)', [
+        ("PN1", "Ana", "ana@b.co"),
+        ("PN7", "Eva", "eva@b.co"),
+        ("PN7", "Eva", "eva2@b.co"),   # nombre repetido: el proveedor cuenta una vez
+        ("PN7", "Otra", "otra@b.co"),  # no es el contacto por defecto
+        ("PN8", "Eva", "  "),
+        ("PN8", "Otra", "otra@b.co"),  # no es el contacto por defecto
+        ("PI1", "Pía", "pia@b.co"),
+        ("PN2", "Ana", "ana@b.co"),    # PN2 no tiene contacto por defecto
+    ])
+    return con
+
+
+def test_correos_proveedores_en_sqlite_cuenta_cada_caso_por_alcance():
+    filas = _sqlite_correos().execute(SQL_CORREOS.read_text(encoding="utf-8")).fetchall()
+    assert filas == [
+        # alcance, proveedores, con_correo, valido, varios, solo_contacto, fe, sin_ninguno
+        ("todos", 11, 6, 2, 2, 2, 3, 3),
+        ("activos", 9, 6, 2, 2, 1, 2, 2),
+    ]
+
+
+def test_correos_proveedores_en_sqlite_sin_el_campo_de_fe_da_null():
+    sql = diagnostico.sql_sin_correo_fe(SQL_CORREOS.read_text(encoding="utf-8"))
+    filas = _sqlite_correos(con_campo_fe=False).execute(sql).fetchall()
+    assert filas == [("todos", 11, 6, 2, 2, 2, None, 3), ("activos", 9, 6, 2, 2, 1, None, 2)]
+
+
+def test_correos_proveedores_en_sqlite_sin_proveedores_da_las_dos_filas_en_cero():
+    con = _sqlite_correos()
+    con.execute('DELETE FROM "OCRD"')
+    assert con.execute(SQL_CORREOS.read_text(encoding="utf-8")).fetchall() == [
+        ("todos", 0, 0, 0, 0, 0, 0, 0), ("activos", 0, 0, 0, 0, 0, 0, 0)]
+
+
+# --- Pagos efectuados (orden 20261214-bases-sap-053, pregunta tesoreria-013) ------------------
+# Cómo se registran los pagos efectuados de los últimos 182 días: por DocType, cruce con facturas,
+# medio de pago y cuenta de mayor de la transferencia, con una muestra sin datos del tercero.
+
+PAGOS = "diagnostico/pagos_efectuados"
+SQL_PAGOS = CONSULTAS / "pagos_efectuados.sql"
+COLUMNAS_PAGOS = ["seccion", "clave", "pagos", "total"]
+CSV_PAGOS = [
+    "seccion;clave;pagos;total",
+    "doc_type;A;4;2000000", "doc_type;C;1;50000", "doc_type;S;20;90000000",
+    "cruce;a_cuenta;3;1500000", "cruce;con_facturas;16;87000000", "cruce;solo_otras_lineas;1;1500000",
+    "cruce;mixto;2;8000000",
+    "medio;cheque;1;500000", "medio;transferencia;24;91550000",
+    "cuenta_transferencia;11100505|A;4;2000000", "cuenta_transferencia;11100505|S;15;80000000",
+    "cuenta_transferencia;11200510|S;5;9550000",
+    "muestra;a_cuenta|1201|2026-10-20|S|N;1;", "muestra;con_facturas|1205|2026-10-25|S|Y;1;",
+]
+
+
+def test_pagos_efectuados_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=PAGOS)] == ["todo"]
+        datos = e.csv_dir / "_DIAGNOSTICO" / empresa / "pagos_efectuados" / "2026-10-26_0200.csv"
+        assert datos.read_text(encoding="utf-8-sig").splitlines() == CSV_PAGOS
+        f = _fila(_resumen(e), empresa, "pagos_efectuados")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "14", "", "")
+    # Solo conteos: ni sumas, ni cuentas de mayor, ni la muestra.
+    assert _lineas_con(caplog, "Pagos efectuados") == [
+        f"Pagos efectuados {empresa} (OVPM no cancelados con DocDate de los últimos 182 días; solo conteos, "
+        "las sumas quedan en el CSV): por DocType: A=4, C=1, S=20; cruce de los S: con_facturas=16, "
+        "solo_otras_lineas=1, a_cuenta=3, mixto=2; por medio: transferencia=24, efectivo=0, cheque=1, "
+        "tarjeta=0; cuentas de transferencia: 3; muestra: 2 pagos."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_pagos_efectuados_sin_pagos_escribe_el_csv_vacio_y_lo_dice(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][PAGOS] = []
+    _, fallos = _correr(e, ("SDC",))
+    assert fallos == []
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SDC" / "pagos_efectuados" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == ["seccion;clave;pagos;total"]
+    assert _lineas_con(caplog, "Pagos efectuados") == [
+        "Pagos efectuados SDC (OVPM no cancelados con DocDate de los últimos 182 días; solo conteos, las sumas "
+        "quedan en el CSV): por DocType: ninguno; cruce de los S: con_facturas=0, solo_otras_lineas=0, "
+        "a_cuenta=0, mixto=0; por medio: transferencia=0, efectivo=0, cheque=0, tarjeta=0; cuentas de "
+        "transferencia: 0; muestra: 0 pagos."]
+
+
+@pytest.mark.parametrize("columna, valor", [("pagos", "no-es-numero"), ("total", "no-es-numero"),
+                                            ("seccion", "otra")])
+def test_pagos_efectuados_inesperados_quedan_en_su_parte_y_lo_demas_sigue(escenario, caplog, columna, valor):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][PAGOS][0][columna] = valor
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX pagos_efectuados")]
+    resumen = _resumen(e)
+    for parte in ("correos_proveedores", "unidades_d1", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Pagos efectuados")
+
+
+def test_pagos_efectuados_que_falla_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SDC", PAGOS))
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC pagos_efectuados")]
+    assert _fila(_resumen(e), "SDC", "pagos_efectuados")["filas"] == ""
+    assert not _lineas_con(caplog, "Pagos efectuados")
+
+
+def test_pagos_efectuados_solo_trae_conteos_sumas_y_la_muestra_sin_datos_del_tercero():
+    texto = SQL_PAGOS.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON EL CATÁLOGO" in encabezado and "VPM2" in encabezado
+    assert "VALIDAR CON DATOS REALES" in encabezado and "DocTotal" in encabezado
+    codigo, afuera = _afuera(SQL_PAGOS)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_PAGOS
+    assert _elementos(afuera) == [
+        'X."seccion" AS "seccion"', 'X."clave" AS "clave"', 'COUNT(X."DocEntry") AS "pagos"',
+        'CAST(ROUND(SUM(X."importe"), 0) AS BIGINT) AS "total"']
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    assert "?" not in codigo
+    # Solo las columnas de OVPM de la orden (las del catálogo) y DocNum e InvType de VPM2.
+    assert set(re.findall(r'T0\."(\w+)"', codigo)) == {
+        "DocEntry", "DocNum", "DocType", "Canceled", "DocDate", "CashSum", "CreditSum", "CheckSum",
+        "TrsfrAcct", "TrsfrSum", "PayNoDoc", "NoDocSum"}
+    assert set(re.findall(r'\bV\."(\w+)"', codigo)) == {"DocNum", "InvType"}
+    for prohibida in ('"CardCode"', '"CardName"', '"LicTradNum"', '"Comments"', '"CounterRef"', '"Ref1"',
+                      '"Ref2"', '"JrnlMemo"', '"Address"', '"BankAcct"', '"BnkAccount"', '"CheckAcct"'):
+        assert prohibida not in codigo, prohibida
+    # La ventana: no cancelados, de los últimos DIAS_PAGOS días hasta hoy.
+    assert "T0.\"Canceled\" = 'N'" in codigo
+    assert f"ADD_DAYS(CURRENT_DATE, -{diagnostico.DIAS_PAGOS})" in codigo
+    assert 'T0."DocDate" <= CURRENT_DATE' in codigo
+
+
+def _sqlite_pagos() -> tuple[sqlite3.Connection, date]:
+    """Pagos y líneas inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.create_function("ADD_DAYS", 2, lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat())
+    con.create_function("TO_VARCHAR", 2, lambda d, formato: d[:10])
+    con.execute('CREATE TABLE "DUMMY" ("DUMMY" TEXT)')
+    con.execute("INSERT INTO \"DUMMY\" VALUES ('X')")
+    con.execute('CREATE TABLE "OVPM" ("DocEntry" INT, "DocNum" INT, "DocType" TEXT, "Canceled" TEXT, '
+                '"DocDate" TEXT, "CashSum" NUMERIC, "CreditSum" NUMERIC, "CheckSum" NUMERIC, '
+                '"TrsfrAcct" TEXT, "TrsfrSum" NUMERIC, "PayNoDoc" TEXT, "NoDocSum" NUMERIC)')
+    con.execute('CREATE TABLE "VPM2" ("DocNum" INT, "InvType" TEXT)')
+    hoy = date.fromisoformat(con.execute("SELECT CURRENT_DATE").fetchone()[0])
+    return con, hoy
+
+
+def _dia(hoy: date, dias: int) -> str:
+    return (hoy - timedelta(days=dias)).isoformat()
+
+
+def _pagos_de_prueba(con: sqlite3.Connection, hoy: date) -> None:
+    con.executemany('INSERT INTO "OVPM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        # DocEntry, DocNum, DocType, Canceled, DocDate, Cash, Credit, Check, TrsfrAcct, Trsfr, PayNoDoc, NoDocSum
+        (1, 101, "S", "N", _dia(hoy, 1), 0, 0, 0, "1110", 1000.4, "N", 0),       # una factura
+        (2, 102, "S", "N", _dia(hoy, 2), 0, 0, 0, "1110", 500, "N", 200),        # factura y a cuenta: mixto
+        (3, 103, "S", "N", _dia(hoy, 3), 0, 0, 300, None, 0, "N", 0),            # solo otras líneas, cheque
+        (4, 104, "S", "N", _dia(hoy, 4), 100, 0, 0, None, 0, "N", 0),            # sin líneas: a cuenta
+        (5, 105, "S", "N", _dia(hoy, 5), 0, 0, 0, "1120", 700, "Y", 700),        # otra línea y PayNoDoc
+        (6, 106, "C", "N", _dia(hoy, 6), 0, 50, 0, None, 0, "N", 0),             # cliente con tarjeta
+        (7, 107, "A", "N", _dia(hoy, 7), 0, 0, 0, "1110", 80, "N", 0),           # a una cuenta
+        (8, 108, "S", "N", _dia(hoy, 182), 0, 0, 0, "1110", 10, "N", 0),         # primer día de la ventana
+        (9, 109, "S", "N", _dia(hoy, 183), 0, 0, 0, "1110", 9999, "N", 0),       # fuera de la ventana
+        (10, 110, "S", "Y", _dia(hoy, 1), 0, 0, 0, "1110", 9999, "N", 0),        # cancelado
+        (11, 111, "S", "N", _dia(hoy, -1), 0, 0, 0, "1110", 9999, "N", 0),       # mañana
+        (12, 112, "S", "N", _dia(hoy, 8), 20, 0, 0, "1110", 30, "N", 0),         # dos medios, a cuenta
+    ])
+    con.executemany('INSERT INTO "VPM2" VALUES (?, ?)', [
+        (1, "18"), (1, "18"),   # dos líneas de factura: el pago cuenta una vez
+        (2, "18"),
+        (3, "30"),              # un asiento
+        (5, "19"),
+        (8, "18"),
+        (9, "18"), (10, "18"),
+    ])
+
+
+def test_pagos_efectuados_en_sqlite_cuenta_cada_seccion():
+    con, hoy = _sqlite_pagos()
+    _pagos_de_prueba(con, hoy)
+    filas = con.execute(SQL_PAGOS.read_text(encoding="utf-8")).fetchall()
+    muestra = [
+        # a_cuenta|S: 104, 105 y 112, del más reciente al más antiguo.
+        ("muestra", f"a_cuenta|104|{_dia(hoy, 4)}|S|N", 1, None),
+        ("muestra", f"a_cuenta|105|{_dia(hoy, 5)}|S|N", 1, None),
+        ("muestra", f"a_cuenta|112|{_dia(hoy, 8)}|S|N", 1, None),
+    ]
+    assert filas == [
+        ("doc_type", "A", 1, 80),
+        ("doc_type", "C", 1, 50),
+        ("doc_type", "S", 7, 2660),
+        ("cruce", "a_cuenta", 3, 850),
+        ("cruce", "con_facturas", 3, 1510),
+        ("cruce", "solo_otras_lineas", 1, 300),
+        ("cruce", "mixto", 1, 500),
+        ("medio", "cheque", 1, 300),
+        ("medio", "efectivo", 2, 120),
+        ("medio", "tarjeta", 1, 50),
+        ("medio", "transferencia", 6, 2320),
+        ("cuenta_transferencia", "1110|A", 1, 80),
+        ("cuenta_transferencia", "1110|S", 4, 1540),
+        ("cuenta_transferencia", "1120|S", 1, 700),
+        ("muestra", f"a_cuenta|107|{_dia(hoy, 7)}|A|N", 1, None),
+        ("muestra", f"a_cuenta|106|{_dia(hoy, 6)}|C|N", 1, None),
+        *muestra,
+        ("muestra", f"con_facturas|101|{_dia(hoy, 1)}|S|Y", 1, None),
+        ("muestra", f"con_facturas|102|{_dia(hoy, 2)}|S|Y", 1, None),
+        ("muestra", f"con_facturas|108|{_dia(hoy, 182)}|S|Y", 1, None),
+        ("muestra", f"solo_otras_lineas|103|{_dia(hoy, 3)}|S|N", 1, None),
+    ]
+
+
+def test_pagos_efectuados_en_sqlite_la_muestra_trae_los_3_mas_recientes_por_caso_y_tipo():
+    con, hoy = _sqlite_pagos()
+    con.executemany('INSERT INTO "OVPM" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        (n, 200 + n, "S", "N", _dia(hoy, 10 - n), 0, 0, 0, "1110", 1, "N", 0) for n in range(1, 6)
+    ])
+    muestra = [f[1] for f in con.execute(SQL_PAGOS.read_text(encoding="utf-8")) if f[0] == "muestra"]
+    assert muestra == [f"a_cuenta|{200 + n}|{_dia(hoy, 10 - n)}|S|N" for n in (5, 4, 3)]
+
+
+def test_pagos_efectuados_en_sqlite_sin_pagos_no_trae_filas():
+    con, _ = _sqlite_pagos()
+    assert con.execute(SQL_PAGOS.read_text(encoding="utf-8")).fetchall() == []
