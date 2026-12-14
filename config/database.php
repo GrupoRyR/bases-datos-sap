@@ -103,7 +103,8 @@ return [
             env('DB_VENTAS_PASSWORD') ?: null,
         ),
 
-        // Own write user advised (security study H4); falls back to DB_USERNAME like the others.
+        // Own write user advised (security study H4); falls back to DB_USERNAME like the others,
+        // but on the VPS the API refuses to apply a TESORERIA run without it (contract 15.1, TB-06).
         'tesoreria' => $connection(
             env('DB_TESORERIA_DATABASE', 'tesoreria_sap'),
             env('DB_TESORERIA_USERNAME') ?: null,

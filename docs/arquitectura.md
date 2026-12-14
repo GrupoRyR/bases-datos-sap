@@ -150,7 +150,7 @@ Cinco bases en el mismo servidor MySQL (§3 del plan), una conexión por base:
 | `maestros` | `maestros_sap` | Tablas del conjunto MAESTROS |
 | `cartera` | `cartera_sap` | Tablas del conjunto CARTERA |
 | `ventas` | `ventas_sap` | Tablas de los conjuntos VENTAS, PEDIDOS y PRODUCCION |
-| `tesoreria` | `tesoreria_sap` | Tablas del conjunto TESORERIA (contrato §15): beneficiarios, cuentas bancarias cifradas y su registro de cambios. Usuario propio de escritura (`DB_TESORERIA_USERNAME`); si falta, usa el de `DB_USERNAME` como las demás |
+| `tesoreria` | `tesoreria_sap` | Tablas del conjunto TESORERIA (contrato §15): beneficiarios, cuentas bancarias cifradas y su registro de cambios. Usuario propio de escritura (`DB_TESORERIA_USERNAME`); si falta, usa el de `DB_USERNAME` como las demás, pero en el VPS la API no aplica una corrida de TESORERIA sin usuario propio (contrato §15.1, PENDIENTE TB-06) |
 
 - Una migración de un conjunto declara su conexión; el migrador la usa en `up()` y `down()`:
 

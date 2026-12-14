@@ -117,7 +117,7 @@ Una corrida abierta que pasa **30 minutos sin recibir lotes** queda `vencida`, s
 - `batch`: entero desde 1, consecutivo en la corrida (no por parte). Hasta **1.000 filas** por lote y una sola parte.
 - `columns`: exactamente las columnas de la parte (§5, §6, §10, §11, §12, §14 o §15), en cualquier orden y sin repetir; en una corrida `complemento`, solo las de §10.5. Cada fila de `rows` es una lista con un valor por columna, en ese orden. **Excepciones de transición:** un lote de `VENTAS` puede omitir `ganancia_bruta`, `kilos`, `codigo_envio`, `familia_gsp`, `entrega` y `unidad_medida` (§10); uno de `clientes` o `proveedores`, `contacto_principal` y `tipo_documento`, y uno de `contactos`, `telefono_2` (§5.2). La API acepta ambos encabezados, con y sin esa columna, y guarda `null` cuando falta. Cualquier otra columna que falte o sobre sigue dando 422. Existen porque el robot del PC de TI se actualiza después del servidor y la corrida de las 02:00 no debe fallar entre los dos.
 - Valores: enteros como número JSON; montos como texto decimal con punto, hasta 2 decimales y sin separador de miles (`"1234567.89"`), con `-` si son negativos; cantidades y tasas (solo en `VENTAS`, `PEDIDOS` y `PRODUCCION`, §10, §11 y §12) igual que los montos pero con hasta 6 decimales (`"2.500000"`); booleanos como `true`/`false`; fechas `"AAAA-MM-DD"`; horas ISO 8601 con zona; texto hasta 4.000 caracteres, recortado; `null` si falta. Las columnas obligatorias no pueden llegar nulas ni vacías.
-- Una llave (§5, §6, §10, §11 y §12) no puede repetirse en la corrida, ni dentro del lote ni entre lotes.
+- Una llave (§5, §6, §10, §11, §12, §14 y §15) no puede repetirse en la corrida, ni dentro del lote ni entre lotes.
 
 Respuestas:
 
@@ -316,7 +316,7 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 |---|---|---|
 | Servidor | `ROBOT_HMAC_KEYS` | Llaves del robot, `id:secreto` separadas por comas |
 | Servidor | `BASES_SAP_FRANJAS_BLOQUEADAS` | Horas bloqueadas, por defecto `00:00,05:00,06:00,12:00,12:30` |
-| Servidor | `DB_TESORERIA_DATABASE`, `DB_TESORERIA_USERNAME`, `DB_TESORERIA_PASSWORD` | Base de TESORERIA (por defecto `tesoreria_sap`) y su usuario de escritura propio; sin usuario, usa el de `DB_USERNAME` (§15) |
+| Servidor | `DB_TESORERIA_DATABASE`, `DB_TESORERIA_USERNAME`, `DB_TESORERIA_PASSWORD` | Base de TESORERIA (por defecto `tesoreria_sap`) y su usuario de escritura propio; sin usuario, usa el de `DB_USERNAME`, pero en el VPS la API no aplica una corrida de TESORERIA sin él (§15.1) |
 | Robot | `BASES_SAP_API_URL` | Base de la app, p. ej. `https://<subdominio>` |
 | Robot | `BASES_SAP_ROBOT_KEY_ID`, `BASES_SAP_ROBOT_SECRET` | Su llave |
 | Robot | `BASES_SAP_CSV_DIR` | Carpeta de CSV, fuera del repo |
@@ -856,12 +856,16 @@ Los beneficiarios de los pagos de Tesorería y las cuentas bancarias de los prov
 - **Cierre (§4.3).** En una transacción: inserta o actualiza por llave, pone `sincronizado_en`, inactiva lo que no llegó (nunca borra) y escribe el registro de cambios (§15.5). `activas_mysql` son las filas de la empresa con `activo = true`, como en MAESTROS. Una parte con 0 filas no se aplica y la corrida falla. VALIDAR CON EL CATÁLOGO: que las dos empresas tengan cuentas de proveedores en `OCRB`; si una no tiene, se propone una excepción para `cuentas_bancarias`.
 - **Conteo nocturno.** `conteo_sap.<parte>` es el `COUNT(*)` de la misma consulta, en la misma conexión, justo después de extraer. Contar no lee números de cuenta.
 - PENDIENTE (TB-06): cómo responde la API a una corrida de TESORERIA en un servidor que no tiene configurada la conexión `tesoreria` (GoDaddy hoy).
+- PENDIENTE (TB-06): en el VPS, la API se niega a aplicar una corrida de TESORERIA si `DB_TESORERIA_USERNAME` está vacía (§9). Así el usuario compartido de `DB_USERNAME` nunca escribe en `tesoreria_sap`.
 
 ### 15.2 Sin carpeta y sin números en claro
 
 - TESORERIA **no escribe CSV**, ni de beneficiarios ni de cuentas: las cuentas son blanco de fraude y los beneficiarios traen correos personales. No deja nada en `BASES_SAP_CSV_DIR`.
 - El número de cuenta solo existe en la memoria del robot, entre la lectura de SAP y el cifrado (§15.4). Nunca va a un CSV, a un log, a un archivo de estado, a un mensaje de error ni al cuerpo de una petición.
-- Los errores se registran sin valores: solo la clase del error, la parte y el número de fila. Lo mismo el `error` de `fallar` (§4.4).
+- Los errores se registran sin valores: solo la clase del error, la parte y el número de fila. Lo mismo el `error` de `fallar` (§4.4), que la API además revisa (§15.4).
+- **Barrera.** La consulta de cuentas corre detrás de una barrera: cualquier excepción se vuelve a lanzar como un error con solo la clase, la parte y el número de fila, con `from None`. Así ninguna traza encadenada lleva un valor.
+- `robot/etl/registro.py` escribe trazas completas en el log (`exc_info`). Por eso la prueba del número inventado (§15.9) revisa también ese archivo.
+- Riesgo menor, documentado: si el proceso de Python se cae, un volcado de memoria de Windows podría guardar el número.
 - El catálogo y el diagnóstico que corre el coordinador nunca leen números de cuenta (`CLAUDE.md`).
 - `documento`, `tipo_documento` y `correo` son datos personales (Ley 1581 de 2012): ni el robot ni la API escriben sus valores en el log.
 
@@ -907,7 +911,7 @@ Una sola consulta del robot lee `OCRB`, con las columnas una por una. Lee el nú
 | **`version_llave`** | Ver abajo | Entero positivo |
 | **`activo`** | `true` en toda cuenta que está en SAP; la que deja de llegar queda `false` (§4.1). VALIDAR CON EL CATÁLOGO si `OCRB` tiene una bandera propia de cuenta activa | Booleano |
 
-**Número normalizado.** La columna del número en `OCRB` es VALIDAR CON EL CATÁLOGO (se espera `Account`). El robot le quita espacios, guiones y puntos y lo pasa a mayúscula. De ese número salen `numero`, `ultimos4` y `huella`. PENDIENTE: qué hacer con un número que no termina en 4 dígitos. Hasta decidirlo, el robot falla la corrida con la clase del error y el número de fila, sin valores.
+**Número normalizado.** La columna del número en `OCRB` es VALIDAR CON EL CATÁLOGO (se espera `Account`). El robot le quita espacios, guiones y puntos y lo pasa a mayúscula. De ese número salen `numero`, `ultimos4` y `huella`. PENDIENTE: qué hacer con un número que no termina en 4 dígitos. Hasta decidirlo, el robot falla la corrida con la clase del error y el número de fila, sin valores. PENDIENTE también: si el número normalizado tiene 8 caracteres o menos, `ultimos4` muestra la mitad o más; se decide una longitud mínima o menos dígitos visibles.
 
 **Cifrado y firma**, en la memoria del robot, antes de escribir o enviar nada:
 
@@ -936,7 +940,15 @@ Una sola consulta del robot lee `OCRB`, con las columnas una por una. Lee el nú
 - `cifrado` no es base64 válido o, decodificado, tiene menos de 49 bytes (48 del sobre más el contenido);
 - `firma` no es base64 de exactamente 64 bytes;
 - `version_llave` no es un entero positivo;
-- **número en claro:** `cifrado` o cualquier otra columna de texto de la fila parece un número de cuenta, es decir, trae solo dígitos, espacios o guiones y tiene 6 dígitos o más. Esta regla aplica a `cuentas_bancarias`, no a `beneficiarios`, donde `documento` sí es un número.
+- `codigo_socio` trae `|`, que separa los campos de la cadena firmada;
+- **número en claro:** `cifrado`, `tipo_cuenta` o `banco_nombre` parece un número de cuenta, es decir, trae solo dígitos, espacios o guiones y tiene 6 dígitos o más.
+
+Sobre la regla de número en claro:
+
+- No revisa `codigo_socio`, `banco_codigo` ni `ultimos4`: un `codigo_socio` puede ser un NIT solo con dígitos y `banco_codigo` es un código.
+- Aplica a `cuentas_bancarias`, no a `beneficiarios`, donde `documento` sí es un número.
+- En las corridas de TESORERIA, la API la aplica también al `error` de `fallar` (§4.4), porque el panel muestra las corridas. Ahí rechaza cualquier tramo de 6 dígitos o más, aunque lleve espacios o guiones en medio: 422, y la corrida vence sola (§4.1) si el robot no manda otro texto.
+- Es una red de seguridad, no la garantía. La garantía es la prueba del número inventado (§15.9).
 
 ### 15.5 Registro de cambios: `cuentas_bancarias_cambios`
 
@@ -945,7 +957,7 @@ Lo lleva la API, no el robot. Al aplicar cada corrida bien cerrada, compara por 
 | `tipo_cambio` | Cuándo |
 |---|---|
 | `nueva` | La cuenta no existía en MySQL |
-| `cambiada` | Existía y llegó con otra `huella`, también si estaba inactiva y vuelve con otro número |
+| `cambiada` | Existía y llegó con otra `huella`, también si estaba inactiva y vuelve con otro número, o si vuelve y su `huella` de antes ya se purgó (§15.7) |
 | `reactivada` | Estaba inactiva y vuelve con la misma `huella` |
 | `inactivada` | Estaba activa y no llegó en la corrida, o llegó con `activo = false` |
 
@@ -979,7 +991,12 @@ Reglas:
 
 ### 15.7 Retención
 
-30 días después de que una cuenta o su socio quedan inactivos, la API pone `cifrado` y `firma` en `null`. La fila, `huella`, `ultimos4` y el registro de cambios se quedan. Si la cuenta vuelve a estar activa, la siguiente corrida trae `cifrado` y `firma` de nuevo.
+- 30 días después de que una cuenta o su socio quedan inactivos, la API pone `cifrado` y `firma` en `null`.
+- `huella` también pasa a `null`, pero solo cuando la cuenta misma lleva 30 días inactiva. La purga nunca toca la `huella` de una cuenta activa, así el agregado de §15.8 sigue cuadrando.
+- Por eso `cifrado`, `firma` y `huella` son obligatorias en el lote (§15.4), pero pueden ser `null` en MySQL y en `v_cuentas_bancarias`.
+- La fila, `ultimos4` y el registro de cambios se quedan.
+- Si la cuenta vuelve a estar activa, la siguiente corrida trae `cifrado`, `firma` y `huella` de nuevo. Si su `huella` ya se había purgado, el registro de cambios marca `cambiada` (§15.5).
+- PENDIENTE (Tesorería): cuánto tiempo guarda el registro de cambios los `ultimos4`; por ejemplo, el plazo de conservación de los libros de comercio.
 
 ### 15.8 Totales y comparación (§13.2)
 
@@ -1010,9 +1027,9 @@ En `TESORERIA`, sin `desde` ni `hasta`, dos grupos en este orden: `beneficiarios
   - que las dos empresas tengan cuentas de proveedores.
 
   Ni el catálogo ni el diagnóstico seleccionan la columna del número.
-- **Correo.** El diagnóstico de llenado de la orden 052 (TB-01, solo conteos) decide si queda el respaldo de `OCPR.E_MailL` (§15.3).
+- **Correo.** Resuelto: el respaldo de `OCPR.E_MailL` se mantiene (§15.3, punto 4).
 - **Con fakes, antes del primer número real:**
-  - un número inventado (`000012345678`) no aparece en ningún CSV, log, archivo de estado ni cuerpo de petición (TB-05);
+  - un número inventado (`000012345678`) no aparece en ningún CSV, log, archivo de estado ni cuerpo de petición, tampoco en el log escrito con trazas (`exc_info`, §15.2) (TB-05);
   - la API rechaza con 422 un número en claro (TB-06);
   - una cuenta cambiada agrega exactamente una fila de cambio (TB-07).
 - **`--comparar --conjunto TESORERIA`** cuadra en las dos empresas.
