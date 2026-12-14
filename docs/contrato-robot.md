@@ -909,29 +909,57 @@ Una sola consulta del robot lee `OCRB`, con las columnas una por una. Lee el nú
 | **`cifrado`** | Ver abajo | Texto, base64 |
 | **`firma`** | Ver abajo | Texto, base64 de 64 bytes |
 | **`version_llave`** | Ver abajo | Entero positivo |
+| **`firmado_en`** | Hora UTC en que el robot firmó la fila, en ISO 8601 con `Z` y segundos enteros (p. ej. `2026-12-14T07:02:15Z`) | Hora (§4.2) |
 | **`activo`** | `true` en toda cuenta que está en SAP; la que deja de llegar queda `false` (§4.1). VALIDAR CON EL CATÁLOGO si `OCRB` tiene una bandera propia de cuenta activa | Booleano |
 
 **Número normalizado.** La columna del número en `OCRB` es VALIDAR CON EL CATÁLOGO (se espera `Account`). El robot le quita espacios, guiones y puntos y lo pasa a mayúscula. De ese número salen `numero`, `ultimos4` y `huella`. PENDIENTE: qué hacer con un número que no termina en 4 dígitos. Hasta decidirlo, el robot falla la corrida con la clase del error y el número de fila, sin valores. PENDIENTE también: si el número normalizado tiene 8 caracteres o menos, `ultimos4` muestra la mitad o más; se decide una longitud mínima o menos dígitos visibles.
 
 **Cifrado y firma**, en la memoria del robot, antes de escribir o enviar nada:
 
-- **`huella`**: HMAC-SHA256 del número normalizado (UTF-8) con la llave de huella del robot, en hexadecimal minúscula. La misma cuenta da la misma huella en cada corrida: es lo que compara el registro de cambios (§15.5). La llave de huella nunca sale del robot. Cambiarla cambia todas las huellas; PENDIENTE (TB-05) su procedimiento, para que no marque todas las cuentas como `cambiada`.
+- **`huella`**: HMAC-SHA256 con la llave de huella del robot, en hexadecimal minúscula, sobre estos bytes:
+
+  ```text
+  UTF-8("TESORERIA-v1|{banco_codigo}|{tipo_cuenta}|{numero}")
+  ```
+
+  `numero` es el número normalizado y un `tipo_cuenta` nulo va como cadena vacía.
+  - La misma cuenta da la misma huella en cada corrida: es lo que compara el registro de cambios (§15.5). Un cambio de banco o de tipo con el mismo número da otra huella y cuenta como cambio.
+  - El mismo número, con el mismo banco y tipo, da la misma huella en dos socios o en las dos empresas. Por eso solo la ve Tesorería (§15.6).
+  - La llave de huella nunca sale del robot. Cambiarla cambia todas las huellas; PENDIENTE (TB-05) su procedimiento, para que no marque todas las cuentas como `cambiada`.
 - **`cifrado`**: base64 estándar, con relleno, de `crypto_box_seal` (libsodium; `SealedBox` de PyNaCl) hacia la llave pública de Tesorería. Lo que se sella es este JSON en UTF-8, sin espacios (valores inventados):
 
   ```json
-  {"empresa":"SGX","codigo_socio":"PN000000001","id_cuenta":7,"banco_codigo":"07","tipo_cuenta":"ahorros","numero":"000012345678"}
+  {"empresa":"SGX","codigo_socio":"PN000000001","id_cuenta":7,"banco_codigo":"07","tipo_cuenta":"ahorros","numero":"000012345678","firmado_en":"2026-12-14T07:02:15Z"}
   ```
 
-  Con `crypto_box_seal` la llave del robot no puede abrir lo que selló: solo Tesorería, con su llave privada. Al abrirlo, Tesorería comprueba que `empresa`, `codigo_socio`, `id_cuenta`, `banco_codigo` y `tipo_cuenta` coinciden con la fila.
+  Con `crypto_box_seal` la llave del robot no puede abrir lo que selló: solo Tesorería, con su llave privada.
 - **`firma`**: base64 de la firma Ed25519 separada (64 bytes) del robot sobre estos bytes:
 
   ```text
-  UTF-8("{empresa}|{codigo_socio}|{id_cuenta}|{version_llave}|") + los bytes de cifrado (decodificado del base64)
+  UTF-8("TESORERIA-v1|{empresa}|{codigo_socio}|{id_cuenta}|{version_llave}|{banco_codigo}|{tipo_cuenta}|{por_defecto}|{activo}|{ultimos4}|{huella}|{firmado_en}|") + los bytes de cifrado (decodificado del base64)
   ```
 
-  `id_cuenta` y `version_llave` van en decimal, sin ceros a la izquierda. La firma **nunca cubre el número en claro**: un número de cuenta es tan corto que se podría adivinar contra la firma. Tesorería verifica la firma con la llave pública del robot antes de abrir `cifrado` (su tarea T1). La API no tiene llaves y no la verifica.
-- **`version_llave`**: la versión del juego de llaves con que se selló y firmó (la pública de Tesorería y la de firma del robot). Sube en 1 al rotar cualquiera de las dos. PENDIENTE (TB-05 y T1 de Tesorería): cómo se rotan y cómo recibe Tesorería la llave pública de firma.
-- **Llaves.** El robot las lee de archivos fuera del repo, nunca del repo ni de una variable con la llave en texto. PENDIENTE (TB-05): los nombres de las variables con sus rutas, que se agregan a §9.
+  - `id_cuenta` y `version_llave` van en decimal, sin ceros a la izquierda. `por_defecto` y `activo` van como `true` o `false`. Un `tipo_cuenta` nulo va como cadena vacía. `firmado_en` va tal como en la fila.
+  - El robot firma de nuevo en cada corrida, con un `firmado_en` nuevo.
+  - La firma **nunca cubre el número en claro**: un número de cuenta es tan corto que se podría adivinar contra la firma. Cubrir `huella` no revela nada: ya se guarda en MySQL.
+  - **La API también verifica la firma** con la llave pública de verificación del robot, que es pública y no es un secreto. A una fila cuya firma no verifica le responde 422, sin valores. La API nunca tiene la llave privada de Tesorería ni las llaves de firma o de huella del robot.
+  - Una cuenta que la API inactiva porque no llegó conserva la firma con que llegó, hecha con `activo = true`, así que ya no verifica. Tesorería no paga ni verifica cuentas inactivas.
+- **`version_llave`**: la versión del juego de llaves con que se selló y firmó (la pública de Tesorería y la de firma del robot). Sube en 1 al rotar cualquiera de las dos. Tesorería guarda una lista de versiones retiradas y las rechaza. PENDIENTE (TB-05 y T1 de Tesorería): cómo se rotan, cómo recibe Tesorería la llave pública de firma y cómo se comparte la lista de versiones retiradas.
+- **Llaves.**
+  - El robot las lee de archivos fuera del repo, nunca del repo ni de una variable con la llave en texto.
+  - La llave de huella tiene al menos 32 bytes al azar y la misma clasificación que la llave privada de firma. Nunca va al servidor, a un `.env`, a un respaldo sin cifrar ni a una carpeta sincronizada.
+  - Si la llave de huella se filtra, con `huella` y `ultimos4` se pueden probar todos los números posibles en segundos. Es un incidente de la Ley 1581 (se avisa a la SIC) y la llave se cambia.
+  - La llave pública de Tesorería va fijada: su SHA-256 queda fijo en el robot (en el repo o en el código), y el robot no sella si el archivo no coincide. Tesorería fija igual la llave pública de verificación del robot.
+  - PENDIENTE (TB-05): cómo se rotan las llaves.
+  - PENDIENTE (TB-05 y TB-06): los nombres de las variables que se agregan a §9. En el robot, las rutas de sus llaves; en el servidor, la llave pública de verificación del robot.
+
+**Lo que comprueba Tesorería (su tarea T1)**, antes de pagar a una cuenta:
+
+1. Verifica la firma con la llave pública del robot, antes de abrir `cifrado`.
+2. Rechaza una `version_llave` retirada.
+3. Rechaza una firma con `firmado_en` anterior a la última que vio para esa cuenta, o de hace más de 48 horas.
+4. Abre el sobre y comprueba que `empresa`, `codigo_socio`, `id_cuenta`, `banco_codigo`, `tipo_cuenta` y `firmado_en` coinciden con la fila, y que los últimos 4 caracteres de `numero` son `ultimos4`.
+5. Detecta los cambios por su cuenta: guarda su propio hash con sal del último `numero` que verificó o pagó para cada cuenta, lo compara y, si cambió, pide su propia aprobación. No depende del registro de cambios (§15.5).
 
 **Validación de la API.** 422 como en §4.2, con la fila y la columna en `errors` y **nunca el valor** en el mensaje, si:
 
@@ -940,7 +968,9 @@ Una sola consulta del robot lee `OCRB`, con las columnas una por una. Lee el nú
 - `cifrado` no es base64 válido o, decodificado, tiene menos de 49 bytes (48 del sobre más el contenido);
 - `firma` no es base64 de exactamente 64 bytes;
 - `version_llave` no es un entero positivo;
-- `codigo_socio` trae `|`, que separa los campos de la cadena firmada;
+- `firmado_en` no es una hora UTC con `Z` y segundos enteros;
+- `firma` no verifica con la llave pública de verificación del robot;
+- `codigo_socio`, `banco_codigo` o `tipo_cuenta` traen `|`, que separa los campos de la firma y de la huella;
 - **número en claro:** `cifrado`, `tipo_cuenta` o `banco_nombre` parece un número de cuenta, es decir, trae solo dígitos, espacios o guiones y tiene 6 dígitos o más.
 
 Sobre la regla de número en claro:
@@ -957,7 +987,7 @@ Lo lleva la API, no el robot. Al aplicar cada corrida bien cerrada, compara por 
 | `tipo_cambio` | Cuándo |
 |---|---|
 | `nueva` | La cuenta no existía en MySQL |
-| `cambiada` | Existía y llegó con otra `huella`, también si estaba inactiva y vuelve con otro número, o si vuelve y su `huella` de antes ya se purgó (§15.7) |
+| `cambiada` | Existía y llegó con otra `huella` (otro número, banco o tipo), también si estaba inactiva y vuelve con otro número, o si vuelve y su `huella` de antes ya se purgó (§15.7) |
 | `reactivada` | Estaba inactiva y vuelve con la misma `huella` |
 | `inactivada` | Estaba activa y no llegó en la corrida, o llegó con `activo = false` |
 
@@ -974,7 +1004,9 @@ Reglas:
 
 - **Solo se inserta.** La app nunca actualiza ni borra filas de esta tabla, y la purga de §15.7 no la toca.
 - Una cuenta que cambia da exactamente una fila por corrida.
-- Solo se compara la `huella`: un cambio de banco o de tipo de cuenta con el mismo número no da fila. PENDIENTE (Tesorería): si también debe registrarse.
+- Solo se compara la `huella`. Como incluye `banco_codigo` y `tipo_cuenta` (§15.4), un cambio de banco o de tipo con el mismo número también da `cambiada`.
+- **Es informativo, no un control de pagos.** Un usuario con escritura en MySQL podría alterarlo. Tesorería detecta los cambios por su cuenta al abrir el sobre (§15.4, su T1).
+- PENDIENTE (TB-06 y TB-07): el usuario de escritura no tiene `UPDATE` ni `DELETE` sobre `cuentas_bancarias_cambios`, y lo impone MySQL (permisos o un trigger que los rechace), no solo la app.
 - PENDIENTE (Tesorería): si la primera carga de cada empresa registra todas sus cuentas como `nueva` o no registra ninguna.
 
 ### 15.6 Vistas y permisos
@@ -982,9 +1014,10 @@ Reglas:
 | Vista | Qué trae |
 |---|---|
 | `v_beneficiarios` | `empresa`, las columnas de §15.3 y `sincronizado_en` |
-| `v_cuentas_bancarias` | `empresa`, todas las columnas de §15.4 **menos `huella`**, y `sincronizado_en` |
+| `v_cuentas_bancarias` | `empresa`, todas las columnas de §15.4, también `huella`, y `sincronizado_en` |
 | `v_cuentas_bancarias_cambios` | Todas las columnas de §15.5 |
 
+- `v_cuentas_bancarias` trae `huella` para que Tesorería pueda rearmar los bytes firmados (§15.4). Tesorería ya puede abrir todos los números, así que no gana nada nuevo.
 - En el VPS, cada vista se da con `GRANT SELECT`, una por una, al usuario de solo lectura de Tesorería. Nunca permiso sobre la base entera ni sobre las tablas, y ninguna otra app ni agente recibe permiso en `tesoreria_sap`.
 - Mientras la app siga en GoDaddy, donde cPanel da permisos por base y no se podrían aislar estas vistas, el conjunto queda apagado.
 - Una prueba de arquitectura comprueba que el panel y la API de consulta de las apps no leen este conjunto (TB-08).
@@ -1030,7 +1063,7 @@ En `TESORERIA`, sin `desde` ni `hasta`, dos grupos en este orden: `beneficiarios
 - **Correo.** Resuelto: el respaldo de `OCPR.E_MailL` se mantiene (§15.3, punto 4).
 - **Con fakes, antes del primer número real:**
   - un número inventado (`000012345678`) no aparece en ningún CSV, log, archivo de estado ni cuerpo de petición, tampoco en el log escrito con trazas (`exc_info`, §15.2) (TB-05);
-  - la API rechaza con 422 un número en claro (TB-06);
+  - la API rechaza con 422 un número en claro y una fila con firma que no verifica (TB-06);
   - una cuenta cambiada agrega exactamente una fila de cambio (TB-07).
 - **`--comparar --conjunto TESORERIA`** cuadra en las dos empresas.
 - Antes del primer número real, el usuario hace sus pasos U2, U3, U5, U7 y U12 de `odd/tasks/tesoreria-beneficiarios.md`.
