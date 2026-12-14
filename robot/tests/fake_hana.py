@@ -263,6 +263,21 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                       "solo_contacto", "con_correo_fe", "sin_ninguno"), f))
             for f in (("todos", 40, 30, 27, 3, 4, 25, 6), ("activos", 32, 26, 24, 2, 3, 22, 3))
         ],
+        # Pagos efectuados (orden 20261214-bases-sap-053): conteos, sumas, cuentas de mayor y una
+        # muestra inventados. La muestra no trae total.
+        "diagnostico/pagos_efectuados": [
+            {"seccion": s, "clave": c, "pagos": n, "total": t} for s, c, n, t in (
+                ("doc_type", "A", 4, 2000000), ("doc_type", "C", 1, 50000), ("doc_type", "S", 20, 90000000),
+                ("cruce", "a_cuenta", 3, 1500000), ("cruce", "con_facturas", 16, 87000000),
+                ("cruce", "solo_otras_lineas", 1, 1500000), ("cruce", "mixto", 2, 8000000),
+                ("medio", "cheque", 1, 500000), ("medio", "transferencia", 24, 91550000),
+                ("cuenta_transferencia", "11100505|A", 4, 2000000),
+                ("cuenta_transferencia", "11100505|S", 15, 80000000),
+                ("cuenta_transferencia", "11200510|S", 5, 9550000),
+                ("muestra", "a_cuenta|1201|2026-10-20|S|N", 1, None),
+                ("muestra", "con_facturas|1205|2026-10-25|S|Y", 1, None),
+            )
+        ],
         # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
         "diagnostico/ventas_vs_contabilidad": [
             dict(zip(("mes", "cuenta", "nombre_cuenta", "clase", "neto", "neto_factura", "neto_nota_credito",
