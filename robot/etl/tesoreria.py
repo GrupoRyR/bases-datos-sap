@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import hashlib
 import json
 import logging
 import re
@@ -409,6 +410,23 @@ def preparar_cuentas(
         raise fallo
     proteger(parte.nombre, lambda: esquema.revisar_llave(parte, salida))
     return salida
+
+
+# --- Agregado de las huellas (§15.8) -----------------------------------------------------------
+
+# El agregado sin cuentas activas: los primeros 32 caracteres del SHA-256 de la cadena vacía.
+AGREGADO_SIN_CUENTAS = hashlib.sha256(b"").hexdigest()[:32]
+
+
+def agregado_cuentas(columnas: Sequence[str], filas: Sequence[Sequence[Any]]) -> str:
+    """`huellas.cuentas` de /totales (§15.8): las líneas `codigo_socio|id_cuenta|huella` de las
+    cuentas activas, ordenadas por bytes de menor a mayor y unidas por `\n` sin salto final;
+    los primeros 32 caracteres de su SHA-256 en hexadecimal minúscula. Sale de las filas ya
+    preparadas: nunca de un número, y ninguna huella suelta sale de aquí."""
+    codigo, id_cuenta, huella, activo = (columnas.index(n) for n in ("codigo_socio", "id_cuenta", "huella", "activo"))
+    lineas = sorted(f"{f[codigo]}{SEPARADOR}{f[id_cuenta]}{SEPARADOR}{f[huella]}".encode("utf-8")
+                    for f in filas if f[activo] is True)
+    return hashlib.sha256(b"\n".join(lineas)).hexdigest()[:32]
 
 
 # Cómo se prepara cada parte de TESORERIA.

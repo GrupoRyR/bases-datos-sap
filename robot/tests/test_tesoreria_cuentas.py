@@ -706,3 +706,66 @@ def test_comparar_sin_llaves_falla_solo_tesoreria_sin_vpn(ciclo, monkeypatch):
     assert _main(e, "--comparar", "--conjunto", CONJUNTO, dormir=_no_dormir) == 1
     assert e.vpn.conexiones == 0 and e.hana.ejecutadas == []
     assert e.servidor.peticiones_a("totales") == []
+
+
+# --- Comparison: the aggregate of the fingerprints (§15.8) ------------------------------------------
+
+_LINEAS = [("PN000000002", 3, "b" * 64), ("PN000000001", 10, "a" * 64), ("PN000000001", 9, "c" * 64)]
+_COLUMNAS_AGREGADO = ["codigo_socio", "id_cuenta", "huella", "activo"]
+
+
+def test_el_agregado_ordena_por_bytes_y_da_32_hexadecimales():
+    filas = [[c, i, h, True] for c, i, h in _LINEAS]
+    # Sorted by bytes, "PN000000001|10|..." goes before "PN000000001|9|...", not as numbers.
+    assert tesoreria.agregado_cuentas(_COLUMNAS_AGREGADO, filas) == "fb1fdcf38113c8c0bef8902d9165b054"
+    esperado = hashlib.sha256(
+        f"PN000000001|10|{'a' * 64}\nPN000000001|9|{'c' * 64}\nPN000000002|3|{'b' * 64}".encode()).hexdigest()[:32]
+    assert esperado == "fb1fdcf38113c8c0bef8902d9165b054"
+    # The order of the rows does not matter.
+    assert tesoreria.agregado_cuentas(_COLUMNAS_AGREGADO, filas[::-1]) == esperado
+
+
+def test_el_agregado_deja_fuera_las_inactivas_y_sin_cuentas_es_el_del_vacio():
+    filas = [[c, i, h, True] for c, i, h in _LINEAS] + [["PN000000003", 4, "d" * 64, False]]
+    assert tesoreria.agregado_cuentas(_COLUMNAS_AGREGADO, filas) == "fb1fdcf38113c8c0bef8902d9165b054"
+    assert tesoreria.agregado_cuentas(_COLUMNAS_AGREGADO, []) == "e3b0c44298fc1c149afbf4c8996fb924"
+    assert tesoreria.agregado_cuentas(_COLUMNAS_AGREGADO, [["PN1", 1, "d" * 64, False]]) == \
+        tesoreria.AGREGADO_SIN_CUENTAS == "e3b0c44298fc1c149afbf4c8996fb924"
+
+
+def test_comparar_da_las_cuentas_activas_y_su_agregado(escenario, llaves_tesoreria, monkeypatch):
+    import comparar
+
+    e = escenario
+    e.hana.datos["SGX"][PARTE].append(cuenta("PNSGX003", 14, numero="000055554444", activo="N"))
+    comparaciones, fallos = comparar.leer_sap(e.cfg, ["SGX"], AHORA.date(), robot_vpn=e.vpn,
+                                              conectar=e.hana.conectar, ahora=e.ahora, conjuntos=[CONJUNTO])
+    assert fallos == []
+    [c] = comparaciones
+    # One query of the accounts, without its COUNT(*): the comparison does not count.
+    assert [x.tipo for x in e.hana.ejecutadas if x.parte == PARTE] == ["todo"]
+    # The same fingerprints the extraction computes, from the same single accounts query.
+    [r] = extraccion.extraer(e.cfg, [_trabajo()], robot_vpn=e.vpn, conectar=e.hana.conectar, ahora=e.ahora)
+    huellas = {(f[0], f[1]): f[COLUMNAS.index("huella")] for f in r.filas[PARTE]}
+    lineas = sorted(f"{codigo}|{id_}|{h}".encode() for (codigo, id_), h in huellas.items() if id_ != 14)
+    agregado = hashlib.sha256(b"\n".join(lineas)).hexdigest()[:32]
+    assert c.sap == {"beneficiarios": comparar.Grupo(2, {}, {}, {}),
+                     PARTE: comparar.Grupo(3, {}, {}, {"cuentas": agregado})}
+
+
+def test_un_agregado_distinto_no_cuadra_y_solo_viaja_el_agregado(ciclo):
+    e = ciclo
+    assert _main(e, "--completa") == 0
+    corrida = _corridas_tesoreria(e)[0]
+    sueltas = {f["huella"] for c in _corridas_tesoreria(e) for f in c.filas(PARTE)}
+    totales = [p for p in e.servidor.peticiones if p.nombre in ("totales", "comparaciones")]
+    assert totales and not [p for p in totales if any(h in json.dumps(p.datos) for h in sueltas)]
+    # Change one fingerprint in what the API holds: only huellas.cuentas differs.
+    corrida.lotes[max(n for n, lote in corrida.lotes.items() if lote.parte == PARTE)].rows[0][
+        COLUMNAS.index("huella")] = "f" * 64
+    from test_historico import _no_dormir
+
+    assert _main(e, "--comparar", "--conjunto", CONJUNTO, "--empresa", corrida.empresa, dormir=_no_dormir) == 1
+    [ultima] = [p.datos for p in e.servidor.peticiones_a("comparaciones")][-1:]
+    assert ultima["conjunto"] == CONJUNTO and ultima["cuadra"] is False
+    assert [d["campo"] for d in ultima["diferencias"]] == ["huellas.cuentas"]

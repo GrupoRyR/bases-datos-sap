@@ -25,8 +25,9 @@ que guardó la app:
   (config.INTERRUPTORES: encendido por defecto, apagado con su variable en false;
   conjuntos_por_defecto) o si se pide con --conjunto.
 - TESORERIA (contrato §15.8): un grupo por parte, con las filas con `activo = true`, `sumas` y
-  `nulos` vacíos y, solo aquí, `huellas`: `{}` en beneficiarios (el agregado de las cuentas
-  llega con la parte cuentas_bancarias). Va solo con su interruptor encendido y el conjunto
+  `nulos` vacíos y, solo aquí, `huellas`: `{}` en beneficiarios y, en cuentas_bancarias,
+  `{"cuentas": <agregado>}` (tesoreria.agregado_cuentas), sacado de las huellas que la misma
+  extracción acaba de calcular. Nunca viajan números, ultimos4 ni huellas sueltas. Va solo con su interruptor encendido y el conjunto
   completo (tesoreria.revisar_completo), también con --conjunto: apagado, run_robot.py se niega.
 Las sumas van exactas en Decimal y se redondean al final, la mitad lejos del cero (como cada
 línea ya va redondeada, no cambian), y se comparan como texto.
@@ -302,15 +303,17 @@ def _cuentas_por_pagar(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: 
 def _tesoreria(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: date,
                ahora: Callable[[], datetime], renovar: Callable[[], Any],
                llaves: Llaves | None = None) -> dict[str, Grupo]:
-    """Contrato §15.8: un grupo por parte con las filas activas; huellas vacías en beneficiarios.
-    La extracción es la de la corrida, con su barrera (extraccion._parte_de_tesoreria) y las
+    """Contrato §15.8: un grupo por parte con las filas activas; huellas vacías en beneficiarios y
+    el agregado de las huellas en cuentas_bancarias. La extracción es la de la corrida, con su barrera (extraccion._parte_de_tesoreria) y las
     llaves que leyó leer_sap antes de la VPN."""
     trabajo = _trabajo_completo(cfg, "TESORERIA", empresa_cfg.codigo, hasta)
     r = _extraer(conn, empresa_cfg, trabajo, ahora, llaves)
     grupos: dict[str, Grupo] = {}
     for nombre in esquema.PARTES_POR_CONJUNTO["TESORERIA"]:
-        posicion = r.columnas[nombre].index("activo")
-        grupos[nombre] = Grupo(sum(1 for f in r.filas[nombre] if f[posicion] is True))
+        columnas, filas = r.columnas[nombre], r.filas[nombre]
+        posicion = columnas.index("activo")
+        huellas = {"cuentas": tesoreria.agregado_cuentas(columnas, filas)} if nombre == tesoreria.CUENTAS else {}
+        grupos[nombre] = Grupo(sum(1 for f in filas if f[posicion] is True), huellas=huellas)
     return grupos
 
 

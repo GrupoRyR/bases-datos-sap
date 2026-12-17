@@ -199,6 +199,12 @@ def _rechazo(mensaje: str, campo: str = "datos") -> _Error:
     return _Error(422, {"message": mensaje, "errors": {campo: [mensaje]}})
 
 
+def _agregado(cuentas: list[dict[str, Any]]) -> str:
+    """Contract §15.8, own copy: the active accounts' lines, sorted by bytes, SHA-256, 32 chars."""
+    lineas = sorted(f"{f['codigo_socio']}|{f['id_cuenta']}|{f['huella']}".encode("utf-8") for f in cuentas)
+    return hashlib.sha256(b"\n".join(lineas)).hexdigest()[:32] if lineas else HUELLA_VACIA
+
+
 def _de_base64(valor: Any) -> bytes | None:
     if not isinstance(valor, str):
         return None
@@ -505,7 +511,7 @@ class ApiFalsa:
                 {"clave": "beneficiarios", "filas": sum(1 for f in beneficiarios if f.get("activo") is True),
                  "sumas": {}, "nulos": {}, "huellas": {}},
                 {"clave": "cuentas_bancarias", "filas": len(cuentas), "sumas": {}, "nulos": {},
-                 "huellas": {"cuentas": HUELLA_VACIA}},
+                 "huellas": {"cuentas": _agregado(cuentas)}},
             ]
         if conjunto == "CUENTAS_POR_PAGAR":
             # §14.3 and §14.5: every closed run replaces both parts; one group per part and account.
