@@ -230,3 +230,47 @@ def entorno(escenario, entorno_completo, monkeypatch) -> SimpleNamespace:
 def comparacion_diaria(monkeypatch):
     """Turns the daily full comparison after a good --completa back on (see aislar_entorno)."""
     monkeypatch.setattr(run_robot, "_comparacion_diaria", _COMPARACION_DIARIA)
+
+
+# TESORERIA keys of the tests (contract §15.4): fixed INVENTED bytes, never a real key.
+SEMILLA_DE_PRUEBA = bytes(range(32))
+HUELLA_DE_PRUEBA = bytes(range(32, 64))
+
+
+def escribir_llave(ruta: Path, datos: bytes) -> Path:
+    """One line of standard base64, LF, like scripts/generar_llaves_tesoreria.py writes it."""
+    import base64
+
+    ruta.write_text(base64.b64encode(datos).decode("ascii") + "\n", encoding="ascii", newline="")
+    return ruta
+
+
+@pytest.fixture
+def llaves_tesoreria(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The three TESORERIA key files in tmp (outside the repo), their path variables set and the
+    public key pinned. Tesorería's key pair is fresh in every test; `privada` opens what the
+    robot sealed and `verificacion` checks what it signed."""
+    import hashlib
+
+    from nacl.public import PrivateKey
+    from nacl.signing import SigningKey
+
+    import tesoreria_llaves
+
+    carpeta = tmp_path / "llaves"
+    carpeta.mkdir()
+    privada = PrivateKey.generate()
+    publica = bytes(privada.public_key)
+    rutas = {
+        tesoreria_llaves.VARIABLE_FIRMA: escribir_llave(carpeta / "tesoreria_firma.key", SEMILLA_DE_PRUEBA),
+        tesoreria_llaves.VARIABLE_HUELLA: escribir_llave(carpeta / "tesoreria_huella.key", HUELLA_DE_PRUEBA),
+        tesoreria_llaves.VARIABLE_PUBLICA: escribir_llave(carpeta / "tesoreria_publica.pub", publica),
+    }
+    for variable, ruta in rutas.items():
+        monkeypatch.setenv(variable, str(ruta))
+    monkeypatch.setattr(tesoreria_llaves, "SHA256_LLAVE_PUBLICA", hashlib.sha256(publica).hexdigest())
+    return SimpleNamespace(
+        carpeta=carpeta, rutas=rutas, privada=privada, publica=publica,
+        semilla=SEMILLA_DE_PRUEBA, huella=HUELLA_DE_PRUEBA,
+        verificacion=SigningKey(SEMILLA_DE_PRUEBA).verify_key,
+    )

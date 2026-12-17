@@ -46,6 +46,27 @@ py -3.14 -m venv .venv
 BASES_SAP_TESORERIA=false
 ```
 
+10. Las cuentas bancarias de TESORERIA (contrato §15.4) se sellan y se firman en la memoria del robot con tres llaves. Cada una vive en un **archivo fuera del repo**, de una sola línea de base64, y su variable trae solo la **ruta** del archivo, nunca la llave en texto:
+
+    | Variable | Archivo |
+    |---|---|
+    | `BASES_SAP_TESORERIA_LLAVE_FIRMA` | La semilla Ed25519 con que el robot firma cada cuenta (32 bytes). Privada |
+    | `BASES_SAP_TESORERIA_LLAVE_HUELLA` | La llave HMAC de la huella (al menos 32 bytes al azar). Privada, con la misma clasificación que la de firma |
+    | `BASES_SAP_TESORERIA_LLAVE_PUBLICA` | La llave pública X25519 de Tesorería (32 bytes), la que entrega Tesorería. Pública |
+
+    - Las dos privadas nunca van al repo, a un `.env`, a un respaldo sin cifrar, a una carpeta sincronizada (OneDrive, SharePoint…), a la carpeta de los CSV ni al servidor. El robot se niega a leer una llave dentro del repo. En Windows, deja el archivo legible solo por la cuenta que corre el robot.
+    - La llave pública de Tesorería va **fijada**: `SHA256_LLAVE_PUBLICA` de `etl\tesoreria_llaves.py` es el SHA-256 de sus 32 bytes, y el robot no sella si el archivo no coincide. Hoy vale `None`, porque la llave real todavía no existe: así el robot se niega a sellar. **Antes de encender `BASES_SAP_TESORERIA`, el coordinador pone el valor real en un commit.** Para sacarlo del archivo que entregue Tesorería: `.venv\Scripts\python.exe -c "import base64,hashlib,sys; print(hashlib.sha256(base64.b64decode(open(sys.argv[1]).read().strip(), validate=True)).hexdigest())" <ruta del archivo>`.
+    - Con TESORERIA encendido, el robot lee las tres llaves una vez por sesión de SAP, antes de subir la VPN. Si falta una variable o un archivo, si no es una línea de base64, si no tiene el largo o si la pública no es la fijada, falla solo TESORERIA (etapa `CONFIGURACION`, con la variable y el problema, sin la ruta ni un byte de la llave) y los demás conjuntos siguen.
+    - `version_llave` es `VERSION_LLAVE` en el mismo archivo (hoy `1`): sube en 1 al rotar la pública de Tesorería o la de firma del robot. Cómo se rotan sigue PENDIENTE en el contrato.
+
+    ```
+    BASES_SAP_TESORERIA_LLAVE_FIRMA=D:\llaves-robot\tesoreria_firma.key
+    BASES_SAP_TESORERIA_LLAVE_HUELLA=D:\llaves-robot\tesoreria_huella.key
+    BASES_SAP_TESORERIA_LLAVE_PUBLICA=D:\llaves-robot\tesoreria_publica.pub
+    ```
+
+    (Rutas de ejemplo.) Usa PyNaCl, que está en `requirements.txt`: al actualizar a esta versión, el coordinador corre `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
+
 El `.env` nunca se sube a Git. Los CSV quedan en `BASES_SAP_CSV_DIR`, fuera del repo.
 
 ### Cifrado con HANA (TLS)
