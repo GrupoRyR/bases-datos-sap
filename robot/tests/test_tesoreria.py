@@ -1,6 +1,7 @@
 """TESORERIA (contract §15), part beneficiarios, with fakes: the switch (off by default), the
-"incomplete" refusal until cuentas_bancarias exists, the e-mail rule, the extraction without CSV,
-the error barrier (no value in any log, message or request) and the comparison.
+"incomplete" refusal while a part is missing, the e-mail rule, the extraction without CSV, the
+error barrier (no value in any log, message or request) and the comparison. The part
+cuentas_bancarias, its keys and its leak test are in test_tesoreria_cuentas.py.
 
 Every value here is invented.
 """
@@ -41,9 +42,10 @@ SECRETO = "000012345678"
 INCOMPLETO = "TESORERIA incompleto: falta cuentas_bancarias"
 
 
-def _completo(monkeypatch) -> None:
-    """Makes TESORERIA complete with only beneficiarios (cuentas_bancarias comes in its PR)."""
-    monkeypatch.setattr(tesoreria, "PARTES", ("beneficiarios",))
+def _incompleto(monkeypatch) -> None:
+    """Makes TESORERIA incomplete again, as it was before cuentas_bancarias existed: the refusal
+    stays covered for any part that may be missing."""
+    monkeypatch.delitem(esquema.PARTES, "cuentas_bancarias")
 
 
 def _prohibida(*args, **kwargs):
@@ -60,12 +62,12 @@ def test_la_parte_beneficiarios_tiene_las_columnas_del_contrato():
     assert parte.nombres == COLUMNAS
     assert {c.nombre for c in parte.columnas if c.requerida} == OBLIGATORIAS
     assert {c.nombre: c.tipo for c in parte.columnas}["activo"] == esquema.BOOL
-    assert esquema.PARTES_POR_CONJUNTO[CONJUNTO] == ("beneficiarios",)
-    assert esquema.PARTES_POR_SOLICITUD[(CONJUNTO, None)] == ("beneficiarios",)
+    assert esquema.PARTES_POR_CONJUNTO[CONJUNTO] == ("beneficiarios", "cuentas_bancarias")
+    assert esquema.PARTES_POR_SOLICITUD[(CONJUNTO, None)] == ("beneficiarios", "cuentas_bancarias")
     assert not [k for k in esquema.PARTES_POR_SOLICITUD if k[0] == CONJUNTO and k[1] is not None]
     assert CONJUNTO in esquema.CONJUNTOS_SIN_CSV
     assert tesoreria.PARTES == ("beneficiarios", "cuentas_bancarias")
-    assert tesoreria.partes_que_faltan() == ["cuentas_bancarias"]
+    assert tesoreria.partes_que_faltan() == []
 
 
 # --- Switch (§9 and §15.1) -----------------------------------------------------------------------
@@ -86,7 +88,6 @@ def test_el_interruptor_esta_apagado_por_defecto_y_con_cualquier_valor_que_no_se
 def test_un_valor_verdadero_enciende_tesoreria(entorno_completo, monkeypatch, valor):
     monkeypatch.setenv(VARIABLE, valor)
     assert CONJUNTO in config._encendidos()
-    _completo(monkeypatch)
     assert CONJUNTO in tesoreria.revisar_completo(config.cargar_config()).conjuntos_encendidos
 
 
@@ -140,6 +141,7 @@ def test_apagado_la_revision_de_solicitudes_la_rechaza_como_desconocida(entorno,
 def test_comparar_tesoreria_apagado_o_incompleto_se_niega_sin_sap_ni_api(entorno, monkeypatch, caplog, valor):
     if valor is not None:
         monkeypatch.setenv(VARIABLE, valor)
+        _incompleto(monkeypatch)
     e = entorno
     with caplog.at_level(logging.INFO):
         assert _main(e, "--comparar", "--conjunto", CONJUNTO, fabrica_vpn=_prohibida, conectar=_prohibida,
@@ -154,11 +156,12 @@ def test_comparar_sin_conjunto_no_compara_tesoreria_apagado(entorno_completo):
     assert CONJUNTO not in comparar.conjuntos_por_defecto(config.cargar_config())
 
 
-# --- On but incomplete (until cuentas_bancarias exists) ------------------------------------------
+# --- On but incomplete (a part of tesoreria.PARTES missing from esquema.PARTES) -------------------
 
 
 def test_encendido_e_incompleto_es_una_linea_en_el_log_y_nada_mas(entorno, correos, monkeypatch, caplog):
     monkeypatch.setenv(VARIABLE, "true")
+    _incompleto(monkeypatch)
     e = entorno
     with caplog.at_level(logging.INFO):
         assert _main(e, "--completa") == 0
@@ -171,6 +174,7 @@ def test_encendido_e_incompleto_es_una_linea_en_el_log_y_nada_mas(entorno, corre
 def test_encendido_e_incompleto_la_revision_lo_deja_en_debug(entorno, monkeypatch, caplog):
     # The per-minute check writes nothing when it has no work: the line goes to DEBUG.
     monkeypatch.setenv(VARIABLE, "true")
+    _incompleto(monkeypatch)
     e = entorno
     niveles: list[int] = []
     original = tesoreria.revisar_completo
@@ -189,6 +193,7 @@ def test_encendido_e_incompleto_la_revision_lo_deja_en_debug(entorno, monkeypatc
 
 def test_revisar_completo_escribe_la_linea_en_el_nivel_pedido(entorno_completo, monkeypatch, caplog):
     monkeypatch.setenv(VARIABLE, "true")
+    _incompleto(monkeypatch)
     with caplog.at_level(logging.DEBUG, logger="bases_sap"):
         cfg = tesoreria.revisar_completo(config.cargar_config(), logging.DEBUG)
     assert CONJUNTO not in cfg.conjuntos_encendidos
@@ -197,11 +202,12 @@ def test_revisar_completo_escribe_la_linea_en_el_nivel_pedido(entorno_completo, 
 
 def test_encendido_y_completo_la_nocturna_lo_lleva_entero_en_modo_todo(monkeypatch):
     todos = trabajos_completos(["SGX", "SDC"], HOY, [], encendidos={CONJUNTO})
+    ambas = {"beneficiarios": "todo", "cuentas_bancarias": "todo"}
     assert [(t.empresa, t.tipo, t.partes, t.fecha_corte, t.ventana_fija) for t in todos if t.conjunto == CONJUNTO] == [
-        (empresa, "completa", {"beneficiarios": "todo"}, None, None) for empresa in ("SGX", "SDC")]
+        (empresa, "completa", ambas, None, None) for empresa in ("SGX", "SDC")]
     [t] = trabajos_de_solicitudes([{"id": 9, "empresa": "SDC", "conjunto": CONJUNTO, "parte": None}], HOY,
                                   encendidos={CONJUNTO})
-    assert (t.tipo, t.partes, t.fecha_corte, t.solicitudes) == ("solicitud", {"beneficiarios": "todo"}, None, [9])
+    assert (t.tipo, t.partes, t.fecha_corte, t.solicitudes) == ("solicitud", ambas, None, [9])
     with pytest.raises(TrabajoInvalido):
         trabajos_de_solicitudes([{"id": 10, "empresa": "SDC", "conjunto": CONJUNTO, "parte": "beneficiarios"}],
                                 HOY, encendidos={CONJUNTO})
@@ -267,7 +273,8 @@ def test_extrae_en_el_orden_del_contrato_con_su_conteo_y_sin_csv(escenario):
     [lectura] = e.hana.de("SGX", tipo="todo", parte="beneficiarios")
     [conteo] = e.hana.de("SGX", tipo="contar", parte="beneficiarios")
     assert lectura.conexion == conteo.conexion
-    # Phase 2: no CSV at all, before or after the API (which does not take TESORERIA yet).
+    # Phase 2: no CSV at all, before or after the API (which refuses a completa without
+    # cuentas_bancarias).
     fallos = envio.enviar(e.cliente, e.carpeta, [r], momento=AHORA, ahora=e.ahora)
     assert [etapa for etapa, _ in fallos] == ["API"]
     assert not [x for x in e.linea if x[0] == "csv"]
@@ -416,13 +423,14 @@ def test_la_consulta_en_sqlite_trae_cada_socio_una_vez_con_su_contacto_por_defec
 # --- Comparison (§15.8) ----------------------------------------------------------------------------
 
 
-def test_comparar_da_el_grupo_beneficiarios_con_las_filas_activas(escenario):
+def test_comparar_da_el_grupo_beneficiarios_con_las_filas_activas(escenario, llaves_tesoreria):
     e = escenario
     comparaciones, fallos = comparar.leer_sap(e.cfg, ["SGX"], AHORA.date(), robot_vpn=e.vpn,
                                               conectar=e.hana.conectar, ahora=e.ahora, conjuntos=[CONJUNTO])
     assert fallos == []
     [c] = comparaciones
-    assert c.sap == {"beneficiarios": comparar.Grupo(2, {}, {}, {})}
+    assert c.sap["beneficiarios"] == comparar.Grupo(2, {}, {}, {})
+    assert list(c.sap) == ["beneficiarios", "cuentas_bancarias"]
     assert not e.hana.de("SGX", tipo="contar")  # the comparison does not count
 
 

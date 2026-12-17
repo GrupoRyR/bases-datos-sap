@@ -21,7 +21,7 @@ Uso:
                                                    # las dos (encendido por defecto; para apagarlo,
                                                    # BASES_SAP_CUENTAS_POR_PAGAR=false), TESORERIA
                                                    # solo con BASES_SAP_TESORERIA=true (apagado por
-                                                   # defecto; sin cuentas_bancarias se niega),
+                                                   # defecto; necesita sus llaves, LEEME punto 10),
                                                    # más los registros del archivo (AUDITORIA, ORTT);
                                                    # si salió bien, la comparación diaria con SAP
     python run_robot.py --completa --empresa SGX   # solo una empresa (se puede repetir)

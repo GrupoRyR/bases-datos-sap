@@ -40,11 +40,33 @@ py -3.14 -m venv .venv
 7. Los pedidos abiertos (líneas de pedidos de clientes con cantidad pendiente) salen de `queries\pedidos\pedidos.sql`. Tampoco llevan variables: en Derivados el robot cambia el id del pedido de la app (`U_SGX_IdPedidoApp`) y la familia (`U_GSP_FAMILIA`), que solo existen en Segurex, por un vacío.
 
 8. La carpeta de los CSV es `BASES_SAP_CSV_DIR`. Si no la pones, el robot usa `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS`, la carpeta real del PC de TI. En cualquier otro PC ponla siempre a mano, con una ruta **fuera del repo**: los CSV traen datos de SAP y nunca se suben a Git.
-9. TESORERIA (contrato §15, los beneficiarios de los pagos de Tesorería) va **apagado por defecto**, al revés de las cuentas por pagar: sin la variable, vacía o en `false`, el robot no lo extrae, no lo envía, no lo compara y una solicitud suya falla como la de un conjunto desconocido; con `true` (o `1`, `si`) se enciende, pero el robot igual se niega, con la línea `TESORERIA incompleto: falta cuentas_bancarias` en el log, hasta que exista la parte `cuentas_bancarias`. Nunca escribe CSV ni entra al diagnóstico.
+9. TESORERIA (contrato §15, los beneficiarios de los pagos de Tesorería y las cuentas bancarias de los proveedores) va **apagado por defecto**, al revés de las cuentas por pagar: sin la variable, vacía o en `false`, el robot no lo extrae, no lo envía, no lo compara y una solicitud suya falla como la de un conjunto desconocido; con `true` (o `1`, `si`) se enciende, con sus dos partes, `beneficiarios` y `cuentas_bancarias`. Si en el código faltara alguna de las partes del contrato, el robot se niega con la línea `TESORERIA incompleto: falta <parte>` en el log. Nunca escribe CSV ni entra al diagnóstico. **No lo enciendas** antes de fijar la llave pública de Tesorería y de que el coordinador confirme las columnas de `OCRB` con el catálogo (punto 10 y contrato §15.9). En `cuentas_bancarias` el número de cuenta solo vive en la memoria del robot: lo normaliza (sin espacios, guiones ni puntos, en mayúscula), saca `ultimos4`, `por_defecto` y `huella`, lo sella para Tesorería y firma la fila; el lote nunca lleva el número. Un número que no termina en 4 dígitos, o un `|` en el código del socio, el banco o el tipo de cuenta, hace fallar TESORERIA con solo la clase del error, la parte y la fila.
 
 ```
 BASES_SAP_TESORERIA=false
 ```
+
+10. Las cuentas bancarias de TESORERIA (contrato §15.4) se sellan y se firman en la memoria del robot con tres llaves. Cada una vive en un **archivo fuera del repo**, de una sola línea de base64, y su variable trae solo la **ruta** del archivo, nunca la llave en texto:
+
+    | Variable | Archivo |
+    |---|---|
+    | `BASES_SAP_TESORERIA_LLAVE_FIRMA` | La semilla Ed25519 con que el robot firma cada cuenta (32 bytes). Privada |
+    | `BASES_SAP_TESORERIA_LLAVE_HUELLA` | La llave HMAC de la huella (al menos 32 bytes al azar). Privada, con la misma clasificación que la de firma |
+    | `BASES_SAP_TESORERIA_LLAVE_PUBLICA` | La llave pública X25519 de Tesorería (32 bytes), la que entrega Tesorería. Pública |
+
+    - Las dos del robot las crea, una vez y en una carpeta que ya exista fuera del repo, `.venv\Scripts\python.exe scripts\generar_llaves_tesoreria.py D:\llaves-robot`: deja `tesoreria_firma.key` y `tesoreria_huella.key` (privadas) y `tesoreria_firma.pub` (la llave pública de verificación, que reciben la API y Tesorería). Nunca sobrescribe un archivo, se niega a escribir dentro del repo y solo muestra en pantalla los nombres, la llave pública de verificación y su SHA-256 (con él Tesorería la fija), nunca una privada. La llave pública de Tesorería no la crea: la entrega Tesorería.
+    - Las dos privadas nunca van al repo, a un `.env`, a un respaldo sin cifrar, a una carpeta sincronizada (OneDrive, SharePoint…), a la carpeta de los CSV ni al servidor. El robot se niega a leer una llave dentro del repo. En Windows, deja el archivo legible solo por la cuenta que corre el robot.
+    - La llave pública de Tesorería va **fijada**: `SHA256_LLAVE_PUBLICA` de `etl\tesoreria_llaves.py` es el SHA-256 de sus 32 bytes, y el robot no sella si el archivo no coincide. Hoy vale `None`, porque la llave real todavía no existe: así el robot se niega a sellar. **Antes de encender `BASES_SAP_TESORERIA`, el coordinador pone el valor real en un commit.** Para sacarlo del archivo que entregue Tesorería: `.venv\Scripts\python.exe -c "import base64,hashlib,sys; print(hashlib.sha256(base64.b64decode(open(sys.argv[1]).read().strip(), validate=True)).hexdigest())" <ruta del archivo>`.
+    - Con TESORERIA encendido, el robot lee las tres llaves una vez por sesión de SAP, antes de subir la VPN. Si falta una variable o un archivo, si no es una línea de base64, si no tiene el largo o si la pública no es la fijada, falla solo TESORERIA (etapa `CONFIGURACION`, con la variable y el problema, sin la ruta ni un byte de la llave) y los demás conjuntos siguen.
+    - `version_llave` es `VERSION_LLAVE` en el mismo archivo (hoy `1`): sube en 1 al rotar la pública de Tesorería o la de firma del robot. Cómo se rotan sigue PENDIENTE en el contrato.
+
+    ```
+    BASES_SAP_TESORERIA_LLAVE_FIRMA=D:\llaves-robot\tesoreria_firma.key
+    BASES_SAP_TESORERIA_LLAVE_HUELLA=D:\llaves-robot\tesoreria_huella.key
+    BASES_SAP_TESORERIA_LLAVE_PUBLICA=D:\llaves-robot\tesoreria_publica.pub
+    ```
+
+    (Rutas de ejemplo.) Usa PyNaCl, que está en `requirements.txt`: al actualizar a esta versión, el coordinador corre `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 
 El `.env` nunca se sube a Git. Los CSV quedan en `BASES_SAP_CSV_DIR`, fuera del repo.
 
@@ -230,6 +252,7 @@ Corre en tres momentos:
   - CARTERA: la cartera actual, filas y suma de `saldo`.
   - VENTAS: de enero de 2025 a **ayer** (fecha de Bogotá), mes por mes: líneas, suma de `total` y de `cantidad`, y cuántas líneas tienen `kilos` y `codigo_envio` vacíos. Hasta ayer, y no hasta hoy, porque la app tiene lo que cargó la corrida de las 02:00: las ventas que SAP contabiliza durante el día saldrían como diferencias falsas. El mismo rango va a la consulta de SAP, a `/totales` y a `/comparaciones`.
   - CUENTAS_POR_PAGAR (contrato §14.5): un grupo por parte y cuenta, `cxp-<cuenta>` y `sf-<cuenta>` (por ejemplo `cxp-22050505`), con filas, suma de `saldo` y cuántas filas tienen `fecha_vencimiento` vacía. Va salvo que `BASES_SAP_CUENTAS_POR_PAGAR=false`, y siempre con `--conjunto CUENTAS_POR_PAGAR`.
+  - TESORERIA (contrato §15.8), solo encendido: `beneficiarios` y `cuentas_bancarias` con sus filas activas y, en las cuentas, `huellas.cuentas`: los primeros 32 caracteres del SHA-256 de las líneas `codigo_socio|id_cuenta|huella` de las cuentas activas, ordenadas por bytes. El robot lo saca de las huellas que calcula con la misma consulta de cuentas (y sus llaves, leídas antes de la VPN; sin llaves, solo TESORERIA falla). A la app solo viajan los conteos y ese agregado: nunca un número, `ultimos4` ni una huella suelta.
   - PEDIDOS y PRODUCCION no se comparan.
 - Las sumas se hacen exactas y se comparan como texto con 2 decimales (`total`, `saldo`) o 6 (`cantidad`). Un mes, una parte o la cartera que está en un lado y no en el otro también es una diferencia.
 - **Dos fases**, como siempre: con la VPN arriba solo consulta SAP; con la VPN abajo pide los totales a la app y guarda las comparaciones.
