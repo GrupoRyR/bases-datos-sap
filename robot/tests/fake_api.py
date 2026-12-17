@@ -7,6 +7,8 @@ corridas para que las pruebas revisen qué llegó a la "API".
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import gzip
 import hashlib
 import hmac
@@ -16,6 +18,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Callable
+
+from nacl.exceptions import BadSignatureError
+from nacl.signing import VerifyKey
 
 from api import ErrorRed, Respuesta
 from config import BOGOTA
@@ -40,6 +45,7 @@ PARTES = {
         "produccion_despiece", "produccion_rutas", "produccion_costeo_teorico",
     ),
     "CUENTAS_POR_PAGAR": ("cuentas_por_pagar", "saldos_favor"),
+    "TESORERIA": ("beneficiarios", "cuentas_bancarias"),
 }
 # Contrato §14.3: partes todo que pueden cerrar sin filas.
 PUEDEN_LLEGAR_VACIAS = frozenset({"saldos_favor"})
@@ -72,6 +78,7 @@ PARTES_POR_SOLICITUD = {
     ("PEDIDOS", None): {"pedidos"},
     ("PRODUCCION", None): set(PARTES["PRODUCCION"]),
     ("CUENTAS_POR_PAGAR", None): set(PARTES["CUENTAS_POR_PAGAR"]),
+    ("TESORERIA", None): set(PARTES["TESORERIA"]),
     ("MAESTROS", None): set(PARTES["MAESTROS"]),
     ("MAESTROS", "clientes"): {"clientes", "direcciones", "contactos"},
     ("MAESTROS", "proveedores"): {"proveedores", "direcciones", "contactos"},
@@ -97,6 +104,14 @@ _RE_LOTES = re.compile(r"^/corridas/(\d+)/lotes$")
 _RE_CERRAR = re.compile(r"^/corridas/(\d+)/cerrar$")
 _RE_FALLAR = re.compile(r"^/corridas/(\d+)/fallar$")
 _RE_FECHA = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Contract §15.4: what the API checks in each row of cuentas_bancarias (own copy).
+_RE_ULTIMOS4 = re.compile(r"[0-9]{4}")
+_RE_HUELLA = re.compile(r"[0-9a-f]{64}")
+_RE_FIRMADO_EN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_RE_SOLO_DIGITOS = re.compile(r"[0-9 -]+")
+# In the `error` of a failed TESORERIA run: any stretch of 6 digits or more, even with spaces
+# or hyphens in between (§15.4).
+_RE_TRAMO_DE_DIGITOS = re.compile(r"[0-9](?:[ -]*[0-9]){5,}")
 # Contract §13.2 and §13.3: datasets with totals and the limits of a comparison.
 CONJUNTOS_CON_TOTALES = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR", "TESORERIA")
 # Contract §15.8: SHA-256 of the empty string, first 32 characters (no active accounts).
@@ -184,6 +199,28 @@ def _rechazo(mensaje: str, campo: str = "datos") -> _Error:
     return _Error(422, {"message": mensaje, "errors": {campo: [mensaje]}})
 
 
+def _de_base64(valor: Any) -> bytes | None:
+    if not isinstance(valor, str):
+        return None
+    try:
+        return base64.b64decode(valor, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _mensaje_firmado(empresa: str, fila: dict[str, Any], sellado: bytes) -> bytes:
+    """The bytes the robot signs (contract §15.4), rebuilt from the row as the API would."""
+    def texto(valor: Any) -> str:
+        if valor is True or valor is False:
+            return "true" if valor else "false"
+        return "" if valor is None else str(valor)
+
+    campos = ["TESORERIA-v1", empresa, fila["codigo_socio"], fila["id_cuenta"], fila["version_llave"],
+              fila["banco_codigo"], fila["tipo_cuenta"], fila["por_defecto"], fila["activo"],
+              fila["ultimos4"], fila["huella"], fila["firmado_en"]]
+    return ("|".join(texto(c) for c in campos) + "|").encode("utf-8") + sellado
+
+
 class ApiFalsa:
     def __init__(
         self,
@@ -226,6 +263,9 @@ class ApiFalsa:
         self.totales: dict[tuple[str, str], Any] = {}
         # POST /comparaciones (§13.3): the bodies saved, in order; the id is the position + 1.
         self.comparaciones: list[dict[str, Any]] = []
+        # Contract §15.4: the robot's public verification key (32 bytes). With it, every row of
+        # cuentas_bancarias must carry a signature that verifies; without it, only the shape.
+        self.llave_verificacion: bytes | None = None
 
     # ------------------------------------------------------------ para pruebas
     def reloj(self) -> float:
@@ -455,13 +495,16 @@ class ApiFalsa:
             return grupos
         if conjunto == "TESORERIA":
             # §15.8: beneficiarios and cuentas_bancarias, active rows, empty sums and nulls and
-            # huellas. Runs of TESORERIA are not accepted yet (TB-06), so only the empty case.
-            corrida = self._ultima_completa(conjunto, empresa)
-            filas = corrida.filas("beneficiarios") if corrida else []
+            # huellas. Every closed run of TESORERIA brings both parts whole (§15.1).
+            cerradas = [c for c in self.corridas.values()
+                        if (c.conjunto, c.empresa, c.estado) == (conjunto, empresa, "cerrada")]
+            corrida = max(cerradas, key=lambda c: c.run_id) if cerradas else None
+            beneficiarios = corrida.filas("beneficiarios") if corrida else []
+            cuentas = [f for f in (corrida.filas("cuentas_bancarias") if corrida else []) if f.get("activo") is True]
             return [
-                {"clave": "beneficiarios", "filas": sum(1 for f in filas if f.get("activo") is True),
+                {"clave": "beneficiarios", "filas": sum(1 for f in beneficiarios if f.get("activo") is True),
                  "sumas": {}, "nulos": {}, "huellas": {}},
-                {"clave": "cuentas_bancarias", "filas": 0, "sumas": {}, "nulos": {},
+                {"clave": "cuentas_bancarias", "filas": len(cuentas), "sumas": {}, "nulos": {},
                  "huellas": {"cuentas": HUELLA_VACIA}},
             ]
         if conjunto == "CUENTAS_POR_PAGAR":
@@ -669,8 +712,47 @@ class ApiFalsa:
                     raise _rechazo("Fila anterior a ventana_desde.", f"rows.{i}.{columna}")
                 if corrida.ventana_hasta is not None and fila[posicion] > corrida.ventana_hasta:
                     raise _rechazo("Fila posterior a ventana_hasta.", f"rows.{i}.{columna}")
+        if parte == "cuentas_bancarias":
+            self._revisar_cuentas(corrida, columns, rows)
         corrida.lotes[batch] = Lote(batch, parte, list(columns), rows, sha)
         return 201, {"batch": batch, "rows": len(rows)}
+
+    def _revisar_cuentas(self, corrida: Corrida, columns: list[str], rows: list[list[Any]]) -> None:
+        """Contract §15.4, «Validación de la API»: 422 with the row and the column, never the
+        value. Own copy of the signed bytes, so as not to repeat a mistake of the robot."""
+        for i, fila in enumerate(rows):
+            f = dict(zip(columns, fila))
+
+            def rechazar(columna: str, mensaje: str) -> _Error:
+                return _rechazo(mensaje, f"rows.{i}.{columna}")
+
+            if not isinstance(f["ultimos4"], str) or not _RE_ULTIMOS4.fullmatch(f["ultimos4"]):
+                raise rechazar("ultimos4", "ultimos4 son exactamente 4 dígitos.")
+            if not isinstance(f["huella"], str) or not _RE_HUELLA.fullmatch(f["huella"]):
+                raise rechazar("huella", "huella son 64 hexadecimales en minúscula.")
+            sellado, firma = _de_base64(f["cifrado"]), _de_base64(f["firma"])
+            if sellado is None or len(sellado) < 49:
+                raise rechazar("cifrado", "cifrado no es un sobre en base64.")
+            if firma is None or len(firma) != 64:
+                raise rechazar("firma", "firma no es base64 de 64 bytes.")
+            version = f["version_llave"]
+            if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+                raise rechazar("version_llave", "version_llave es un entero positivo.")
+            if not isinstance(f["firmado_en"], str) or not _RE_FIRMADO_EN.fullmatch(f["firmado_en"]):
+                raise rechazar("firmado_en", "firmado_en es una hora UTC con Z y segundos enteros.")
+            for columna in ("codigo_socio", "banco_codigo", "tipo_cuenta"):
+                if isinstance(f[columna], str) and "|" in f[columna]:
+                    raise rechazar(columna, f"{columna} no puede traer |.")
+            for columna in ("cifrado", "tipo_cuenta", "banco_nombre"):
+                valor = f[columna]
+                if (isinstance(valor, str) and _RE_SOLO_DIGITOS.fullmatch(valor)
+                        and sum(c.isdigit() for c in valor) >= 6):
+                    raise rechazar(columna, f"{columna} parece un número de cuenta en claro.")
+            if self.llave_verificacion is not None:
+                try:
+                    VerifyKey(self.llave_verificacion).verify(_mensaje_firmado(corrida.empresa, f, sellado), firma)
+                except BadSignatureError:
+                    raise rechazar("firma", "La firma no verifica.") from None
 
     def _cerrar(self, corrida: Corrida, datos: dict[str, Any], cuerpo: bytes) -> tuple[int, dict[str, Any]]:
         batches, filas = datos.get("batches"), datos.get("filas")
@@ -739,6 +821,9 @@ class ApiFalsa:
         error = datos.get("error")
         if not isinstance(error, str) or not error or len(error) > 1000:
             raise _rechazo("error va de 1 a 1.000 caracteres.", "error")
+        if corrida.conjunto == "TESORERIA" and _RE_TRAMO_DE_DIGITOS.search(error):
+            # §15.4: the panel shows the runs, so no stretch of 6 digits or more.
+            raise _rechazo("error parece traer un número de cuenta.", "error")
         self._terminar(corrida, "fallida", error)
         return 200, {"run_id": corrida.run_id, "estado": "fallida"}
 

@@ -15,8 +15,8 @@ los envoltorios de consultas.py:
   sacadas de las filas por su etiqueta (tipo "complemento"). Una etiqueta que la consulta de adentro no
   tiene falla como en HANA (invalid column name).
 - TESORERIA: la consulta trae otras columnas que las del contrato (los correos crudos, sin
-  `tipo`; tesoreria.py prepara las filas), así que sus filas van con los alias de la consulta
-  y salen en las columnas que lista su SELECT (columnas_select).
+  `tipo`; el número de cuenta; tesoreria.py prepara las filas), así que sus filas van con los
+  alias de la consulta y salen en las columnas que lista su SELECT (columnas_select).
 - CUENTAS_POR_PAGAR (consultas.sql_cxp): `X."Cuenta visible" IN (...)` -> filas de esas
   cuentas; `X."trans_id" NOT IN (...)` -> sin esos asientos; y el filtro de prefijos de
   adentro (`(T1."CardCode" LIKE 'PN%' OR ...)`, consultas.sql_prefijos_cxp) -> filas cuyo
@@ -413,7 +413,37 @@ def datos_empresa(empresa: str, clientes: int = 3, proveedores: int = 2) -> dict
                      correo_contacto="contacto@example.com", activo="N"),
         beneficiario(f"EM{empresa}003", "Empleado tres", correo_socio="empleado@example.com"),
     ]
+    # TESORERIA (contrato §15.4), con los alias de su consulta: dos cuentas del primer proveedor
+    # (la primera es su cuenta por defecto, con el número escrito de otra forma) y una del
+    # segundo. Números inventados, con espacios, guiones y puntos para probar la normalización:
+    # NUMEROS_DE_PRUEBA los lista, crudos y normalizados.
+    datos["cuentas_bancarias"] = [
+        cuenta(f"PN{empresa}001", 11, numero="0000 1234 5678", banco_defecto="07",
+               cuenta_defecto="0000-1234-5678"),
+        cuenta(f"PN{empresa}001", 12, banco="51", numero="0000-8765-4321", banco_defecto="07",
+               cuenta_defecto="0000-1234-5678"),
+        cuenta(f"PN{empresa}002", 13, numero="1111.2222.3333"),
+    ]
     return datos
+
+
+# Los números de cuenta de las filas de cuentas_bancarias de datos_empresa, crudos y normalizados:
+# ninguno debe salir del robot (contrato §15.9).
+NUMEROS_DE_PRUEBA = (
+    "0000 1234 5678", "0000-1234-5678", "000012345678",
+    "0000-8765-4321", "000087654321",
+    "1111.2222.3333", "111122223333",
+)
+
+
+def cuenta(codigo_socio: str, id_cuenta: Any, *, banco: str | None = "07",
+           banco_nombre: str | None = "Banco de prueba", tipo_cuenta: str | None = None,
+           numero: Any = "000012345678", banco_defecto: str | None = None,
+           cuenta_defecto: Any = None, activo: str = "Y") -> dict[str, Any]:
+    """Fila de tesoreria/cuentas_bancarias.sql (llaves = alias de la consulta), con valores inventados."""
+    return {"codigo_socio": codigo_socio, "id_cuenta": id_cuenta, "banco_codigo": banco,
+            "banco_nombre": banco_nombre, "tipo_cuenta": tipo_cuenta, "numero": numero,
+            "banco_defecto": banco_defecto, "cuenta_defecto": cuenta_defecto, "activo": activo}
 
 
 def beneficiario(codigo: str, nombre: str, *, documento: str | None = "000000001",

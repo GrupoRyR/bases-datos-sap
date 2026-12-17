@@ -9,10 +9,13 @@ conectar a HANA, solo los trabajos de esa empresa; un error de la VPN, todos.
 Los mensajes de error no llevan valores de SAP: van a la API (/fallar) y al
 correo de TI (contrato §4.4). Las partes de TESORERIA se leen, se preparan y se
 cuentan detrás de la barrera de tesoreria.py (contrato §15.2): sus errores solo
-dicen la clase, la parte y la fila.
+dicen la clase, la parte y la fila. Las llaves de cuentas_bancarias (§15.4) se leen
+una vez, antes de subir la VPN; si no se pueden leer, fallan solo esos trabajos, y las
+filas crudas de esa parte (con los números de cuenta) se vacían apenas se preparan.
 """
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -23,8 +26,10 @@ import consultas
 import esquema
 import hana
 import tesoreria
+import tesoreria_llaves
 from config import Config, ConfigError, EmpresaHana
 from registro import obtener
+from tesoreria_llaves import Llaves
 from trabajos import TIPOS_CON_CONTEO, Trabajo
 from vpn import RobotVPN, VpnError
 
@@ -197,14 +202,15 @@ def resultado_fallido(trabajo: Trabajo, exc: BaseException) -> Resultado:
     return r
 
 
-def _extraer_trabajo(conn: Any, empresa_cfg: EmpresaHana, r: Resultado, ahora: Callable[[], datetime]) -> None:
+def _extraer_trabajo(conn: Any, empresa_cfg: EmpresaHana, r: Resultado, ahora: Callable[[], datetime],
+                     llaves: Llaves | None = None) -> None:
     t = r.trabajo
     if t.ventana_fija:
         _extraer_con_ventana_fija(conn, empresa_cfg, r)
     elif t.conjunto in esquema.CONJUNTOS_CON_VENTANA:
         _extraer_en_ventana(conn, empresa_cfg, r)
     else:
-        _extraer_partes(conn, empresa_cfg, r)
+        _extraer_partes(conn, empresa_cfg, r, llaves=llaves, ahora=ahora)
     r.extraida_en = ahora().isoformat(timespec="seconds")
     log.info(
         "%s extraído: %s%s%s.", t.nombre,
@@ -264,7 +270,8 @@ def _sql_con_ventana_fija(sql: str, t: Trabajo) -> str:
     return consultas.sql_desde_fecha(sql, t.ventana_fija or "")
 
 
-def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
+def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado, *, llaves: Llaves | None = None,
+                    ahora: Callable[[], datetime] = config.ahora) -> None:
     t = r.trabajo
     esquema_db = empresa_cfg.esquema
     con_conteo = t.tipo in TIPOS_CON_CONTEO
@@ -278,7 +285,8 @@ def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
         if t.ventana_fija and parte.columna_ventana:
             sql = _sql_con_ventana_fija(sql, t)
         if parte.conjunto == tesoreria.CONJUNTO:
-            filas = _parte_de_tesoreria(conn, esquema_db, r, parte, sql, con_conteo)
+            contexto = tesoreria.Contexto(t.empresa, llaves, ahora)
+            filas = _parte_de_tesoreria(conn, esquema_db, r, parte, sql, con_conteo, contexto)
             _revisar_vacia(t, nombre, modo, filas)
             r.columnas[nombre], r.filas[nombre] = parte.nombres, filas
             continue
@@ -323,15 +331,24 @@ def _revisar_vacia(t: Trabajo, nombre: str, modo: str, filas: list[list[Any]]) -
 
 
 def _parte_de_tesoreria(conn: Any, esquema_db: str, r: Resultado, parte: esquema.Parte, sql: str,
-                        con_conteo: bool) -> list[list[Any]]:
+                        con_conteo: bool, contexto: tesoreria.Contexto) -> list[list[Any]]:
     """Una parte de TESORERIA (contrato §15): la lectura, la preparación de cada fila y el
     COUNT(*) van detrás de la barrera (tesoreria.proteger), así que un error solo dice la clase,
-    la parte y la fila. Siempre en modo `todo`, sin ventana ni filtro de cambios."""
+    la parte y la fila. Siempre en modo `todo`, sin ventana ni filtro de cambios.
+
+    cuentas_bancarias sin llaves falla antes de leer HANA. Sus filas crudas traen los números
+    de cuenta (§15.2): la lista se vacía apenas se preparan, también si la preparación falla.
+    """
     t = r.trabajo
+    if parte.nombre == tesoreria.CUENTAS:
+        tesoreria.revisar_contexto(parte, contexto)
     columnas, datos = tesoreria.proteger(
         parte.nombre, lambda: _leer(conn, esquema_db, t.empresa, parte, sql)
     )
-    filas = tesoreria.preparar(parte, columnas, datos)
+    try:
+        filas = tesoreria.preparar(parte, columnas, datos, contexto)
+    finally:
+        datos.clear()
     if con_conteo and r.conteo_sap is not None:
         # COUNT(*) de la misma consulta, en la misma conexión (contrato §15.1).
         etiqueta = f"{t.empresa} {parte.nombre} (conteo)"
@@ -350,12 +367,16 @@ def extraer_resultados(
     resultados: list[Resultado],
     ahora: Callable[[], datetime],
     extraer: Extractor = _extraer_trabajo,
+    llaves: Llaves | None = None,
 ) -> None:
     """Extrae cada resultado en esta conexión. Nunca lanza: un error falla solo su resultado.
 
     `extraer(conn, empresa_cfg, resultado, ahora)` llena un resultado; por defecto, el de
     las corridas de siempre. El complemento de ventas (complemento.py) pasa el suyo.
+    `llaves` (las de TESORERIA, ya leídas) le llegan a `extraer` como `llaves=`.
     """
+    if llaves is not None:
+        extraer = functools.partial(extraer, llaves=llaves)
     for r in resultados:
         try:
             extraer(conn, empresa_cfg, r, ahora)
@@ -366,7 +387,7 @@ def extraer_resultados(
 
 def _extraer_empresa(
     cfg: Config, empresa: str, resultados: list[Resultado], conectar: Callable[..., Any],
-    ahora: Callable[[], datetime], extra: Extra | None,
+    ahora: Callable[[], datetime], extra: Extra | None, llaves: Llaves | None = None,
 ) -> None:
     empresa_cfg = cfg.hana.empresas.get(empresa)
     if empresa_cfg is None:
@@ -375,7 +396,7 @@ def _extraer_empresa(
         return
     try:
         with conectar(cfg.hana, empresa_cfg) as conn:
-            extraer_resultados(conn, empresa_cfg, resultados, ahora)
+            extraer_resultados(conn, empresa_cfg, resultados, ahora, llaves=llaves)
             if extra is not None:
                 try:
                     extra(conn, empresa)
@@ -439,6 +460,36 @@ def sesion(
     return fallos
 
 
+def llaves_de_tesoreria(fallar: Callable[[str], None]) -> Llaves | None:
+    """Las llaves de TESORERIA (tesoreria_llaves.cargar), o None si no se pueden leer: entonces
+    `fallar(mensaje)` falla lo que las necesitaba, con un mensaje sin ruta ni bytes. Un error
+    que no es ErrorLlaves solo deja su clase: su texto podría traer algo de una llave."""
+    mensaje = ""
+    try:
+        return tesoreria_llaves.cargar()
+    except tesoreria_llaves.ErrorLlaves as exc:
+        mensaje = str(exc)
+    except Exception as exc:
+        mensaje = f"Llaves de TESORERIA: error inesperado al leerlas ({type(exc).__name__})."
+    log.error("%s", mensaje)
+    fallar(mensaje)
+    return None
+
+
+def _llaves_para(resultados: list[Resultado], llaves: Llaves | None) -> Llaves | None:
+    """Contrato §15.4: si algún trabajo trae cuentas_bancarias, sus llaves se leen ahora, una
+    vez y antes de la VPN. Si no se pueden leer, fallan solo esos trabajos (CONFIGURACION)."""
+    con_cuentas = [r for r in resultados if tesoreria.necesita_llaves(r.trabajo)]
+    if not con_cuentas or llaves is not None:
+        return llaves
+
+    def fallar(mensaje: str) -> None:
+        for r in con_cuentas:
+            r.fallar("CONFIGURACION", mensaje)
+
+    return llaves_de_tesoreria(fallar)
+
+
 def extraer(
     cfg: Config,
     trabajos: list[Trabajo],
@@ -448,14 +499,21 @@ def extraer(
     sin_vpn: bool = False,
     extra: Extra | None = None,
     ahora: Callable[[], datetime] = config.ahora,
+    llaves: Llaves | None = None,
 ) -> list[Resultado]:
     """Extrae todos los trabajos con una sola sesión de VPN. Nunca lanza por un trabajo.
 
     `extra(conn, empresa)` corre una vez por conexión de empresa después de sus
-    trabajos (lo usa el archivo); sus errores quedan en el log.
+    trabajos (lo usa el archivo); sus errores quedan en el log. Las llaves de TESORERIA se
+    leen antes de la VPN si algún trabajo las necesita (o llegan en `llaves`); si fallan, esos
+    trabajos salen fallidos sin tocar SAP y los demás siguen.
     """
     resultados = [Resultado(t) for t in trabajos]
     if not resultados:
+        return resultados
+    llaves = _llaves_para(resultados, llaves)
+    pendientes = [r for r in resultados if r.error is None]
+    if not pendientes:
         return resultados
 
     robot = None if sin_vpn else (robot_vpn or RobotVPN(cfg.vpn))
@@ -467,15 +525,15 @@ def extraer(
                 robot.conectar()
             except VpnError as exc:
                 log.error("FALLO en la etapa VPN: %s", exc)
-                for r in resultados:
+                for r in pendientes:
                     r.fallar("VPN", mensaje_seguro(exc))
                 return resultados
 
         por_empresa: dict[str, list[Resultado]] = {}
-        for r in resultados:
+        for r in pendientes:
             por_empresa.setdefault(r.trabajo.empresa, []).append(r)
         for empresa, grupo in por_empresa.items():
-            _extraer_empresa(cfg, empresa, grupo, conectar, ahora, extra)
+            _extraer_empresa(cfg, empresa, grupo, conectar, ahora, extra, llaves)
     finally:
         if robot is not None:
             try:

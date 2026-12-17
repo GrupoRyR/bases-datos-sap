@@ -18,11 +18,15 @@ ARCHIVOS = sorted(QUERIES.rglob("*.sql"))
 ESQUEMAS = ("SEGUREX", "HBT_SDERIVADOS")
 VALIDAR = "VALIDAR CON DATOS REALES"
 # Las únicas consultas que leen las cuentas bancarias de los socios (OCRB): diagnósticos de
-# solo conteos (orden 20261204-bases-sap-030). Ningún valor de OCRB sale de HANA; lo revisa
-# test_diagnostico.py.
+# solo conteos (orden 20261204-bases-sap-030), donde ningún valor de OCRB sale de HANA (lo
+# revisa test_diagnostico.py), y tesoreria/cuentas_bancarias.sql, la ÚNICA consulta de datos que
+# lee el número de cuenta: TESORERIA (contrato §15.4) lo necesita para sellarlo hacia Tesorería,
+# y el robot lo tiene solo en memoria hasta cifrarlo (test_tesoreria_cuentas.py revisa que no
+# llegue a ningún archivo, log, estado, correo ni petición).
 CONSULTAS_CON_OCRB = frozenset({
     "diagnostico/cuentas_bancarias.sql",
     "diagnostico/cuentas_bancarias_cifradas.sql",
+    "tesoreria/cuentas_bancarias.sql",
 })
 
 

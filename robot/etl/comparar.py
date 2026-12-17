@@ -43,6 +43,7 @@ comparación diaria, los de conjuntos_por_defecto, una vez al día después de u
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 from dataclasses import dataclass, field
@@ -56,9 +57,11 @@ import esquema
 import extraccion
 import hana
 import historico
+import tesoreria
 from api import ApiCliente, ApiError, ApiRechazo
 from config import Config, EmpresaHana
 from registro import obtener
+from tesoreria_llaves import Llaves
 from trabajos import trabajo_historico_ventas, trabajos_completos
 
 log = obtener("comparar")
@@ -183,9 +186,10 @@ def formatear(valor: Decimal, decimales: int) -> str:
 # --- FASE 1: los totales de SAP ---------------------------------------------------------------
 
 
-def _extraer(conn: Any, empresa_cfg: EmpresaHana, trabajo: Any, ahora: Callable[[], datetime]) -> extraccion.Resultado:
+def _extraer(conn: Any, empresa_cfg: EmpresaHana, trabajo: Any, ahora: Callable[[], datetime],
+             llaves: Llaves | None = None) -> extraccion.Resultado:
     r = extraccion.Resultado(trabajo)
-    extraccion.extraer_resultados(conn, empresa_cfg, [r], ahora)
+    extraccion.extraer_resultados(conn, empresa_cfg, [r], ahora, llaves=llaves)
     if r.error is not None:
         raise extraccion.FalloTrabajo(r.etapa or "EXTRACCION", r.error)
     return r
@@ -296,10 +300,13 @@ def _cuentas_por_pagar(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: 
 
 
 def _tesoreria(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: date,
-               ahora: Callable[[], datetime], renovar: Callable[[], Any]) -> dict[str, Grupo]:
+               ahora: Callable[[], datetime], renovar: Callable[[], Any],
+               llaves: Llaves | None = None) -> dict[str, Grupo]:
     """Contrato §15.8: un grupo por parte con las filas activas; huellas vacías en beneficiarios.
-    La extracción pasa por la barrera de TESORERIA (extraccion._parte_de_tesoreria)."""
-    r = _extraer(conn, empresa_cfg, _trabajo_completo(cfg, "TESORERIA", empresa_cfg.codigo, hasta), ahora)
+    La extracción es la de la corrida, con su barrera (extraccion._parte_de_tesoreria) y las
+    llaves que leyó leer_sap antes de la VPN."""
+    trabajo = _trabajo_completo(cfg, "TESORERIA", empresa_cfg.codigo, hasta)
+    r = _extraer(conn, empresa_cfg, trabajo, ahora, llaves)
     grupos: dict[str, Grupo] = {}
     for nombre in esquema.PARTES_POR_CONJUNTO["TESORERIA"]:
         posicion = r.columnas[nombre].index("activo")
@@ -351,22 +358,35 @@ def leer_sap(
             else:
                 comparaciones.append(Comparacion(conjunto, empresa, PRIMER_DIA.isoformat(), hasta.isoformat()))
 
+    # Contrato §15.4: las llaves de TESORERIA se leen una vez, antes de la VPN; si no se pueden
+    # leer, solo TESORERIA falla (CONFIGURACION) y no se consulta en SAP.
+    llaves: Llaves | None = None
+    con_llaves = [c for c in comparaciones if c.conjunto == tesoreria.CONJUNTO]
+    if con_llaves:
+        def fallar(mensaje: str) -> None:
+            for c in con_llaves:
+                c.fallar("CONFIGURACION", mensaje)
+
+        llaves = extraccion.llaves_de_tesoreria(fallar)
+    lectores = {**_LECTORES, tesoreria.CONJUNTO: functools.partial(_tesoreria, llaves=llaves)}
+
     def leer(conn: Any, empresa: str) -> None:
         empresa_cfg = cfg.hana.empresas[empresa]
         for c in comparaciones:
-            if c.empresa != empresa:
+            if c.empresa != empresa or c.error is not None:
                 continue
             try:
-                c.sap = _LECTORES[c.conjunto](cfg, conn, empresa_cfg, hasta, ahora, renovar)
+                c.sap = lectores[c.conjunto](cfg, conn, empresa_cfg, hasta, ahora, renovar)
             except Exception as exc:
                 c.fallar(_etapa(exc), extraccion.mensaje_seguro(exc))
                 log.error("Comparación %s: falló la lectura de SAP: %s", c.nombre, exc)
             renovar()
 
-    if not comparaciones:
-        return comparaciones, []  # nothing to read: no VPN session
-    fallos = extraccion.sesion(cfg, sorted({c.empresa for c in comparaciones}, key=empresas.index), leer,
-                               robot_vpn=robot_vpn, conectar=conectar, sin_vpn=sin_vpn)
+    pendientes = {c.empresa for c in comparaciones if c.error is None}
+    fallos: list[tuple[str, str]] = []
+    if pendientes:  # with nothing to read, no VPN session
+        fallos = extraccion.sesion(cfg, sorted(pendientes, key=empresas.index), leer,
+                                   robot_vpn=robot_vpn, conectar=conectar, sin_vpn=sin_vpn)
     for c in comparaciones:
         if c.sap is None and c.error is None:
             c.fallar(_SIN_SESION, "No se leyó SAP (falló la VPN o la conexión a HANA).")
