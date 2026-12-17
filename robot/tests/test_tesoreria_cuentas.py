@@ -769,3 +769,81 @@ def test_un_agregado_distinto_no_cuadra_y_solo_viaja_el_agregado(ciclo):
     [ultima] = [p.datos for p in e.servidor.peticiones_a("comparaciones")][-1:]
     assert ultima["conjunto"] == CONJUNTO and ultima["cuadra"] is False
     assert [d["campo"] for d in ultima["diferencias"]] == ["huellas.cuentas"]
+
+
+# --- Key generation script (scripts/generar_llaves_tesoreria.py) -------------------------------------
+
+
+def _script():
+    import importlib.util
+
+    ruta = config.ROBOT_DIR / "scripts" / "generar_llaves_tesoreria.py"
+    spec = importlib.util.spec_from_file_location("generar_llaves_tesoreria", ruta)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+def test_el_script_crea_las_tres_llaves_y_solo_muestra_lo_publico(tmp_path, capsys, monkeypatch):
+    from nacl.signing import SigningKey
+
+    script = _script()
+    carpeta = tmp_path / "llaves"
+    carpeta.mkdir()
+    assert script.main([str(carpeta)]) == 0
+    salida = capsys.readouterr()
+    archivos = {ruta.name: ruta.read_bytes() for ruta in carpeta.iterdir()}
+    assert sorted(archivos) == ["tesoreria_firma.key", "tesoreria_firma.pub", "tesoreria_huella.key"]
+    for contenido in archivos.values():  # one line of base64, LF
+        assert contenido.endswith(b"\n") and contenido.count(b"\n") == 1 and b"\r" not in contenido
+    semilla = base64.b64decode(archivos["tesoreria_firma.key"].strip(), validate=True)
+    huella = base64.b64decode(archivos["tesoreria_huella.key"].strip(), validate=True)
+    verificacion = base64.b64decode(archivos["tesoreria_firma.pub"].strip(), validate=True)
+    assert len(semilla) == len(huella) == len(verificacion) == 32
+    assert bytes(SigningKey(semilla).verify_key) == verificacion
+    # Only public values on the console: the names, the verification key and its SHA-256.
+    texto = salida.out + salida.err
+    assert _b64(verificacion) in texto and hashlib.sha256(verificacion).hexdigest() in texto
+    assert _sin_bytes(texto, semilla, huella)
+    assert str(carpeta) not in texto
+    # The robot reads what the script wrote.
+    tesoreria_privada = PrivateKey.generate()
+    escribir_llave(carpeta / "tesoreria_publica.pub", bytes(tesoreria_privada.public_key))
+    monkeypatch.setenv(VARIABLE_FIRMA, str(carpeta / "tesoreria_firma.key"))
+    monkeypatch.setenv(VARIABLE_HUELLA, str(carpeta / "tesoreria_huella.key"))
+    monkeypatch.setenv(VARIABLE_PUBLICA, str(carpeta / "tesoreria_publica.pub"))
+    monkeypatch.setattr(tesoreria_llaves, "SHA256_LLAVE_PUBLICA",
+                        hashlib.sha256(bytes(tesoreria_privada.public_key)).hexdigest())
+    assert tesoreria_llaves.cargar().verificacion == verificacion
+
+
+def test_el_script_crea_llaves_distintas_cada_vez(tmp_path):
+    script = _script()
+    contenidos = []
+    for nombre in ("a", "b"):
+        (tmp_path / nombre).mkdir()
+        assert script.main([str(tmp_path / nombre)]) == 0
+        contenidos += [(tmp_path / nombre / n).read_bytes() for n in ("tesoreria_firma.key", "tesoreria_huella.key")]
+    assert len(set(contenidos)) == 4
+
+
+@pytest.mark.parametrize("existente", ["tesoreria_firma.key", "tesoreria_firma.pub", "tesoreria_huella.key"])
+def test_el_script_nunca_sobrescribe(tmp_path, capsys, existente):
+    script = _script()
+    (tmp_path / existente).write_text("llave de antes\n", encoding="ascii")
+    assert script.main([str(tmp_path)]) == 2
+    assert f"ya existe {existente}" in capsys.readouterr().err
+    assert [r.name for r in tmp_path.iterdir()] == [existente]
+    assert (tmp_path / existente).read_text(encoding="ascii") == "llave de antes\n"
+
+
+def test_el_script_se_niega_dentro_del_repo_o_sin_carpeta(tmp_path, capsys):
+    script = _script()
+    adentro = config.ROBOT_DIR / "tests"
+    antes = sorted(r.name for r in adentro.iterdir())
+    assert script.main([str(adentro)]) == 2
+    assert "dentro del repo" in capsys.readouterr().err
+    assert sorted(r.name for r in adentro.iterdir()) == antes
+    assert script.main([str(tmp_path / "no-existe")]) == 2
+    assert "la carpeta no existe" in capsys.readouterr().err
+    assert not (tmp_path / "no-existe").exists()
