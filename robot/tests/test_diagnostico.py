@@ -24,6 +24,22 @@ def _correr(e, empresas=("SGX", "SDC")) -> tuple[diagnostico.Diagnostico, list]:
     return d, fallos + d.escribir()
 
 
+def test_el_diagnostico_no_lee_ni_escribe_tesoreria(escenario):
+    # Contract §15.2: TESORERIA leaves nothing in BASES_SAP_CSV_DIR and the diagnostic never reads
+    # it, with its switch on or off (the diagnostic does not look at the switch).
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    tesoreria = [n for n, p in esquema.PARTES.items() if p.conjunto == "TESORERIA"]
+    assert tesoreria == ["beneficiarios"]
+    assert not [x for x in e.hana.ejecutadas if x.parte in tesoreria]
+    escritos = [r.relative_to(e.csv_dir).as_posix() for r in e.csv_dir.rglob("*") if r.is_file()]
+    assert escritos and not [r for r in escritos if any(n in r for n in tesoreria)]
+    assert not [f for f in _resumen(e) if f["conjunto"] == "TESORERIA" or f["parte"] in tesoreria]
+    for archivo in e.csv_dir.rglob("*.csv"):
+        assert "@example.com" not in archivo.read_text(encoding="utf-8-sig")
+
+
 def _resumen(e) -> list[dict[str, str]]:
     ruta = e.csv_dir / "_DIAGNOSTICO" / "resumen" / "2026-10-26_0200.csv"
     with open(ruta, encoding="utf-8-sig", newline="") as archivo:
@@ -41,7 +57,9 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     assert fallos == []
     resumen = _resumen(e)
     assert list(resumen[0]) == diagnostico.COLUMNAS_RESUMEN
-    partes = [*esquema.PARTES, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
+    # TESORERIA nunca entra al diagnóstico (contrato §15.2; test_el_diagnostico_no_lee_ni_escribe_tesoreria).
+    con_csv = [n for n, p in esquema.PARTES.items() if p.conjunto not in esquema.CONJUNTOS_SIN_CSV]
+    partes = [*con_csv, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
               "pais_origen", "unidades_d1", "correos_proveedores", "pagos_efectuados", "entregas_series",

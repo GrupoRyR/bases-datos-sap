@@ -48,9 +48,13 @@ _ORDEN = list(esquema.PARTES)
 # Conjuntos que llevan fecha_corte: en la completa nocturna, ayer (la fecha de la foto diaria);
 # en una solicitud, hoy. CARTERA (contrato §6) y CUENTAS_POR_PAGAR, «como CARTERA» (§14.3).
 CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
-# Conjuntos que la nocturna lleva solo con su interruptor encendido (config.INTERRUPTORES:
-# encendido por defecto, apagado con su variable en false).
+# Conjuntos que la nocturna lleva solo con su interruptor encendido (config.INTERRUPTORES y
+# config.ENCENDIDO_POR_DEFECTO).
 CONJUNTOS_CON_INTERRUPTOR = tuple(config.INTERRUPTORES)
+# Conjuntos que, con su interruptor apagado, el robot no conoce: una solicitud suya es inválida
+# como la de un conjunto desconocido. TESORERIA (contrato §15.1); CUENTAS_POR_PAGAR no: sus
+# solicitudes corren aunque esté apagado.
+CONJUNTOS_SOLO_ENCENDIDOS = ("TESORERIA",)
 
 # Contrato §4.3: las corridas que cierran con el COUNT(*) de SAP (conteo_sap). La forma de
 # la corrida complemento (§10.5) está en complemento.py.
@@ -114,7 +118,7 @@ def _momento(valor: str, id_solicitud: Any, parte: str) -> datetime:
     return momento if momento.tzinfo else momento.replace(tzinfo=BOGOTA)
 
 
-def _partes_de(solicitud: dict[str, Any]) -> tuple[str, ...]:
+def _partes_de(solicitud: dict[str, Any], encendidos: Collection[str] = ()) -> tuple[str, ...]:
     id_ = solicitud.get("id")
     empresa = solicitud.get("empresa")
     conjunto = solicitud.get("conjunto")
@@ -122,6 +126,8 @@ def _partes_de(solicitud: dict[str, Any]) -> tuple[str, ...]:
     if empresa not in EMPRESAS:
         raise TrabajoInvalido(f"Solicitud {id_}: empresa desconocida {empresa!r}.")
     partes = esquema.PARTES_POR_SOLICITUD.get((conjunto, parte))
+    if conjunto in CONJUNTOS_SOLO_ENCENDIDOS and conjunto not in encendidos:
+        partes = None  # apagado: como un conjunto que no existe
     if partes is None:
         raise TrabajoInvalido(
             f"Solicitud {id_}: conjunto {conjunto!r} con parte {parte!r} no existe en el contrato (§7.1)."
@@ -188,23 +194,26 @@ def separar_solo_precios(
 
 
 def trabajos_de_solicitudes(
-    solicitudes: list[dict[str, Any]], hoy: date, sin_precios: Collection[str] = ()
+    solicitudes: list[dict[str, Any]], hoy: date, sin_precios: Collection[str] = (),
+    encendidos: Collection[str] = (),
 ) -> list[Trabajo]:
     """Agrupa las solicitudes tomadas por empresa y conjunto: una corrida por grupo (§7.3).
 
     Una empresa sin lista de precios pública (`sin_precios`) no pide precios en una
-    solicitud de todo MAESTROS. Una de solo precios va en su propio trabajo.
+    solicitud de todo MAESTROS. Una de solo precios va en su propio trabajo. Una de un
+    conjunto de CONJUNTOS_SOLO_ENCENDIDOS que no está en `encendidos` es inválida.
     """
     resto, aparte = separar_solo_precios(solicitudes, sin_precios)
-    return _agrupar(resto, hoy, sin_precios) + _agrupar(aparte, hoy, ())
+    return _agrupar(resto, hoy, sin_precios, encendidos) + _agrupar(aparte, hoy, (), encendidos)
 
 
 def _agrupar(
-    solicitudes: list[dict[str, Any]], hoy: date, sin_precios: Collection[str]
+    solicitudes: list[dict[str, Any]], hoy: date, sin_precios: Collection[str],
+    encendidos: Collection[str] = (),
 ) -> list[Trabajo]:
     grupos: dict[tuple[str, str], list[tuple[dict[str, Any], tuple[str, ...]]]] = {}
     for solicitud in solicitudes:
-        partes = _partes_de(solicitud)
+        partes = _partes_de(solicitud, encendidos)
         clave = (solicitud["empresa"], solicitud["conjunto"])
         grupos.setdefault(clave, []).append((solicitud, partes))
 
@@ -240,7 +249,7 @@ def trabajos_completos(
 ) -> list[Trabajo]:
     """Corrida nocturna: por empresa, MAESTROS, CARTERA, VENTAS, PEDIDOS, solo en Segurex
     PRODUCCION (contrato §12) y, si su interruptor está en `encendidos`, CUENTAS_POR_PAGAR
-    (§14), todo en modo `todo`.
+    (§14) y TESORERIA (§15), todo en modo `todo`.
 
     Las solicitudes tomadas de la misma empresa y conjunto van en la corrida
     completa (§7.3); las de otras empresas quedan como trabajos de solicitud.
@@ -249,7 +258,9 @@ def trabajos_completos(
     esa corrida: quien las toma las separa antes con `separar_solo_precios`.
     """
     empresas = list(dict.fromkeys(empresas))
-    por_grupo = {(t.empresa, t.conjunto): t for t in _agrupar(solicitudes_tomadas, hoy, sin_precios)}
+    por_grupo = {
+        (t.empresa, t.conjunto): t for t in _agrupar(solicitudes_tomadas, hoy, sin_precios, encendidos)
+    }
     ayer = (hoy - timedelta(days=1)).isoformat()
 
     trabajos: list[Trabajo] = []

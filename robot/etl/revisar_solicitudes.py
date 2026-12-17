@@ -52,6 +52,7 @@ import hana
 import notificar
 import registro
 import run_robot
+import tesoreria
 from api import ApiCliente
 from config import Config, ConfigError, cargar_config
 from trabajos import Trabajo, TrabajoInvalido, trabajos_de_solicitudes
@@ -97,20 +98,24 @@ def _avisar_con_limite(
 
 
 def _validas(
-    solicitudes: list[dict[str, Any]], hoy: date, sin_precios: frozenset[str] = frozenset()
+    solicitudes: list[dict[str, Any]], hoy: date, sin_precios: frozenset[str] = frozenset(),
+    encendidos: frozenset[str] = frozenset(),
 ) -> tuple[list[Trabajo], list[tuple[str, str]]]:
-    """Trabajos de las solicitudes válidas; cada inválida va a los fallos y la API la vence."""
+    """Trabajos de las solicitudes válidas; cada inválida va a los fallos y la API la vence.
+    Una de TESORERIA con su interruptor apagado (o el conjunto incompleto) es inválida, como la
+    de un conjunto desconocido (trabajos.CONJUNTOS_SOLO_ENCENDIDOS)."""
     validas: list[dict[str, Any]] = []
     fallos: list[tuple[str, str]] = []
     for solicitud in solicitudes:
         try:
-            trabajos_de_solicitudes([solicitud], hoy)  # valida empresa, conjunto, parte y desde
+            # Valida empresa, conjunto, parte y desde.
+            trabajos_de_solicitudes([solicitud], hoy, encendidos=encendidos)
         except TrabajoInvalido as exc:
             log.error("Solicitud inválida: %s", exc)
             fallos.append(("SOLICITUDES", str(exc)))
             continue
         validas.append(solicitud)
-    return trabajos_de_solicitudes(validas, hoy, sin_precios), fallos
+    return trabajos_de_solicitudes(validas, hoy, sin_precios, encendidos), fallos
 
 
 def _commit_desplegado(api: ApiCliente) -> str | None:
@@ -237,7 +242,7 @@ def _revisar(
 
     inicio = time.monotonic()
     log.info("Solicitudes tomadas: %s.", ", ".join(str(s.get("id")) for s in solicitudes))
-    trabajos, fallos = _validas(solicitudes, ahora().date(), cfg.hana.sin_precios())
+    trabajos, fallos = _validas(solicitudes, ahora().date(), cfg.hana.sin_precios(), cfg.conjuntos_encendidos)
     if trabajos:
         log.info("Trabajos: %s.", ", ".join(t.nombre for t in trabajos))
         fallos += run_robot.ejecutar_trabajos(
@@ -280,6 +285,9 @@ def main(
     try:
         cfg = cargar_config()
         registro.registrar_secretos(cfg)
+        # TESORERIA encendido pero incompleto queda apagado. En DEBUG: una revisión sin trabajo
+        # no escribe el log cada minuto.
+        cfg = tesoreria.revisar_completo(cfg, logging.DEBUG)
         cfg.validar(requiere_vpn=True, requiere_api=True)
     except ConfigError as exc:
         log.error("Configuración incompleta:\n%s", exc)

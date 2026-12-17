@@ -98,7 +98,9 @@ _RE_CERRAR = re.compile(r"^/corridas/(\d+)/cerrar$")
 _RE_FALLAR = re.compile(r"^/corridas/(\d+)/fallar$")
 _RE_FECHA = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Contract §13.2 and §13.3: datasets with totals and the limits of a comparison.
-CONJUNTOS_CON_TOTALES = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR")
+CONJUNTOS_CON_TOTALES = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR", "TESORERIA")
+# Contract §15.8: SHA-256 of the empty string, first 32 characters (no active accounts).
+HUELLA_VACIA = hashlib.sha256(b"").hexdigest()[:32]
 MAX_DIFERENCIAS = 500
 LLAVES_DIFERENCIA = {"clave", "campo", "sap", "mysql"}
 LARGOS_DIFERENCIA = {"clave": 20, "campo": 40, "sap": 40, "mysql": 40}
@@ -408,7 +410,7 @@ class ApiFalsa:
             fechas[campo] = None
             if valor is None:
                 continue
-            if conjunto in ("MAESTROS", "CARTERA", "CUENTAS_POR_PAGAR"):
+            if conjunto in ("MAESTROS", "CARTERA", "CUENTAS_POR_PAGAR", "TESORERIA"):
                 errores[campo] = [f"{campo} va solo en VENTAS."]
                 continue
             try:
@@ -451,6 +453,17 @@ class ApiFalsa:
                 activas = sum(1 for f in filas if f.get("activo", True) is True)
                 grupos.append({"clave": parte, "filas": activas, "sumas": {}, "nulos": {}})
             return grupos
+        if conjunto == "TESORERIA":
+            # §15.8: beneficiarios and cuentas_bancarias, active rows, empty sums and nulls and
+            # huellas. Runs of TESORERIA are not accepted yet (TB-06), so only the empty case.
+            corrida = self._ultima_completa(conjunto, empresa)
+            filas = corrida.filas("beneficiarios") if corrida else []
+            return [
+                {"clave": "beneficiarios", "filas": sum(1 for f in filas if f.get("activo") is True),
+                 "sumas": {}, "nulos": {}, "huellas": {}},
+                {"clave": "cuentas_bancarias", "filas": 0, "sumas": {}, "nulos": {},
+                 "huellas": {"cuentas": HUELLA_VACIA}},
+            ]
         if conjunto == "CUENTAS_POR_PAGAR":
             # §14.3 and §14.5: every closed run replaces both parts; one group per part and account.
             cerradas = [c for c in self.corridas.values()

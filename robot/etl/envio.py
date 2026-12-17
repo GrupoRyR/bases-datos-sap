@@ -1,7 +1,7 @@
 """FASE 2, sin VPN: CSV en la carpeta y corridas en la API (contrato §4).
 
 Por cada resultado bueno: guarda el CSV de cada parte (y la foto diaria en la
-cartera completa), inicia la corrida (VENTAS con su ventana_desde de HANA), manda lotes de hasta 1.000 filas de una
+cartera completa; nunca de esquema.CONJUNTOS_SIN_CSV, como TESORERIA), inicia la corrida (VENTAS con su ventana_desde de HANA), manda lotes de hasta 1.000 filas de una
 sola parte, numerados desde 1, y cierra. Cualquier error después de abrir la
 corrida la marca fallida en la API.
 
@@ -120,6 +120,8 @@ def _fallar(api: ApiCliente, run_id: int, mensaje: str) -> None:
 
 def _guardar_csv(carpeta: Carpeta, r: Resultado, momento: datetime) -> None:
     t = r.trabajo
+    if t.conjunto in esquema.CONJUNTOS_SIN_CSV:
+        return  # TESORERIA no deja nada en la carpeta (contrato §15.2)
     for parte in t.partes:
         carpeta.guardar_corrida(t.conjunto, t.empresa, parte, r.columnas[parte], r.filas[parte], momento)
     if t.conjunto == "CARTERA" and t.tipo == "completa" and t.fecha_corte:

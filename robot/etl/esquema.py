@@ -1,14 +1,16 @@
 """Partes del contrato, sus columnas y la conversión de valores (docs/contrato-robot.md).
 
 Este archivo replica §5 (MAESTROS), §6 (CARTERA), §10 (VENTAS), §11 (PEDIDOS),
-§12 (PRODUCCION), §14 (CUENTAS_POR_PAGAR) y §7.1 (qué trae cada solicitud) del
-contrato. El contrato manda: si cambia, se cambia aquí también.
+§12 (PRODUCCION), §14 (CUENTAS_POR_PAGAR), §15 (TESORERIA) y §7.1 (qué trae cada
+solicitud) del contrato. El contrato manda: si cambia, se cambia aquí también.
 
 - En MAESTROS, PEDIDOS y PRODUCCION los alias del SQL ya son los nombres del contrato
   (`hana == nombre`).
 - En CARTERA y VENTAS la consulta es la del gestor de cartera, con sus etiquetas
   ("Código SN", "Tipo objeto"...), y `hana` es esa etiqueta. En CUENTAS_POR_PAGAR es la
   de CxPWeb, con las mismas etiquetas más `trans_id`.
+- En TESORERIA las columnas son las del contrato, pero la consulta trae otras (los correos
+  crudos, sin `tipo`): las filas las prepara tesoreria.py, no preparar_filas().
 - `indices()` falla ruidosamente si alguien edita el SQL y desaparece una
   columna (regla 7 del skill robot-sap-hana).
 """
@@ -261,6 +263,20 @@ def _cxp(nombre: str) -> Parte:
                  ("trans_id", "no_plazo"), "todo", False)
 
 
+# TESORERIA, parte beneficiarios (contrato §15.3), en este orden. `tipo` y `correo` no salen
+# tal cual de la consulta: los calcula tesoreria.py. documento, tipo_documento y correo son
+# datos personales (Ley 1581): nunca van al log ni a un mensaje de error.
+_BENEFICIARIOS = (
+    _m("codigo", requerida=True),
+    _m("nombre", requerida=True),
+    _m("tipo", requerida=True),
+    _m("documento"),
+    _m("tipo_documento"),
+    _m("correo"),
+    _m("activo", BOOL, requerida=True),
+)
+
+
 # Orden del contrato §10; `hana` es la etiqueta de la consulta del gestor (lote `ventas`).
 _VENTAS = (
     Columna("Tipo objeto", "tipo_objeto", ENTERO, requerida=True),
@@ -495,12 +511,16 @@ PARTES: dict[str, Parte] = {
         # Lo que se debe a los proveedores y sus saldos a favor (contrato §14): una foto completa.
         _cxp("cuentas_por_pagar"),
         _cxp("saldos_favor"),
+        # Beneficiarios de los pagos de Tesorería (contrato §15.3): proveedores y empleados de
+        # OCRD. Siempre completa, en modo todo; nunca a la carpeta (CONJUNTOS_SIN_CSV).
+        Parte("beneficiarios", "TESORERIA", "tesoreria/beneficiarios.sql", _BENEFICIARIOS,
+              ("codigo",), "todo", False),
     )
 }
 
 PARTES_POR_CONJUNTO: dict[str, tuple[str, ...]] = {
     conjunto: tuple(p.nombre for p in PARTES.values() if p.conjunto == conjunto)
-    for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION", "CUENTAS_POR_PAGAR")
+    for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION", "CUENTAS_POR_PAGAR", "TESORERIA")
 }
 
 # Partes en modo `todo` que pueden llegar sin filas: saldos_favor (contrato §14.3). En las
@@ -509,6 +529,10 @@ PARTES_QUE_PUEDEN_LLEGAR_VACIAS = ("saldos_favor",)
 
 # Conjuntos con ventana_desde, calculada en HANA antes y después de extraer (§10.1 y §12).
 CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")
+
+# Conjuntos que nunca escriben CSV ni dejan nada en BASES_SAP_CSV_DIR (contrato §15.2): ni la
+# corrida (envio.py, carpeta.Carpeta.guardar_corrida) ni el diagnóstico (diagnostico.py).
+CONJUNTOS_SIN_CSV = ("TESORERIA",)
 
 # Conjuntos que no son de todas las empresas: PRODUCCION sale de las tablas BEAS, que solo
 # tiene Segurex (contrato §12). Los demás son de todas.
@@ -530,6 +554,8 @@ PARTES_POR_SOLICITUD: dict[tuple[str, str | None], tuple[str, ...]] = {
     ("PEDIDOS", None): ("pedidos",),
     ("PRODUCCION", None): PARTES_POR_CONJUNTO["PRODUCCION"],
     ("CUENTAS_POR_PAGAR", None): PARTES_POR_CONJUNTO["CUENTAS_POR_PAGAR"],
+    # Contrato §15.1: siempre el conjunto entero; una parte distinta de None no existe.
+    ("TESORERIA", None): PARTES_POR_CONJUNTO["TESORERIA"],
     ("MAESTROS", None): PARTES_POR_CONJUNTO["MAESTROS"],
     ("MAESTROS", "clientes"): ("clientes", *HIJAS_DE_SOCIO),
     ("MAESTROS", "proveedores"): ("proveedores", *HIJAS_DE_SOCIO),
@@ -749,7 +775,7 @@ def preparar_filas(
         salida.append(valores)
 
     if parte.llave:
-        _revisar_llave(parte, salida)
+        revisar_llave(parte, salida)
     return salida
 
 
@@ -769,7 +795,8 @@ def _con_respaldo(
     return valor
 
 
-def _revisar_llave(parte: Parte, filas: list[list[Any]]) -> None:
+def revisar_llave(parte: Parte, filas: list[list[Any]]) -> None:
+    """Lanza LlaveRepetida si la llave de la parte se repite en las filas ya preparadas."""
     nombres = parte.nombres
     posiciones = [nombres.index(n) for n in parte.llave]
     # La llave única de MySQL no distingue mayúsculas (collation *_ci): "C001" y

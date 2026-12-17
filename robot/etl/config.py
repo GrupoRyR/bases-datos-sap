@@ -48,11 +48,18 @@ CXP_EXCLUIR_ASIENTOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("143851"
 CXP_PREFIJOS_POR_DEFECTO: dict[str, tuple[str, ...]] = {"SGX": ("PN", "PI"), "SDC": ("PN", "PI", "PE")}
 # Valor de HANA_<EMP>_CXP_EXCLUIR_ASIENTOS para no excluir ningún asiento.
 NINGUNO = "ninguno"
-# Conjuntos con interruptor: encendidos por defecto (variable ausente o vacía). Con su
-# variable en false (0, no...) el robot no los manda en la nocturna ni los compara por
-# defecto. Una solicitud del conjunto o un --comparar --conjunto explícito sí corren (si
-# llega una solicitud, el servidor ya lo admite).
-INTERRUPTORES: dict[str, str] = {"CUENTAS_POR_PAGAR": "BASES_SAP_CUENTAS_POR_PAGAR"}
+# Conjuntos con interruptor y su variable. Apagado, el robot no manda el conjunto en la
+# nocturna ni lo compara por defecto. CUENTAS_POR_PAGAR: una solicitud del conjunto o un
+# --comparar --conjunto explícito sí corren aunque esté apagado (si llega una solicitud, el
+# servidor ya lo admite). TESORERIA (contrato §15.1): apagado, el robot no lo conoce (ver
+# trabajos.CONJUNTOS_SOLO_ENCENDIDOS).
+INTERRUPTORES: dict[str, str] = {
+    "CUENTAS_POR_PAGAR": "BASES_SAP_CUENTAS_POR_PAGAR",
+    "TESORERIA": "BASES_SAP_TESORERIA",
+}
+# Valor de cada interruptor cuando su variable falta o está vacía (contrato §9).
+# CUENTAS_POR_PAGAR va encendido; TESORERIA, al revés, apagado hasta que el usuario lo encienda.
+ENCENDIDO_POR_DEFECTO: dict[str, bool] = {"CUENTAS_POR_PAGAR": True, "TESORERIA": False}
 # Carpeta real del PC de TI, fuera del repo. En otro PC se pone BASES_SAP_CSV_DIR (LEEME).
 CSV_DIR_POR_DEFECTO = r"C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS"
 FRANJAS_POR_DEFECTO = "00:00,05:00,06:00,12:00,12:30"
@@ -181,10 +188,12 @@ def variable_cxp_prefijos(empresa: str) -> str:
 
 
 def _encendidos() -> frozenset[str]:
-    """Conjuntos de INTERRUPTORES encendidos: por defecto todos (variable ausente o vacía).
-    Para apagar uno, su variable en false (0, no...); cualquier valor que no sea true (1,
-    si, yes...) lo apaga."""
-    return frozenset(c for c, nombre in INTERRUPTORES.items() if _bool(os.getenv(nombre), True))
+    """Conjuntos de INTERRUPTORES encendidos. Con la variable ausente o vacía vale
+    ENCENDIDO_POR_DEFECTO del conjunto; con un valor, solo true (1, si, yes...) lo enciende y
+    cualquier otro (false, 0, no...) lo apaga."""
+    return frozenset(
+        c for c, nombre in INTERRUPTORES.items() if _bool(os.getenv(nombre), ENCENDIDO_POR_DEFECTO[c])
+    )
 
 
 def _texto(nombre: str, por_defecto: str = "") -> str:

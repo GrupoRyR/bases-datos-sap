@@ -1,6 +1,6 @@
 """Comparación con SAP (--comparar, contrato §13.2 y §13.3): solo lee.
 
-Por empresa y conjunto (MAESTROS, CARTERA, VENTAS y CUENTAS_POR_PAGAR) calcula en SAP los mismos totales que
+Por empresa y conjunto (MAESTROS, CARTERA, VENTAS, CUENTAS_POR_PAGAR y TESORERIA) calcula en SAP los mismos totales que
 da la API en /totales, le pide los suyos, compara y guarda el resultado en /comparaciones.
 Nunca escribe en SAP ni abre una corrida (/corridas). Dos fases, como siempre:
     FASE 1 - con VPN:  por empresa, las consultas de cada conjunto (extraccion.sesion)
@@ -24,6 +24,10 @@ que guardó la app:
   con filas, `sumas.saldo` y `nulos.fecha_vencimiento`. Va si su interruptor está encendido
   (config.INTERRUPTORES: encendido por defecto, apagado con su variable en false;
   conjuntos_por_defecto) o si se pide con --conjunto.
+- TESORERIA (contrato §15.8): un grupo por parte, con las filas con `activo = true`, `sumas` y
+  `nulos` vacíos y, solo aquí, `huellas`: `{}` en beneficiarios (el agregado de las cuentas
+  llega con la parte cuentas_bancarias). Va solo con su interruptor encendido y el conjunto
+  completo (tesoreria.revisar_completo), también con --conjunto: apagado, run_robot.py se niega.
 Las sumas van exactas en Decimal y se redondean al final, la mitad lejos del cero (como cada
 línea ya va redondeada, no cambian), y se comparan como texto.
 
@@ -31,7 +35,7 @@ Un conjunto que falla en SAP o en /totales no se compara: queda en el log y en l
 los demás siguen. El resumen va al log sin valores de SAP más allá de la clave y el campo.
 
 `run_robot.py --comparar` compara conjuntos_por_defecto (MAESTROS, CARTERA, VENTAS y, salvo que
-su interruptor esté apagado, CUENTAS_POR_PAGAR) o los de --conjunto; --tras-despliegue, solo VENTAS; y la
+su interruptor esté apagado, CUENTAS_POR_PAGAR; TESORERIA solo encendido) o los de --conjunto; --tras-despliegue, solo VENTAS; y la
 comparación diaria, los de conjuntos_por_defecto, una vez al día después de una --completa buena
 (run_robot._comparacion_diaria), con el día anotado en robot/state/comparacion_diaria.json
 (comparada_el y anotar_dia).
@@ -60,7 +64,7 @@ from trabajos import trabajo_historico_ventas, trabajos_completos
 log = obtener("comparar")
 
 # En el orden de §1; PEDIDOS y PRODUCCION no tienen totales.
-CONJUNTOS = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR")
+CONJUNTOS = ("MAESTROS", "CARTERA", "VENTAS", "CUENTAS_POR_PAGAR", "TESORERIA")
 # Los que se comparan por defecto sin mirar la configuración: sin los de un interruptor
 # (config.INTERRUPTORES), que se pueden apagar. Con la configuración, conjuntos_por_defecto.
 CONJUNTOS_SIN_INTERRUPTOR = tuple(c for c in CONJUNTOS if c not in config.INTERRUPTORES)
@@ -83,7 +87,7 @@ _SIN_SESION = "SIN_SESION"  # la VPN o la conexión fallaron: el fallo ya lo da 
 # 2 minutos fijos y 10 s por mes de cada empresa) por VENTAS, que es el mismo recorrido mes a
 # mes pero con la consulta completa del histórico (que en el histórico real del 2026-11-24 tardó
 # 1 a 2 s por tramo con su COUNT(*)), más 30 s por empresa para MAESTROS y otros 30 para
-# CARTERA (y otros 30 para CUENTAS_POR_PAGAR si va), que son una consulta por parte como en la
+# CARTERA (y otros 30 para CUENTAS_POR_PAGAR y para TESORERIA si van), que son una consulta por parte como en la
 # nocturna. Sin medir todavía con SAP: va con holgura. Desde enero de 2025, MAESTROS, CARTERA y
 # VENTAS de las dos empresas dan unos 11 minutos;
 # solo VENTAS (después de un despliegue), unos 9.
@@ -98,6 +102,8 @@ class Grupo:
     filas: int
     sumas: dict[str, str] = field(default_factory=dict)
     nulos: dict[str, int] = field(default_factory=dict)
+    # Solo TESORERIA (contrato §15.8): agregados de texto que se comparan como texto.
+    huellas: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -289,8 +295,20 @@ def _cuentas_por_pagar(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: 
     }
 
 
+def _tesoreria(cfg: Config, conn: Any, empresa_cfg: EmpresaHana, hasta: date,
+               ahora: Callable[[], datetime], renovar: Callable[[], Any]) -> dict[str, Grupo]:
+    """Contrato §15.8: un grupo por parte con las filas activas; huellas vacías en beneficiarios.
+    La extracción pasa por la barrera de TESORERIA (extraccion._parte_de_tesoreria)."""
+    r = _extraer(conn, empresa_cfg, _trabajo_completo(cfg, "TESORERIA", empresa_cfg.codigo, hasta), ahora)
+    grupos: dict[str, Grupo] = {}
+    for nombre in esquema.PARTES_POR_CONJUNTO["TESORERIA"]:
+        posicion = r.columnas[nombre].index("activo")
+        grupos[nombre] = Grupo(sum(1 for f in r.filas[nombre] if f[posicion] is True))
+    return grupos
+
+
 _LECTORES = {"MAESTROS": _maestros, "CARTERA": _cartera, "VENTAS": _ventas,
-             "CUENTAS_POR_PAGAR": _cuentas_por_pagar}
+             "CUENTAS_POR_PAGAR": _cuentas_por_pagar, "TESORERIA": _tesoreria}
 
 
 def _etapa(exc: BaseException) -> str:
@@ -370,8 +388,9 @@ def _diferencia(clave: str, campo: str, sap: Any, mysql: Any) -> dict[str, str |
 
 def diferencias(sap: dict[str, Grupo], mysql: dict[str, Grupo], ordenar: bool = False) -> list[dict[str, str | None]]:
     """Regla de §13.2: por clave, filas y cada número de nulos iguales y cada suma igual como
-    texto. Una clave de un solo lado es una diferencia en `filas` con el otro lado en null.
-    Solo se comparan las sumas y los nulos que el robot calcula. Con `ordenar`, las claves van
+    texto; en TESORERIA, también cada huella igual como texto (§15.8, campo `huellas.<nombre>`).
+    Una clave de un solo lado es una diferencia en `filas` con el otro lado en null.
+    Solo se comparan las sumas, los nulos y las huellas que el robot calcula. Con `ordenar`, las claves van
     de menor a mayor (los meses de VENTAS); si no, primero las de SAP."""
     claves = list(sap) + [k for k in mysql if k not in sap]
     if ordenar:
@@ -390,6 +409,9 @@ def diferencias(sap: dict[str, Grupo], mysql: dict[str, Grupo], ordenar: bool = 
         for nombre, numero in s.nulos.items():
             if m.nulos.get(nombre) != numero:
                 salida.append(_diferencia(clave, f"nulos.{nombre}", numero, m.nulos.get(nombre)))
+        for nombre, huella in s.huellas.items():
+            if m.huellas.get(nombre) != huella:
+                salida.append(_diferencia(clave, f"huellas.{nombre}", huella, m.huellas.get(nombre)))
     return salida
 
 
@@ -426,7 +448,7 @@ def comparar_con_api(
         if c.error is not None or c.sap is None:
             continue
         try:
-            c.mysql = {g["clave"]: Grupo(g["filas"], g["sumas"], g["nulos"])
+            c.mysql = {g["clave"]: Grupo(g["filas"], g["sumas"], g["nulos"], g.get("huellas", {}))
                        for g in api.totales(c.conjunto, c.empresa, c.desde, c.hasta)}
         except Exception as exc:
             c.fallar("API", _mensaje_api(exc))

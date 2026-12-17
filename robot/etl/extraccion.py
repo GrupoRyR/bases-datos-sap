@@ -7,7 +7,9 @@ llama a la API: eso es la fase 2 (envio.py), con la VPN ya abajo.
 Un error dentro de un trabajo hace fallar solo ese trabajo; un error al
 conectar a HANA, solo los trabajos de esa empresa; un error de la VPN, todos.
 Los mensajes de error no llevan valores de SAP: van a la API (/fallar) y al
-correo de TI (contrato §4.4).
+correo de TI (contrato §4.4). Las partes de TESORERIA se leen, se preparan y se
+cuentan detrás de la barrera de tesoreria.py (contrato §15.2): sus errores solo
+dicen la clase, la parte y la fila.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import config
 import consultas
 import esquema
 import hana
+import tesoreria
 from config import Config, ConfigError, EmpresaHana
 from registro import obtener
 from trabajos import TIPOS_CON_CONTEO, Trabajo
@@ -140,13 +143,14 @@ def mensaje_seguro(exc: BaseException) -> str:
         return str(exc).split(" (", 1)[0]
     if isinstance(exc, hana.HanaError):
         return _hana_seguro(str(exc).strip())
-    if isinstance(exc, (esquema.ColumnasInesperadas, VpnError, FalloTrabajo, ConfigError)):
+    if isinstance(exc, (esquema.ColumnasInesperadas, VpnError, FalloTrabajo, ConfigError,
+                        tesoreria.ErrorTesoreria)):
         return str(exc).strip()
     return f"Error inesperado ({type(exc).__name__}); revisa robot/logs/robot.log."
 
 
 def _etapa(exc: BaseException) -> str:
-    if isinstance(exc, FalloTrabajo):
+    if isinstance(exc, (FalloTrabajo, tesoreria.ErrorTesoreria)):
         return exc.etapa
     if isinstance(exc, ConfigError):
         return "CONFIGURACION"
@@ -273,6 +277,11 @@ def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
         sql = consultas.leer_parte(parte, empresa_cfg)
         if t.ventana_fija and parte.columna_ventana:
             sql = _sql_con_ventana_fija(sql, t)
+        if parte.conjunto == tesoreria.CONJUNTO:
+            filas = _parte_de_tesoreria(conn, esquema_db, r, parte, sql, con_conteo)
+            _revisar_vacia(t, nombre, modo, filas)
+            r.columnas[nombre], r.filas[nombre] = parte.nombres, filas
+            continue
         if nombre in esquema.HIJAS_DE_SOCIO:
             columnas, datos = _hijas(conn, esquema_db, t, parte, sql, codigos)
         elif modo == "cambios" and t.desde.get(nombre) is not None:
@@ -287,14 +296,7 @@ def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
             r.conteo_sap[nombre] = hana.contar(
                 conn, consultas.sql_contar(sql), f"{t.empresa} {nombre} (conteo)"
             )
-        # Un mes del histórico sin ventas no es un error: no se envía (historico.py). Tampoco
-        # una parte que puede quedar vacía, como saldos_favor (contrato §14.3): se envía sin filas.
-        if (modo == "todo" and not filas and t.tipo != "historico"
-                and nombre not in esquema.PARTES_QUE_PUEDEN_LLEGAR_VACIAS):
-            raise FalloTrabajo(
-                "VALIDACION",
-                f"La parte {nombre} llegó con 0 filas de SAP; no se envía para no vaciar la tabla.",
-            )
+        _revisar_vacia(t, nombre, modo, filas)
         r.columnas[nombre] = parte.nombres
         r.filas[nombre] = filas
         if nombre in esquema.SOCIOS:
@@ -304,6 +306,39 @@ def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
                 if f[posicion] not in vistos:
                     vistos.add(f[posicion])
                     codigos.append(f[posicion])
+
+
+def _revisar_vacia(t: Trabajo, nombre: str, modo: str, filas: list[list[Any]]) -> None:
+    """Falla si una parte en modo `todo` llegó sin filas de SAP.
+
+    Un mes del histórico sin ventas no es un error: no se envía (historico.py). Tampoco una
+    parte que puede quedar vacía, como saldos_favor (contrato §14.3): se envía sin filas.
+    """
+    if (modo == "todo" and not filas and t.tipo != "historico"
+            and nombre not in esquema.PARTES_QUE_PUEDEN_LLEGAR_VACIAS):
+        raise FalloTrabajo(
+            "VALIDACION",
+            f"La parte {nombre} llegó con 0 filas de SAP; no se envía para no vaciar la tabla.",
+        )
+
+
+def _parte_de_tesoreria(conn: Any, esquema_db: str, r: Resultado, parte: esquema.Parte, sql: str,
+                        con_conteo: bool) -> list[list[Any]]:
+    """Una parte de TESORERIA (contrato §15): la lectura, la preparación de cada fila y el
+    COUNT(*) van detrás de la barrera (tesoreria.proteger), así que un error solo dice la clase,
+    la parte y la fila. Siempre en modo `todo`, sin ventana ni filtro de cambios."""
+    t = r.trabajo
+    columnas, datos = tesoreria.proteger(
+        parte.nombre, lambda: _leer(conn, esquema_db, t.empresa, parte, sql)
+    )
+    filas = tesoreria.preparar(parte, columnas, datos)
+    if con_conteo and r.conteo_sap is not None:
+        # COUNT(*) de la misma consulta, en la misma conexión (contrato §15.1).
+        etiqueta = f"{t.empresa} {parte.nombre} (conteo)"
+        r.conteo_sap[parte.nombre] = tesoreria.proteger(
+            parte.nombre, lambda: hana.contar(conn, consultas.sql_contar(sql), etiqueta)
+        )
+    return filas
 
 
 Extractor = Callable[[Any, EmpresaHana, Resultado, Callable[[], datetime]], None]

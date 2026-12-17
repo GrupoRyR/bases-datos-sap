@@ -14,6 +14,9 @@ los envoltorios de consultas.py:
 - `SELECT X."a", X."b" FROM (...) X` (consultas.sql_complemento) -> solo esas columnas,
   sacadas de las filas por su etiqueta (tipo "complemento"). Una etiqueta que la consulta de adentro no
   tiene falla como en HANA (invalid column name).
+- TESORERIA: la consulta trae otras columnas que las del contrato (los correos crudos, sin
+  `tipo`; tesoreria.py prepara las filas), así que sus filas van con los alias de la consulta
+  y salen en las columnas que lista su SELECT (columnas_select).
 - CUENTAS_POR_PAGAR (consultas.sql_cxp): `X."Cuenta visible" IN (...)` -> filas de esas
   cuentas; `X."trans_id" NOT IN (...)` -> sin esos asientos; y el filtro de prefijos de
   adentro (`(T1."CardCode" LIKE 'PN%' OR ...)`, consultas.sql_prefijos_cxp) -> filas cuyo
@@ -402,7 +405,23 @@ def datos_empresa(empresa: str, clientes: int = 3, proveedores: int = 2) -> dict
         fila("saldos_favor", 3, codigo_sn=f"PI{empresa}003", cuenta=cuentas[0], saldo=Decimal("40.5"),
              por_pagar=Decimal("-40.5"), trans_id=503)
     ]
+    # TESORERIA (contrato §15.3), con los alias de su consulta: un proveedor, uno congelado con
+    # el correo de su contacto y un empleado. Valores inventados.
+    datos["beneficiarios"] = [
+        beneficiario(f"PN{empresa}001", "Proveedor uno", correo_socio="proveedor@example.com"),
+        beneficiario(f"PN{empresa}002", "Proveedor dos", correo_socio=None,
+                     correo_contacto="contacto@example.com", activo="N"),
+        beneficiario(f"EM{empresa}003", "Empleado tres", correo_socio="empleado@example.com"),
+    ]
     return datos
+
+
+def beneficiario(codigo: str, nombre: str, *, documento: str | None = "000000001",
+                 tipo_documento: str | None = "31", correo_socio: str | None = None,
+                 correo_contacto: str | None = None, activo: str = "Y") -> dict[str, Any]:
+    """Fila de tesoreria/beneficiarios.sql (llaves = alias de la consulta), con valores inventados."""
+    return {"codigo": codigo, "nombre": nombre, "documento": documento, "tipo_documento": tipo_documento,
+            "correo_socio": correo_socio, "correo_contacto": correo_contacto, "activo": activo}
 
 
 def config_de_prueba(csv_dir: Path) -> Config:
@@ -563,7 +582,11 @@ class _Cursor:
             self._filas = [tuple(f.get(a) for a in alias) for f in filas]
             return
         quitar = h.columnas_que_faltan.get((self.empresa, parte), set())
-        alias = [c.hana for c in esquema.PARTES[parte].columnas if c.nombre not in quitar]
+        if esquema.PARTES[parte].conjunto == "TESORERIA":
+            columnas_consulta = columnas_select(consultas.leer(esquema.PARTES[parte].consulta, self.esquema))
+            alias = [a for a in columnas_consulta if a not in quitar]
+        else:
+            alias = [c.hana for c in esquema.PARTES[parte].columnas if c.nombre not in quitar]
         self.description = [(a,) for a in alias]
         self._filas = [tuple(f.get(a) for a in alias) for f in filas]
 

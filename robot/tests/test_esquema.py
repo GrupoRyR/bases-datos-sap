@@ -167,14 +167,19 @@ CONJUNTOS = {"cartera": "CARTERA", "ventas": "VENTAS", "pedidos": "PEDIDOS",
              **{p: "PRODUCCION" for p in PRODUCCION}}
 MAESTROS = [p for p in COLUMNAS if p not in CONJUNTOS]
 CUENTAS_POR_PAGAR = ("cuentas_por_pagar", "saldos_favor")
+# TESORERIA (§15): por ahora solo beneficiarios (cuentas_bancarias llega en su PR); sus columnas
+# las revisa test_tesoreria.py.
+TESORERIA = ("beneficiarios",)
 
 
 def test_estan_todas_las_partes_del_contrato():
-    # CUENTAS_POR_PAGAR (§14) va al final; sus columnas las revisa test_cuentas_por_pagar.py.
-    assert list(PARTES) == [*COLUMNAS, *CUENTAS_POR_PAGAR]
+    # CUENTAS_POR_PAGAR (§14) y TESORERIA (§15) van al final; sus columnas las revisan
+    # test_cuentas_por_pagar.py y test_tesoreria.py.
+    assert list(PARTES) == [*COLUMNAS, *CUENTAS_POR_PAGAR, *TESORERIA]
     assert esquema.PARTES_POR_CONJUNTO == {
         "MAESTROS": tuple(MAESTROS), "CARTERA": ("cartera",), "VENTAS": ("ventas",),
         "PEDIDOS": ("pedidos",), "PRODUCCION": PRODUCCION, "CUENTAS_POR_PAGAR": CUENTAS_POR_PAGAR,
+        "TESORERIA": TESORERIA,
     }
     assert esquema.SOCIOS == ("clientes", "proveedores")
     assert esquema.HIJAS_DE_SOCIO == ("direcciones", "contactos")
@@ -388,6 +393,7 @@ def test_partes_por_solicitud_segun_contrato_7_1():
         ("PEDIDOS", None): ("pedidos",),
         ("PRODUCCION", None): PRODUCCION,
         ("CUENTAS_POR_PAGAR", None): CUENTAS_POR_PAGAR,
+        ("TESORERIA", None): TESORERIA,
         ("MAESTROS", None): tuple(MAESTROS),
         ("MAESTROS", "clientes"): ("clientes", "direcciones", "contactos"),
         ("MAESTROS", "proveedores"): ("proveedores", "direcciones", "contactos"),
