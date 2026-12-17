@@ -447,7 +447,7 @@ def test_sin_la_variable_la_nocturna_y_la_comparacion_llevan_cuentas_por_pagar(e
     assert _main(e, "--comparar", dormir=_no_dormir) == 0
     assert [p.datos["empresa"] for p in e.servidor.peticiones_a("totales") if p.datos["conjunto"] == CONJUNTO] == [
         "SGX", "SDC"]
-    assert comparar.conjuntos_por_defecto(config.cargar_config()) == comparar.CONJUNTOS
+    assert comparar.conjuntos_por_defecto(config.cargar_config()) == tuple(c for c in comparar.CONJUNTOS if c != "TESORERIA")
 
 
 def test_la_lista_de_interruptores_esta_en_un_solo_lugar():

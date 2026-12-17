@@ -19,7 +19,9 @@ Uso:
     python run_robot.py --completa                 # nocturna: MAESTROS, CARTERA, VENTAS y PEDIDOS de SGX y SDC,
                                                    # PRODUCCION solo de SGX, CUENTAS_POR_PAGAR de
                                                    # las dos (encendido por defecto; para apagarlo,
-                                                   # BASES_SAP_CUENTAS_POR_PAGAR=false),
+                                                   # BASES_SAP_CUENTAS_POR_PAGAR=false), TESORERIA
+                                                   # solo con BASES_SAP_TESORERIA=true (apagado por
+                                                   # defecto; sin cuentas_bancarias se niega),
                                                    # más los registros del archivo (AUDITORIA, ORTT);
                                                    # si salió bien, la comparación diaria con SAP
     python run_robot.py --completa --empresa SGX   # solo una empresa (se puede repetir)
@@ -29,6 +31,7 @@ Uso:
     python run_robot.py --catalogo                 # solo el catálogo
     python run_robot.py --diagnostico              # cifras de MAESTROS, CARTERA, VENTAS, PEDIDOS,
                                                    # PRODUCCION (solo SGX) y CUENTAS_POR_PAGAR, sin enviar
+                                                   # (nunca TESORERIA: no deja nada en la carpeta)
     python run_robot.py --completa --forzar        # no espera la franja bloqueada
     python run_robot.py --carga-produccion --desde 2026-08-01
                                                    # una vez, a mano: PRODUCCION de SGX desde esa
@@ -43,7 +46,8 @@ Uso:
                                                    # kilos
     python run_robot.py --comparar [--empresa SGX] [--conjunto VENTAS]
                                                    # solo lee: totales de MAESTROS, CARTERA, VENTAS y,
-                                                   # salvo que esté apagado, CUENTAS_POR_PAGAR
+                                                   # salvo que esté apagado, CUENTAS_POR_PAGAR; TESORERIA
+                                                   # solo encendido (si no, --conjunto TESORERIA se niega)
                                                    # (VENTAS hasta ayer) en SAP contra los de la app
                                                    # (/totales), y el resultado a /comparaciones
                                                    # (comparar.py)
@@ -95,12 +99,14 @@ import hana
 import historico
 import notificar
 import registro
+import tesoreria
 import vigilante
 from api import ApiCliente
 from carpeta import Carpeta
 from config import EMPRESAS, Config, ConfigError, HanaConfig, cargar_config
 from tareas import TareasWindows
 from trabajos import (
+    CONJUNTOS_SOLO_ENCENDIDOS,
     Trabajo,
     TrabajoInvalido,
     separar_solo_precios,
@@ -232,7 +238,8 @@ def _asignar_solicitudes(
     validas: list[dict[str, Any]] = []
     for solicitud in tomadas:
         try:
-            trabajos_de_solicitudes([solicitud], hoy)  # valida empresa, conjunto, parte y desde
+            # Valida empresa, conjunto, parte y desde; TESORERIA apagado es un conjunto desconocido.
+            trabajos_de_solicitudes([solicitud], hoy, encendidos=encendidos)
         except TrabajoInvalido as exc:
             log.error("Solicitud inválida: %s", exc)
             fallos.append(("SOLICITUDES", str(exc)))
@@ -357,8 +364,8 @@ def _parser() -> argparse.ArgumentParser:
     modo.add_argument("--completa", action="store_true",
                       help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y "
                            "CUENTAS_POR_PAGAR completos (encendido por defecto; para apagarlo, "
-                           "BASES_SAP_CUENTAS_POR_PAGAR=false), con la foto de cartera y los registros del "
-                           "archivo.")
+                           "BASES_SAP_CUENTAS_POR_PAGAR=false), TESORERIA solo con BASES_SAP_TESORERIA=true, "
+                           "con la foto de cartera y los registros del archivo.")
     modo.add_argument("--archivo", choices=("fotos", "registros"),
                       help="Tablas que solo van a la carpeta: fotos (domingo, con el catálogo) "
                            "o registros.")
@@ -382,12 +389,13 @@ def _parser() -> argparse.ArgumentParser:
                            "otras opciones.")
     modo.add_argument("--comparar", action="store_true",
                       help="Solo lee: calcula en SAP los totales de MAESTROS, CARTERA, VENTAS (de 2025-01-01 "
-                           "a ayer) y, salvo que esté apagado, CUENTAS_POR_PAGAR, o los de --conjunto, y los compara con los de la app (/totales); "
+                           "a ayer) y, salvo que esté apagado, CUENTAS_POR_PAGAR (TESORERIA solo encendido), o los de "
+                           "--conjunto, y los compara con los de la app (/totales); "
                            "guarda cada resultado en /comparaciones. No escribe en SAP ni abre corridas. Respeta "
                            "las franjas y espera el candado.")
     modo.add_argument("--diagnostico", action="store_true",
                       help="Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y CUENTAS_POR_PAGAR "
-                           "con sus conteos a _DIAGNOSTICO; no envía nada.")
+                           "con sus conteos a _DIAGNOSTICO (nunca TESORERIA); no envía nada.")
     modo.add_argument("--vigilar", action="store_true",
                       help="Vigilante (tarea de las 03:45 y las 07:00): prueba la salida a internet, "
                            "corre la completa si hoy no hay una buena y avisa si no pudo reparar.")
@@ -395,8 +403,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="Empresa a procesar (se puede repetir). Por defecto, todas.")
     parser.add_argument("--conjunto", action="append", choices=comparar.CONJUNTOS,
                         help="Conjunto que compara --comparar (se puede repetir), aunque su interruptor esté "
-                             "apagado. Por defecto, MAESTROS, CARTERA, VENTAS y CUENTAS_POR_PAGAR (encendido "
-                             "por defecto; para apagarlo, BASES_SAP_CUENTAS_POR_PAGAR=false).")
+                             "apagado, salvo TESORERIA, que apagado o incompleto se niega. Por defecto, MAESTROS, "
+                             "CARTERA, VENTAS y CUENTAS_POR_PAGAR (encendido por defecto; para apagarlo, "
+                             "BASES_SAP_CUENTAS_POR_PAGAR=false), y TESORERIA si BASES_SAP_TESORERIA=true.")
     parser.add_argument("--sin-vpn", action="store_true",
                         help="No gestionar la VPN (asume que ya está activa).")
     parser.add_argument("--forzar", action="store_true",
@@ -612,6 +621,8 @@ def main(
     try:
         cfg = cargar_config()
         registro.registrar_secretos(cfg)
+        # TESORERIA encendido pero sin todas sus partes queda apagado, con una línea en el log.
+        cfg = tesoreria.revisar_completo(cfg)
         # Solo la completa, la carga, el histórico, el complemento, la comparación y el vigilante
         # (que puede correr la completa) hablan con la API; el archivo, el catálogo y el
         # diagnóstico no.
@@ -629,6 +640,16 @@ def main(
         if cfg is not None and cfg.alertas.habilitada:
             notificar.avisar_fallos(cfg.alertas, [("CONFIGURACION", str(exc))])
         return 2
+
+    if args.comparar and args.conjunto:
+        # Contrato §15.8: TESORERIA se compara solo encendido (y completo). Antes de la franja, el
+        # candado, la VPN y la API: no se toca nada.
+        negados = [c for c in dict.fromkeys(args.conjunto)
+                   if c in CONJUNTOS_SOLO_ENCENDIDOS and c not in cfg.conjuntos_encendidos]
+        if negados:
+            log.error("No se compara %s: está apagado o incompleto (%s); no se consultó SAP ni la API.",
+                      ", ".join(negados), ", ".join(config.INTERRUPTORES[c] for c in negados))
+            return 2
 
     # Los modos de las tareas programadas, y la carga, el histórico y el complemento, que son largos:
     # respetan las franjas de los otros robots y esperan el candado. Los dos manuales que
@@ -805,7 +826,8 @@ def _tras_despliegue(
 
 def _conjuntos_a_comparar(cfg: Config, args: argparse.Namespace) -> list[str]:
     """The datasets of --comparar, in the order of comparar.CONJUNTOS: the ones of --conjunto,
-    even one whose switch is off; without --conjunto, comparar.conjuntos_por_defecto."""
+    even one whose switch is off (main already refused TESORERIA off or incomplete); without
+    --conjunto, comparar.conjuntos_por_defecto."""
     if args.conjunto:
         return [c for c in comparar.CONJUNTOS if c in args.conjunto]
     return list(comparar.conjuntos_por_defecto(cfg))

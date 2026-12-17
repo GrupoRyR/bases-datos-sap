@@ -301,6 +301,8 @@ class Diagnostico:
         for parte in esquema.PARTES.values():
             if not esquema.es_de_la_empresa(parte.conjunto, empresa):
                 continue  # PRODUCCION es solo de Segurex (contrato §12)
+            if parte.conjunto in esquema.CONJUNTOS_SIN_CSV:
+                continue  # TESORERIA: ni se lee ni va a _DIAGNOSTICO (contrato §15.2)
             p = ParteDiagnostico(empresa, parte.conjunto, parte.nombre)
             self.partes.append(p)
             if parte.nombre == esquema.PRECIOS and empresa_cfg.sin_precios:

@@ -194,7 +194,8 @@ class ApiCliente:
 
         `desde` and `hasta` (AAAA-MM-DD) go only in VENTAS. Each group comes back as
         {clave, filas, sumas, nulos}: `filas` an int, `sumas` texts with their decimals and
-        `nulos` ints (absent or null objects become {}). Any other shape is an ApiError. The
+        `nulos` ints (absent or null objects become {}), plus `huellas` (texts) when the group
+        brings it: only TESORERIA does (contract §15.8). Any other shape is an ApiError. The
         path and the parsing live only here.
         """
         cuerpo: dict[str, Any] = {"conjunto": conjunto, "empresa": empresa}
@@ -212,15 +213,20 @@ class ApiCliente:
             if not isinstance(grupo, dict) or not isinstance(grupo.get("clave"), str) or not _es_entero(grupo.get("filas")):
                 raise ApiError("La API respondió /totales con un grupo sin clave o sin filas enteras.")
             sumas, nulos = grupo.get("sumas") or {}, grupo.get("nulos") or {}
+            huellas = grupo.get("huellas") or {}
             if not isinstance(sumas, dict) or not all(isinstance(v, str) for v in sumas.values()):
                 raise ApiError("La API respondió /totales con sumas que no son texto.")
             if not isinstance(nulos, dict) or not all(_es_entero(v) for v in nulos.values()):
                 raise ApiError("La API respondió /totales con nulos que no son enteros.")
+            if not isinstance(huellas, dict) or not all(isinstance(v, str) for v in huellas.values()):
+                raise ApiError("La API respondió /totales con huellas que no son texto.")
             if grupo["clave"] in vistas:
                 raise ApiError("La API respondió /totales con una clave repetida.")
             vistas.add(grupo["clave"])
             salida.append({"clave": grupo["clave"], "filas": grupo["filas"], "sumas": dict(sumas),
                            "nulos": dict(nulos)})
+            if "huellas" in grupo:
+                salida[-1]["huellas"] = dict(huellas)
         return salida
 
     def guardar_comparacion(

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from config import BOGOTA
+from esquema import CONJUNTOS_SIN_CSV
 from registro import obtener
 
 log = obtener("carpeta")
@@ -180,7 +181,11 @@ class Carpeta:
 
         VENTAS y PEDIDOS no llevan la carpeta de la parte: `<raiz>/VENTAS/<EMPRESA>/aaaa-mm-dd_hhmm.csv`.
         CUENTAS_POR_PAGAR la lleva en el nombre: `<raiz>/CUENTAS_POR_PAGAR/<EMPRESA>/aaaa-mm-dd_hhmm_<parte>.csv`.
+        Un conjunto de CONJUNTOS_SIN_CSV (TESORERIA, contrato §15.2) nunca llega aquí: si llega,
+        ValueError sin escribir nada.
         """
+        if conjunto in CONJUNTOS_SIN_CSV:
+            raise ValueError(f"{conjunto} no escribe CSV (contrato §15.2).")
         carpeta = self.raiz / conjunto / empresa
         if conjunto in CONJUNTOS_CON_PARTE_EN_EL_NOMBRE:
             return self._guardar_con_hora(carpeta, columnas, filas, momento, sufijo=f"_{parte}")
