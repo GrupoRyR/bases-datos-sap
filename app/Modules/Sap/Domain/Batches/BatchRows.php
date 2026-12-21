@@ -13,7 +13,8 @@ use App\Modules\Sap\Domain\Values\SapTime;
  * part's, without repeats, except an omittable column (ganancia_bruta of
  * VENTAS, kilos, codigo_envio, familia_gsp, entrega and unidad_medida of
  * VENTAS, contacto_principal and
- * tipo_documento of partners, telefono_2 of contacts), which
+ * tipo_documento of partners, bloqueado and correo_contacto of suppliers,
+ * telefono_2 of contacts), which
  * the header may leave out; rows come back as lists in the
  * part's column order, with text trimmed, times in the app timezone and
  * amounts as text, and null where the header left a column out. A run

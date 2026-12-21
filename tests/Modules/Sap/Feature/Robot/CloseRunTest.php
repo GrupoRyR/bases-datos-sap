@@ -363,3 +363,36 @@ it('accepts partner batches without tipo_documento from a robot that does not se
     expect(soleCustomer('SGX', 'C1')['tipo_documento'])->toBeNull()
         ->and(DB::connection('maestros')->table('proveedores')->value('tipo_documento'))->toBeNull();
 });
+
+it('stores bloqueado and correo_contacto of a supplier as they come from SAP', function () {
+    $rows = ['proveedores' => [
+        RobotClient::row(Part::Suppliers, ['codigo' => 'P1', 'activo' => false, 'bloqueado' => true, 'correo_contacto' => 'compras@proveedor.test;pagos@proveedor.test']),
+        RobotClient::row(Part::Suppliers, ['codigo' => 'P2', 'bloqueado' => false, 'correo_contacto' => 'no-es-un-correo']),
+    ]];
+    $run = sendRun($this, ['proveedores' => 'cambios'], $rows);
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", closeBody($rows))->assertOk();
+
+    $stored = DB::connection('maestros')->table('v_proveedores')->orderBy('codigo')->get(['codigo', 'activo', 'bloqueado', 'correo_contacto'])
+        ->map(fn (object $row): array => [$row->codigo, (bool) $row->activo, (bool) $row->bloqueado, $row->correo_contacto])->all();
+
+    expect($stored)->toBe([
+        ['P1', false, true, 'compras@proveedor.test;pagos@proveedor.test'],
+        ['P2', true, false, 'no-es-un-correo'],
+    ]);
+});
+
+it('accepts supplier batches without bloqueado and correo_contacto from a robot that does not send them yet, and stores null', function () {
+    $run = RobotClient::openRun($this, ['partes' => ['proveedores' => 'cambios']]);
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/lotes", maestrosBatchWithout(1, Part::Suppliers, [
+        RobotClient::row(Part::Suppliers, ['codigo' => 'P1']),
+    ], ['bloqueado', 'correo_contacto']))->assertCreated();
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", ['batches' => 1, 'filas' => ['proveedores' => 1]])->assertOk();
+
+    $supplier = DB::connection('maestros')->table('proveedores')->sole();
+
+    expect($supplier->bloqueado)->toBeNull()
+        ->and($supplier->correo_contacto)->toBeNull();
+});

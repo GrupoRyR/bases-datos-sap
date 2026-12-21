@@ -77,7 +77,16 @@ final class PartColumns
     private static function build(Part $part): array
     {
         $columns = match ($part) {
-            Part::Customers, Part::Suppliers => self::businessPartners(),
+            Part::Customers => self::businessPartners(),
+            Part::Suppliers => [
+                ...self::businessPartners(),
+                // Section 16.2, after tipo_documento and only for suppliers. Both
+                // omittable until the robot sends them (section 4.2).
+                Column::boolean('bloqueado', omittable: true),      // frozenFor = Y; activo does not change
+                // E_MailL of the default contact (OCPR with Name = CntctPrsn), as SAP
+                // has it: never split nor validated, so it may hold several addresses.
+                Column::text('correo_contacto', omittable: true),
+            ],
             Part::Addresses => [
                 Column::text('codigo_socio', 50, required: true),   // CRD1.CardCode
                 Column::text('tipo', 1, required: true),            // AdresType: B billing, S shipping
