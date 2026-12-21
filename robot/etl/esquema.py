@@ -548,7 +548,9 @@ PARTES: dict[str, Parte] = {
         # solicitud de catalogos.
         _maestro("cuentas_contables", _CUENTAS_CONTABLES),
         _maestro("centros_costo", _CENTROS_COSTO),
-        _maestro("unidades_medida", _UNIDADES_MEDIDA),
+        # Keyed by UomEntry: SAP codes can differ only in case (KG and Kg in SDC), and the
+        # case-insensitive key would reject them.
+        _maestro("unidades_medida", _UNIDADES_MEDIDA, llave=("numero_interno",)),
         Parte("cartera", "CARTERA", "cartera/cartera.sql", _CARTERA, (), "todo", False),
         Parte("ventas", "VENTAS", "ventas/ventas.sql", _VENTAS,
               ("tipo_objeto", "doc_entry", "linea"), "todo", False, "fecha_contabilizacion"),

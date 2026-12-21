@@ -157,7 +157,7 @@ LLAVES = {
     "municipios": ("codigo",),
     "cuentas_contables": ("codigo",),
     "centros_costo": ("codigo",),
-    "unidades_medida": ("codigo",),
+    "unidades_medida": ("numero_interno",),
     "cartera": (),
     "ventas": ("tipo_objeto", "doc_entry", "linea"),
     "pedidos": ("doc_entry", "linea"),
@@ -707,6 +707,22 @@ def test_valor_invalido_no_cita_el_valor(tipo: str, valor: str):
     assert valor not in mensaje and repr(valor) not in mensaje
     # The type still helps TI tell a text from a number without the value.
     assert mensaje.endswith(" (str)")
+
+
+def test_unidades_medida_distintas_solo_en_mayusculas_no_chocan():
+    # SDC has KG (UomEntry 111) and Kg (UomEntry 261): the key is numero_interno, not the
+    # case-insensitive codigo, so both rows go through.
+    columnas = ["codigo", "nombre", "numero_interno", "activo"]
+    filas = preparar_filas(PARTES["unidades_medida"], columnas,
+                           [("KG", "Kilogramo", 111, "Y"), ("Kg", "Kilogramo", 261, "Y")])
+    assert [f[0] for f in filas] == ["KG", "Kg"]
+
+
+def test_unidades_medida_con_el_mismo_numero_interno_fallan():
+    columnas = ["codigo", "nombre", "numero_interno", "activo"]
+    with pytest.raises(LlaveRepetida, match="numero_interno"):
+        preparar_filas(PARTES["unidades_medida"], columnas,
+                       [("UN", "Unidad", 7, "Y"), ("CJ", "Caja", 7, "Y")])
 
 
 def test_preparar_filas_llave_repetida():
