@@ -16,7 +16,7 @@ Las tablas que solo van a la carpeta (archivo, catálogo, diagnóstico, plan §5
 siguen las mismas dos fases y nunca llaman a la API.
 
 Uso:
-    python run_robot.py --completa                 # nocturna: MAESTROS, CARTERA, VENTAS y PEDIDOS de SGX y SDC,
+    python run_robot.py --completa                 # nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS y COMPRAS de SGX y SDC,
                                                    # PRODUCCION solo de SGX, CUENTAS_POR_PAGAR de
                                                    # las dos (encendido por defecto; para apagarlo,
                                                    # BASES_SAP_CUENTAS_POR_PAGAR=false), TESORERIA
@@ -30,12 +30,17 @@ Uso:
     python run_robot.py --archivo registros        # solo los registros del archivo
     python run_robot.py --catalogo                 # solo el catálogo
     python run_robot.py --diagnostico              # cifras de MAESTROS, CARTERA, VENTAS, PEDIDOS,
-                                                   # PRODUCCION (solo SGX) y CUENTAS_POR_PAGAR, sin enviar
+                                                   # PRODUCCION (solo SGX), CUENTAS_POR_PAGAR y COMPRAS,
+                                                   # sin enviar
                                                    # (nunca TESORERIA: no deja nada en la carpeta)
     python run_robot.py --completa --forzar        # no espera la franja bloqueada
     python run_robot.py --carga-produccion --desde 2026-08-01
                                                    # una vez, a mano: PRODUCCION de SGX desde esa
                                                    # fecha en vez de la ventana de HANA (contrato §12)
+    python run_robot.py --carga-compras [--empresa SGX] [--desde 2026-11-01]
+                                                   # una vez, a mano: COMPRAS de las dos empresas (o de
+                                                   # --empresa) desde el 2026-11-01 (o --desde) en vez
+                                                   # de la ventana de HANA (contrato §16.3)
     python run_robot.py --historico-ventas --desde 2025-01 [--hasta 2026-06]
                                                    # una vez, a mano: VENTAS mes por mes antes de la
                                                    # ventana nocturna (historico.py, contrato §10.4)
@@ -106,10 +111,12 @@ from carpeta import Carpeta
 from config import EMPRESAS, Config, ConfigError, HanaConfig, cargar_config
 from tareas import TareasWindows
 from trabajos import (
+    CARGA_INICIAL_COMPRAS,
     CONJUNTOS_SOLO_ENCENDIDOS,
     Trabajo,
     TrabajoInvalido,
     separar_solo_precios,
+    trabajo_carga_compras,
     trabajo_carga_produccion,
     trabajos_completos,
     trabajos_de_solicitudes,
@@ -362,7 +369,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Robot de Bases de datos SAP")
     modo = parser.add_mutually_exclusive_group(required=True)
     modo.add_argument("--completa", action="store_true",
-                      help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y "
+                      help="Corrida nocturna: MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX), COMPRAS y "
                            "CUENTAS_POR_PAGAR completos (encendido por defecto; para apagarlo, "
                            "BASES_SAP_CUENTAS_POR_PAGAR=false), TESORERIA solo con BASES_SAP_TESORERIA=true, "
                            "con la foto de cartera y los registros del archivo.")
@@ -374,6 +381,10 @@ def _parser() -> argparse.ArgumentParser:
     modo.add_argument("--carga-produccion", action="store_true",
                       help="Carga inicial de PRODUCCION desde la fecha de --desde, en vez de la ventana de "
                            "HANA. Solo SGX: PRODUCCION no existe en SDC. Se corre una vez, a mano.")
+    modo.add_argument("--carga-compras", action="store_true",
+                      help="Carga inicial de COMPRAS de las dos empresas (o de --empresa) desde el "
+                           f"{CARGA_INICIAL_COMPRAS} (o --desde AAAA-MM-DD), en vez de la ventana de HANA. Se "
+                           "corre una vez, a mano.")
     modo.add_argument("--historico-ventas", action="store_true",
                       help="Histórico de VENTAS: los meses de --desde a --hasta, uno por corrida, hasta el "
                            "día antes de la ventana nocturna. Se corre una vez, a mano.")
@@ -394,8 +405,8 @@ def _parser() -> argparse.ArgumentParser:
                            "guarda cada resultado en /comparaciones. No escribe en SAP ni abre corridas. Respeta "
                            "las franjas y espera el candado.")
     modo.add_argument("--diagnostico", action="store_true",
-                      help="Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX) y CUENTAS_POR_PAGAR "
-                           "con sus conteos a _DIAGNOSTICO (nunca TESORERIA); no envía nada.")
+                      help="Extrae MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION (solo SGX), CUENTAS_POR_PAGAR "
+                           "y COMPRAS con sus conteos a _DIAGNOSTICO (nunca TESORERIA); no envía nada.")
     modo.add_argument("--vigilar", action="store_true",
                       help="Vigilante (tarea de las 03:45 y las 07:00): prueba la salida a internet, "
                            "corre la completa si hoy no hay una buena y avisa si no pudo reparar.")
@@ -409,11 +420,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--sin-vpn", action="store_true",
                         help="No gestionar la VPN (asume que ya está activa).")
     parser.add_argument("--forzar", action="store_true",
-                        help="Correr la completa, la carga de producción, el histórico o el complemento "
+                        help="Correr la completa, la carga de producción o de compras, el histórico o el complemento "
                              "de ventas, la comparación, el archivo o el vigilante aunque sea dentro de una franja bloqueada "
                              "de los otros robots.")
     parser.add_argument("--desde", metavar="AAAA-MM-DD | AAAA-MM",
-                        help="Primer día de la carga de producción (AAAA-MM-DD, con --carga-produccion) "
+                        help="Primer día de la carga de producción o de compras (AAAA-MM-DD, con "
+                             f"--carga-produccion o --carga-compras; en compras, por defecto {CARGA_INICIAL_COMPRAS}) "
                              "o primer mes del histórico o del complemento de ventas (AAAA-MM, con "
                              "--historico-ventas o --complemento-ventas).")
     parser.add_argument("--hasta", metavar="AAAA-MM",
@@ -562,14 +574,16 @@ def main(
     if args.conjunto and not args.comparar:
         parser.error("--conjunto va solo con --comparar.")
     empresas = list(dict.fromkeys(args.empresa or EMPRESAS))
-    carga: Trabajo | None = None
+    # Las corridas de una carga inicial (--carga-produccion o --carga-compras), con su ventana fija.
+    cargas: list[Trabajo] = []
     # (--desde, --hasta) del histórico o del complemento de ventas
     meses: tuple[date, date | None] | None = None
     estimado: timedelta | None = None  # cuánto estará arriba la VPN en el histórico o el complemento
     por_meses = args.historico_ventas or args.complemento_ventas
     opcion = "--complemento-ventas" if args.complemento_ventas else "--historico-ventas"
-    if args.desde is not None and not (args.carga_produccion or por_meses):
-        parser.error("--desde va solo con --carga-produccion, --historico-ventas o --complemento-ventas.")
+    if args.desde is not None and not (args.carga_produccion or args.carga_compras or por_meses):
+        parser.error("--desde va solo con --carga-produccion, --carga-compras, --historico-ventas o "
+                     "--complemento-ventas.")
     if args.hasta is not None and not por_meses:
         parser.error("--hasta va solo con --historico-ventas o --complemento-ventas.")
     if args.vigilar and args.empresa:
@@ -584,7 +598,15 @@ def main(
             parser.error(str(exc))
         if args.empresa and empresas != [carga.empresa]:
             parser.error(f"--carga-produccion es solo de {carga.empresa}.")
-        empresas = [carga.empresa]
+        empresas, cargas = [carga.empresa], [carga]
+    if args.carga_compras:
+        try:
+            cargas = [
+                trabajo_carga_compras(empresa, ahora().date(), *([args.desde] if args.desde is not None else []))
+                for empresa in empresas
+            ]
+        except TrabajoInvalido as exc:
+            parser.error(str(exc))
     if por_meses:
         if args.desde is None:
             parser.error(f"{opcion} necesita --desde AAAA-MM.")
@@ -594,8 +616,8 @@ def main(
             parser.error(str(exc))
     if args.completa:
         modo = "completa"
-    elif carga is not None:
-        modo = "carga produccion"
+    elif cargas:
+        modo = "carga produccion" if args.carga_produccion else "carga compras"
     elif meses is not None:
         modo = "complemento ventas" if args.complemento_ventas else "historico ventas"
     elif tras:
@@ -627,7 +649,7 @@ def main(
         # (que puede correr la completa) hablan con la API; el archivo, el catálogo y el
         # diagnóstico no.
         cfg.validar(requiere_vpn=not args.sin_vpn,
-                    requiere_api=(completa or carga is not None or meses is not None or tras or args.comparar
+                    requiere_api=(completa or bool(cargas) or meses is not None or tras or args.comparar
                                   or vigilar),
                     requiere_vigilante=vigilar, empresas=empresas)
         if args.complemento_ventas:
@@ -670,7 +692,7 @@ def main(
         estimado = comparar.duracion_estimada(len(empresas), comparar.hoy_bogota(ahora),
                                               _conjuntos_a_comparar(cfg, args))
 
-    programado = (completa or carga is not None or meses is not None or tras or args.comparar
+    programado = (completa or bool(cargas) or meses is not None or tras or args.comparar
                   or modo.startswith("archivo") or vigilar)
     avisar = modo != "diagnostico"  # el diagnóstico lo corre el usuario y ve el resumen
     momento = ahora()
@@ -733,7 +755,7 @@ def main(
     try:
         return _ejecutar(
             cfg, args, modo, empresas, inicio, avisar=avisar, fabrica_api=fabrica_api,
-            fabrica_vpn=fabrica_vpn, conectar=conectar, ahora=ahora, carga=carga, meses=meses,
+            fabrica_vpn=fabrica_vpn, conectar=conectar, ahora=ahora, cargas=cargas, meses=meses,
             renovar=candado.renovar, git=git,
             dormir=dormir, probar=probar, tareas=tareas,
         )
@@ -929,7 +951,7 @@ def _ejecutar(
     fabrica_vpn: Callable[..., Any],
     conectar: Callable[..., Any],
     ahora: Callable[[], datetime],
-    carga: Trabajo | None = None,
+    cargas: list[Trabajo] | None = None,
     meses: tuple[date, date | None] | None = None,
     renovar: Callable[[], Any] = lambda: None,
     git: autoactualizar.Ejecutor | None = None,
@@ -939,14 +961,14 @@ def _ejecutar(
 ) -> int:
     """El modo pedido, con el candado ya tomado.
 
-    La completa (no la carga de producción) deja su registro para el vigilante
+    La completa (no una carga inicial) deja su registro para el vigilante
     (vigilante.guardar_completa), con el día de Bogotá en que arrancó.
 
     El vigilante corre su completa de reparación con este mismo `_ejecutar`, dentro
     del candado ya tomado y sin avisar: la completa guarda su estado y su registro, y
     los fallos del vigilante salen por el final de esta llamada, con un solo aviso.
     """
-    completa = modo == "completa" or carga is not None
+    completa = modo == "completa" or bool(cargas)
     registrar_completa = modo == "completa"
     fecha = ahora().date()
     trabajos: list[Trabajo] = []
@@ -978,8 +1000,8 @@ def _ejecutar(
                 sin_vpn=args.sin_vpn, ahora=ahora, renovar=renovar,
             )
             extra["tramos"] = [t.para_estado() for t in tramos]
-        elif carga is not None:
-            trabajos = [carga]
+        elif cargas:
+            trabajos = list(cargas)
             fallos = ejecutar_trabajos(
                 cfg, trabajos, api=fabrica_api(cfg.api),
                 robot_vpn=None if args.sin_vpn else fabrica_vpn(cfg.vpn), conectar=conectar,

@@ -547,7 +547,8 @@ def test_la_nocturna_y_el_historico_mandan_las_columnas_nuevas_al_final(entorno,
     (["--complemento-ventas", "--desde", "2025-03", "--hasta", "2025-02"], "--hasta"),
     (["--complemento-ventas", "--historico-ventas", "--desde", "2025-01"], "not allowed"),
     (["--completa", "--desde", "2025-01"],
-     "--desde va solo con --carga-produccion, --historico-ventas o --complemento-ventas"),
+     "--desde va solo con --carga-produccion, --carga-compras, --historico-ventas o "
+     "--complemento-ventas"),
     # La bandera vieja ya no existe: la corrida `kilos` pasó a ser `complemento`.
     (["--kilos-ventas", "--desde", "2025-01"], "--complemento-ventas"),
 ])

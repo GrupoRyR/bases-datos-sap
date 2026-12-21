@@ -188,9 +188,9 @@ def test_completa_de_las_dos_empresas():
     trabajos = trabajos_completos(["SGX", "SDC"], HOY, [])
     assert [(t.empresa, t.conjunto, t.tipo) for t in trabajos] == [
         ("SGX", "MAESTROS", "completa"), ("SGX", "CARTERA", "completa"), ("SGX", "VENTAS", "completa"),
-        ("SGX", "PEDIDOS", "completa"), ("SGX", "PRODUCCION", "completa"),
+        ("SGX", "PEDIDOS", "completa"), ("SGX", "PRODUCCION", "completa"), ("SGX", "COMPRAS", "completa"),
         ("SDC", "MAESTROS", "completa"), ("SDC", "CARTERA", "completa"), ("SDC", "VENTAS", "completa"),
-        ("SDC", "PEDIDOS", "completa"),
+        ("SDC", "PEDIDOS", "completa"), ("SDC", "COMPRAS", "completa"),
     ]
     maestros = trabajos[0]
     assert list(maestros.partes) == list(esquema.PARTES_POR_CONJUNTO["MAESTROS"])
@@ -214,7 +214,7 @@ SIN_PRECIOS = frozenset({"SDC"})
 
 
 def test_completa_de_la_empresa_sin_lista_de_precios_no_lleva_precios():
-    sgx_m, _, _, _, _, sdc_m, sdc_c, _, _ = trabajos_completos(["SGX", "SDC"], HOY, [], SIN_PRECIOS)
+    sgx_m, _, _, _, _, _, sdc_m, sdc_c, _, _, _ = trabajos_completos(["SGX", "SDC"], HOY, [], SIN_PRECIOS)
     assert "precios" in sgx_m.partes
     assert "precios" not in sdc_m.partes
     assert list(sdc_m.partes) == [p for p in esquema.PARTES_POR_CONJUNTO["MAESTROS"] if p != "precios"]
@@ -269,10 +269,12 @@ def test_completa_adjunta_las_solicitudes_tomadas():
         ("SGX", "VENTAS", "completa", []),
         ("SGX", "PEDIDOS", "completa", []),
         ("SGX", "PRODUCCION", "completa", []),
+        ("SGX", "COMPRAS", "completa", []),
         ("SDC", "MAESTROS", "completa", []),
         ("SDC", "CARTERA", "completa", [11]),
         ("SDC", "VENTAS", "completa", [13]),
         ("SDC", "PEDIDOS", "completa", [16]),
+        ("SDC", "COMPRAS", "completa", []),
     ]
     assert set(trabajos[0].partes.values()) == {"todo"}
 
@@ -288,6 +290,7 @@ def test_completa_de_una_empresa_deja_las_solicitudes_de_la_otra_como_trabajos()
         ("SGX", "VENTAS", "completa", []),
         ("SGX", "PEDIDOS", "completa", []),
         ("SGX", "PRODUCCION", "completa", []),
+        ("SGX", "COMPRAS", "completa", []),
         ("SDC", "MAESTROS", "solicitud", [20]),
     ]
-    assert trabajos[5].partes["clientes"] == "cambios"
+    assert trabajos[6].partes["clientes"] == "cambios"

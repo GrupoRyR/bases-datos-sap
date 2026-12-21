@@ -26,7 +26,7 @@ def _leer_csv(ruta: Path) -> list[list[str]]:
     return [linea.split(";") for linea in ruta.read_text(encoding="utf-8-sig").splitlines()]
 
 
-def test_completa_cierra_las_nueve_corridas(escenario):
+def test_completa_cierra_las_once_corridas(escenario):
     e = escenario
     resultados = _resultados(e, trabajos_completos(["SGX", "SDC"], HOY, []))
     assert _enviar(e, resultados) == []
@@ -36,9 +36,10 @@ def test_completa_cierra_las_nueve_corridas(escenario):
     assert [(c.conjunto, c.empresa, c.tipo, c.estado) for c in corridas] == [
         ("MAESTROS", "SGX", "completa", "cerrada"), ("CARTERA", "SGX", "completa", "cerrada"),
         ("VENTAS", "SGX", "completa", "cerrada"), ("PEDIDOS", "SGX", "completa", "cerrada"),
-        ("PRODUCCION", "SGX", "completa", "cerrada"),
+        ("PRODUCCION", "SGX", "completa", "cerrada"), ("COMPRAS", "SGX", "completa", "cerrada"),
         ("MAESTROS", "SDC", "completa", "cerrada"), ("CARTERA", "SDC", "completa", "cerrada"),
         ("VENTAS", "SDC", "completa", "cerrada"), ("PEDIDOS", "SDC", "completa", "cerrada"),
+        ("COMPRAS", "SDC", "completa", "cerrada"),
     ]
     maestros = corridas[0]
     assert list(maestros.partes) == list(esquema.PARTES_POR_CONJUNTO["MAESTROS"])
@@ -60,10 +61,13 @@ def test_completa_cierra_las_nueve_corridas(escenario):
     ventas = corridas[2]
     assert (ventas.partes, ventas.fecha_corte, ventas.ventana_desde) == ({"ventas": "todo"}, None, "2026-09-24")
     assert ventas.conteo_sap == {"ventas": 2} == ventas.total_filas()
-    # ventana_desde va solo en VENTAS: los demás conjuntos ni siquiera mandan la llave.
+    # ventana_desde va solo en VENTAS, PRODUCCION y COMPRAS: los demás conjuntos ni siquiera mandan
+    # la llave.
     iniciar = [p.datos for p in e.servidor.peticiones_a("iniciar")]
-    assert [d["ventana_desde"] for d in iniciar if "ventana_desde" in d] == ["2026-09-24"] * 3
-    assert [d["conjunto"] for d in iniciar if "ventana_desde" in d] == ["VENTAS", "PRODUCCION", "VENTAS"]
+    assert [d["ventana_desde"] for d in iniciar if "ventana_desde" in d] == ["2026-09-24"] * 5
+    assert [d["conjunto"] for d in iniciar if "ventana_desde" in d] == [
+        "VENTAS", "PRODUCCION", "COMPRAS", "VENTAS", "COMPRAS",
+    ]
     # PEDIDOS: una parte en modo todo, sin fecha de corte ni ventana, con su conteo (§11.3).
     pedidos = corridas[3]
     assert (pedidos.partes, pedidos.fecha_corte, pedidos.ventana_desde) == ({"pedidos": "todo"}, None, None)
@@ -81,7 +85,7 @@ def test_completa_de_produccion_va_solo_en_segurex_con_ventana_y_conteo(escenari
     assert corrida.partes == {p: "todo" for p in partes}
     assert corrida.conteo_sap == {p: 2 for p in partes} == corrida.total_filas()
     pasos = [x.tipo for x in e.hana.de("SGX") if x.parte == "ventana"]
-    assert pasos == ["ventana"] * 4  # VENTAS y PRODUCCION, antes y después
+    assert pasos == ["ventana"] * 6  # VENTAS, PRODUCCION y COMPRAS, antes y después
     for parte in partes:
         ruta = e.csv_dir / "PRODUCCION" / "SGX" / parte / "2026-10-26_0200.csv"
         assert _leer_csv(ruta)[0] == esquema.PARTES[parte].nombres

@@ -66,10 +66,19 @@ class Parte:
     incremental: bool               # la consulta trae actualizado_en_sap
     # Columna de fecha que filtra la ventana (contrato §10.1 y §12); vacía = sin ventana.
     columna_ventana: str = ""
+    # La consulta filtra la ventana por más de una columna (COMPRAS, contrato §16.3: DocDate o
+    # UpdateDate desde ventana_desde): lleva la expresión de la ventana, pero una fila con su
+    # fecha anterior a ventana_desde vale, así que no hay columna que revisar.
+    ventana_sin_columna: bool = False
 
     @property
     def nombres(self) -> list[str]:
         return [c.nombre for c in self.columnas]
+
+    @property
+    def con_ventana(self) -> bool:
+        """La consulta lleva la expresión de la ventana (la carga inicial la cambia por una fecha)."""
+        return bool(self.columna_ventana) or self.ventana_sin_columna
 
 
 def _m(nombre: str, tipo: str = TEXTO, requerida: bool = False, respaldo: str = "") -> Columna:
@@ -481,6 +490,21 @@ _PRODUCCION_COSTEO_TEORICO = (
 )
 
 
+# COMPRAS (contrato §16.3): una fila por orden de compra (encabezado de OPOR), en este orden.
+# El alias del SQL es el nombre del contrato. referencia_app llega null hasta que exista su campo
+# en SAP.
+_ORDENES_COMPRA = (
+    _m("doc_entry", ENTERO, requerida=True),
+    _m("numero_documento", ENTERO, requerida=True),
+    _m("fecha", FECHA, requerida=True),
+    _m("codigo_proveedor", requerida=True),
+    _m("estado", requerida=True),  # abierto | cerrado
+    _m("cancelada", BOOL, requerida=True),
+    _m("referencia_app"),
+    _m("actualizado_en_sap", HORA, requerida=True),
+)
+
+
 def _produccion(
     nombre: str, columnas: tuple[Columna, ...], llave: tuple[str, ...] = (), ventana: str = ""
 ) -> Parte:
@@ -545,20 +569,27 @@ PARTES: dict[str, Parte] = {
         # OCRD. Siempre completa, en modo todo; nunca a la carpeta (CONJUNTOS_SIN_CSV).
         Parte("beneficiarios", "TESORERIA", "tesoreria/beneficiarios.sql", _BENEFICIARIOS,
               ("codigo",), "todo", False),
+        # Órdenes de compra de las dos empresas (contrato §16.3): siempre en modo todo, con la
+        # ventana por DocDate o UpdateDate; la API actualiza por llave y nunca borra.
+        Parte("ordenes_compra", "COMPRAS", "compras/ordenes_compra.sql", _ORDENES_COMPRA,
+              ("doc_entry",), "todo", False, ventana_sin_columna=True),
     )
 }
 
 PARTES_POR_CONJUNTO: dict[str, tuple[str, ...]] = {
     conjunto: tuple(p.nombre for p in PARTES.values() if p.conjunto == conjunto)
-    for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION", "CUENTAS_POR_PAGAR", "TESORERIA")
+    for conjunto in (
+        "MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION", "CUENTAS_POR_PAGAR", "TESORERIA", "COMPRAS",
+    )
 }
 
-# Partes en modo `todo` que pueden llegar sin filas: saldos_favor (contrato §14.3). En las
-# demás, 0 filas de SAP es un error y no se envía, para no vaciar la tabla.
-PARTES_QUE_PUEDEN_LLEGAR_VACIAS = ("saldos_favor",)
+# Partes en modo `todo` que pueden llegar sin filas: saldos_favor (contrato §14.3) y
+# ordenes_compra (§16.3, una ventana sin órdenes nuevas ni cambiadas). En las demás, 0 filas de
+# SAP es un error y no se envía, para no vaciar la tabla.
+PARTES_QUE_PUEDEN_LLEGAR_VACIAS = ("saldos_favor", "ordenes_compra")
 
-# Conjuntos con ventana_desde, calculada en HANA antes y después de extraer (§10.1 y §12).
-CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")
+# Conjuntos con ventana_desde, calculada en HANA antes y después de extraer (§10.1, §12 y §16.3).
+CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION", "COMPRAS")
 
 # Conjuntos que nunca escriben CSV ni dejan nada en BASES_SAP_CSV_DIR (contrato §15.2): ni la
 # corrida (envio.py, carpeta.Carpeta.guardar_corrida) ni el diagnóstico (diagnostico.py).
@@ -586,6 +617,8 @@ PARTES_POR_SOLICITUD: dict[tuple[str, str | None], tuple[str, ...]] = {
     ("CUENTAS_POR_PAGAR", None): PARTES_POR_CONJUNTO["CUENTAS_POR_PAGAR"],
     # Contrato §15.1: siempre el conjunto entero; una parte distinta de None no existe.
     ("TESORERIA", None): PARTES_POR_CONJUNTO["TESORERIA"],
+    # Contrato §16.3: de SGX o SDC, siempre el conjunto entero.
+    ("COMPRAS", None): PARTES_POR_CONJUNTO["COMPRAS"],
     ("MAESTROS", None): PARTES_POR_CONJUNTO["MAESTROS"],
     ("MAESTROS", "clientes"): ("clientes", *HIJAS_DE_SOCIO),
     ("MAESTROS", "proveedores"): ("proveedores", *HIJAS_DE_SOCIO),

@@ -185,16 +185,18 @@ CUENTAS_POR_PAGAR = ("cuentas_por_pagar", "saldos_favor")
 # TESORERIA (§15): por ahora solo beneficiarios (cuentas_bancarias llega en su PR); sus columnas
 # las revisa test_tesoreria.py.
 TESORERIA = ("beneficiarios",)
+# COMPRAS (§16.3); sus columnas las revisa test_compras.py.
+COMPRAS = ("ordenes_compra",)
 
 
 def test_estan_todas_las_partes_del_contrato():
-    # CUENTAS_POR_PAGAR (§14) y TESORERIA (§15) van al final; sus columnas las revisan
-    # test_cuentas_por_pagar.py y test_tesoreria.py.
-    assert list(PARTES) == [*COLUMNAS, *CUENTAS_POR_PAGAR, *TESORERIA]
+    # CUENTAS_POR_PAGAR (§14), TESORERIA (§15) y COMPRAS (§16) van al final; sus columnas las
+    # revisan test_cuentas_por_pagar.py, test_tesoreria.py y test_compras.py.
+    assert list(PARTES) == [*COLUMNAS, *CUENTAS_POR_PAGAR, *TESORERIA, *COMPRAS]
     assert esquema.PARTES_POR_CONJUNTO == {
         "MAESTROS": tuple(MAESTROS), "CARTERA": ("cartera",), "VENTAS": ("ventas",),
         "PEDIDOS": ("pedidos",), "PRODUCCION": PRODUCCION, "CUENTAS_POR_PAGAR": CUENTAS_POR_PAGAR,
-        "TESORERIA": TESORERIA,
+        "TESORERIA": TESORERIA, "COMPRAS": COMPRAS,
     }
     assert esquema.SOCIOS == ("clientes", "proveedores")
     assert esquema.HIJAS_DE_SOCIO == ("direcciones", "contactos")
@@ -362,7 +364,10 @@ def test_ventana_de_cada_parte():
     # y los maestros no tienen ventana (contrato §10.1 y §12).
     con_ventana = {n: p.columna_ventana for n, p in PARTES.items() if p.columna_ventana}
     assert con_ventana == {"ventas": "fecha_contabilizacion", **{p: "fecha" for p in MOVIMIENTO}}
-    assert esquema.CONJUNTOS_CON_VENTANA == ("VENTAS", "PRODUCCION")
+    # COMPRAS filtra por DocDate o UpdateDate (§16.3): tiene ventana, sin columna que revisar.
+    assert [n for n, p in PARTES.items() if p.con_ventana] == ["ventas", *MOVIMIENTO, "ordenes_compra"]
+    assert esquema.CONJUNTOS_CON_VENTANA == ("VENTAS", "PRODUCCION", "COMPRAS")
+    assert esquema.PARTES_QUE_PUEDEN_LLEGAR_VACIAS == ("saldos_favor", "ordenes_compra")
 
 
 def test_produccion_es_solo_de_segurex():
@@ -426,6 +431,7 @@ def test_partes_por_solicitud_segun_contrato_7_1():
         ("PRODUCCION", None): PRODUCCION,
         ("CUENTAS_POR_PAGAR", None): CUENTAS_POR_PAGAR,
         ("TESORERIA", None): TESORERIA,
+        ("COMPRAS", None): COMPRAS,
         ("MAESTROS", None): tuple(MAESTROS),
         ("MAESTROS", "clientes"): ("clientes", "direcciones", "contactos"),
         ("MAESTROS", "proveedores"): ("proveedores", "direcciones", "contactos"),

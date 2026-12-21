@@ -95,6 +95,15 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
         assert pedidos == {"empresa": empresa, "conjunto": "PEDIDOS", "parte": "pedidos", "filas": "2",
                            "conteo_sap": "2", "activos": "", "inactivos": "", "ventana_desde": "",
                            "error": ""}
+        # COMPRAS (contrato §16.3): con la ventana de HANA, aunque no revise la fecha de cada fila.
+        compras = _fila(resumen, empresa, "ordenes_compra")
+        assert compras == {"empresa": empresa, "conjunto": "COMPRAS", "parte": "ordenes_compra", "filas": "2",
+                           "conteo_sap": "2", "activos": "", "inactivos": "", "ventana_desde": "2026-09-24",
+                           "error": ""}
+        # Los catálogos de Compras (contrato §16.1), como los demás de MAESTROS.
+        for parte in ("cuentas_contables", "centros_costo", "unidades_medida"):
+            f = _fila(resumen, empresa, parte)
+            assert (f["conjunto"], f["filas"], f["activos"], f["error"]) == ("MAESTROS", "2", "2", "")
     datos = e.csv_dir / "_DIAGNOSTICO" / "SDC" / "pedidos" / "2026-10-26_0200.csv"
     assert datos.read_text(encoding="utf-8-sig").splitlines()[0].split(";") == esquema.PARTES["pedidos"].nombres
     revisar_fases(e.linea)
@@ -105,7 +114,8 @@ def test_ventas_del_diagnostico_pide_la_ventana_antes_y_despues_en_la_misma_cone
     _, fallos = _correr(e, ("SDC",))
     assert fallos == []
     pasos = [x for x in e.hana.de("SDC") if x.parte in ("ventana", "ventas")]
-    assert [x.tipo for x in pasos] == ["ventana", "todo", "contar", "ventana"]
+    # Después, COMPRAS pide su propia ventana, antes y después (contrato §16.3).
+    assert [x.tipo for x in pasos] == ["ventana", "todo", "contar", "ventana", "ventana", "ventana"]
     assert len({x.conexion for x in pasos}) == 1
     datos = (e.csv_dir / "_DIAGNOSTICO" / "SDC" / "ventas" / "2026-10-26_0200.csv")
     lineas = datos.read_text(encoding="utf-8-sig").splitlines()

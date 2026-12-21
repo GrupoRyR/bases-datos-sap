@@ -30,8 +30,8 @@ class Trabajo:
     solicitudes: list[int] = field(default_factory=list)
     fecha_corte: str | None = None  # CONJUNTOS_CON_FECHA_CORTE. VENTAS lleva su ventana_desde, que sale de HANA
     # al extraer (extraccion.Resultado.ventana_desde), no del trabajo.
-    # Solo la carga inicial de PRODUCCION y el histórico de VENTAS: el primer día de la
-    # ventana, fijado a mano (--desde). Reemplaza al que daría HANA, en la consulta y en
+    # Solo las cargas iniciales de PRODUCCION y COMPRAS y el histórico de VENTAS: el primer día
+    # de la ventana, fijado a mano (--desde). Reemplaza al que daría HANA, en la consulta y en
     # ventana_desde.
     ventana_fija: str | None = None
     # Solo el histórico de VENTAS (contrato §10.4): el último día del rango. Con él, la
@@ -62,6 +62,9 @@ TIPOS_CON_CONTEO = ("completa", "historico", "complemento")
 
 # Contrato §12: la API acepta ventana_desde de PRODUCCION desde este día hasta mañana.
 PRIMER_DIA_PRODUCCION = date(2026, 1, 1)
+# Contrato §16.3: lo mismo en COMPRAS, y su carga inicial va desde el 1 de noviembre de 2026.
+PRIMER_DIA_COMPRAS = date(2026, 1, 1)
+CARGA_INICIAL_COMPRAS = "2026-11-01"
 
 
 def trabajo_historico_ventas(empresa: str, desde: date, hasta: date) -> Trabajo:
@@ -84,21 +87,44 @@ def trabajo_carga_produccion(desde: str, hoy: date) -> Trabajo:
     panel tenga desde el primer día los meses que ya usa. `desde` va del 1 de enero de
     2026 a hoy: un día que todavía no pasó no trae nada.
     """
+    dia = _dia_de_carga(desde, PRIMER_DIA_PRODUCCION, hoy)
+    empresa, = esquema.EMPRESAS_POR_CONJUNTO["PRODUCCION"]
+    return _carga(empresa, "PRODUCCION", dia)
+
+
+def trabajo_carga_compras(empresa: str, hoy: date, desde: str = CARGA_INICIAL_COMPRAS) -> Trabajo:
+    """La carga inicial de COMPRAS de una empresa: su completa desde `desde` (contrato §16.3).
+
+    Va una vez por empresa, a mano (run_robot.py --carga-compras), con ventana_desde el 1 de
+    noviembre de 2026; `--desde` la cambia, del 1 de enero de 2026 a hoy. La consulta trae las
+    órdenes con DocDate o UpdateDate desde ese día.
+    """
+    return _carga(empresa, "COMPRAS", _dia_de_carga(desde, PRIMER_DIA_COMPRAS, hoy))
+
+
+def _dia_de_carga(desde: str, primero: date, hoy: date) -> date:
+    """El primer día de una carga inicial: una fecha AAAA-MM-DD real de `primero` a hoy (un día
+    que todavía no pasó no trae nada)."""
     try:
         dia = date.fromisoformat(desde)
     except ValueError:
         dia = None
-    if dia is None or dia.isoformat() != desde or not PRIMER_DIA_PRODUCCION <= dia <= hoy:
+    if dia is None or dia.isoformat() != desde or not primero <= dia <= hoy:
         raise TrabajoInvalido(
-            f"--desde debe ser una fecha AAAA-MM-DD entre {PRIMER_DIA_PRODUCCION.isoformat()} "
+            f"--desde debe ser una fecha AAAA-MM-DD entre {primero.isoformat()} "
             f"y hoy ({hoy.isoformat()}); llegó {desde!r}."
         )
-    empresa, = esquema.EMPRESAS_POR_CONJUNTO["PRODUCCION"]
+    return dia
+
+
+def _carga(empresa: str, conjunto: str, dia: date) -> Trabajo:
+    """La completa de un conjunto con ventana, todas sus partes en `todo`, desde `dia` y no
+    desde la ventana de HANA (extraccion._extraer_con_ventana_fija)."""
     return Trabajo(
         empresa=empresa,
-        conjunto="PRODUCCION",
+        conjunto=conjunto,
         tipo="completa",
-        partes={p: "todo" for p in esquema.PARTES_POR_CONJUNTO["PRODUCCION"]},
+        partes={p: "todo" for p in esquema.PARTES_POR_CONJUNTO[conjunto]},
         ventana_fija=dia.isoformat(),
     )
 
@@ -248,8 +274,8 @@ def trabajos_completos(
     encendidos: Collection[str] = (),
 ) -> list[Trabajo]:
     """Corrida nocturna: por empresa, MAESTROS, CARTERA, VENTAS, PEDIDOS, solo en Segurex
-    PRODUCCION (contrato §12) y, si su interruptor está en `encendidos`, CUENTAS_POR_PAGAR
-    (§14) y TESORERIA (§15), todo en modo `todo`.
+    PRODUCCION (contrato §12), si su interruptor está en `encendidos`, CUENTAS_POR_PAGAR
+    (§14) y TESORERIA (§15), y COMPRAS (§16.3), todo en modo `todo`.
 
     Las solicitudes tomadas de la misma empresa y conjunto van en la corrida
     completa (§7.3); las de otras empresas quedan como trabajos de solicitud.
