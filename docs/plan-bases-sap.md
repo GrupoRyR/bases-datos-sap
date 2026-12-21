@@ -34,6 +34,7 @@ Cada conjunto tiene su carpeta en `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_D
 | RECAUDOS, CRUCES | El resto de lo que usa Comisiones en el gestor de cartera | Se define al moverlos | Cuando sus consultas estén verificadas contra SAP |
 | CUENTAS_POR_PAGAR | Lo que hoy trae CxPWeb-ETL, de las dos empresas (contrato §14) | `cartera_sap` | Aprobado el 2026-11-30 |
 | TESORERIA | Beneficiarios (proveedores y empleados `EM`) con el correo del proveedor, y las cuentas bancarias de proveedores cifradas, para Tesorería (contrato §15). No escribe CSV | `tesoreria_sap` | Aprobado el 2026-12-11; apagado (`BASES_SAP_TESORERIA=false`) hasta pasar al VPS |
+| COMPRAS | Órdenes de compra de proveedores (`OPOR`), para la app de Compras, con tres catálogos de MAESTROS (cuentas contables, centros de costo y unidades de medida) y dos columnas de proveedores (contrato §16) | `maestros_sap` | Aprobado el 2026-12-21 |
 | EXISTENCIAS | Inventario disponible, para el gestor de clientes que incluirá Toma de pedidos | Se define al planearlo | Segunda versión |
 
 ## 2. Cómo funciona
@@ -69,7 +70,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 ### Horarios
 
 - **Revisión de solicitudes:** cada minuto.
-- **Corrida completa:** cada noche a las 02:00 (MAESTROS, CARTERA con su foto diaria, y VENTAS).
+- **Corrida completa:** cada noche a las 02:00 (MAESTROS, CARTERA con su foto diaria, VENTAS y, desde el contrato 1.2, COMPRAS).
 - **Fotos de la carpeta:** cada domingo a las 03:00.
 - **Franjas bloqueadas:** mientras existan los otros robots, usan la VPN a las 00:00, 05:00, 06:00, 12:00 y 12:30. Si una solicitud cae a 15 minutos o menos de esas horas, espera, y la app dice a qué hora corre.
 
@@ -98,6 +99,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 | Grupos de clientes (canal) | `OCRG` | Completa |
 | Condiciones de pago | `OCTG` | Completa |
 | Municipios | `@HBT_MUNICIPIO` | Completa |
+| Cuentas contables, centros de costo y unidades de medida (para Compras) | `OACT`, `OPRC`, `OUOM` | Completa (contrato §16.1) |
 
 - Cada fila lleva empresa (SGX o SDC), código de SAP, activo, `actualizado_en_sap` y `sincronizado_en`. Llave única: empresa + código.
 - Lo que se borra o se inactiva en SAP queda marcado como inactivo. Nunca se borran filas, para no romper las apps.
@@ -129,7 +131,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 
 ## 5. Tablas que solo van a la carpeta
 
-Nunca se envían a la app ni a MySQL. Carpeta: `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS` (variable `BASES_SAP_CSV_DIR`). Su `LEEME.md` es el índice para el usuario.
+Nunca se envían a la app ni a MySQL, salvo la excepción de `OACT`, `OPRC` y `OUOM` (reglas, abajo). Carpeta: `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS` (variable `BASES_SAP_CSV_DIR`). Su `LEEME.md` es el índice para el usuario.
 
 | Carpeta | Qué guarda | Tablas de SAP | Cada cuánto |
 |---|---|---|---|
@@ -155,6 +157,7 @@ Reglas:
 - Los nombres de tabla salen de la documentación de SAP Business One y se confirman con el catálogo antes de la primera extracción. Si el historial de documentos y asientos (`ADOC`, `ADO1`, `AJDT`, `AJD1`) resulta muy grande, se le avisa al usuario con las cifras antes de extraerlo.
 - Los permisos estándar de SAP vienen codificados en un solo campo de `OUSR` y no se pueden leer por SQL; los adicionales y por grupo sí.
 - Nunca se extraen contraseñas de `OUSR`, ni cédula, salario o cuentas bancarias de `OHEM`. Las columnas se listan una por una; nunca `SELECT *`.
+- `OACT` (plan de cuentas), `OPRC` (centros de costo) y `OUOM` (unidades de medida) siguen en la carpeta y, además, van a MAESTROS como vistas para la app de Compras (decisión del usuario, 2026-12-21: «Sí, pásalas a MySQL»; contrato `bases-compras`, `odd/tasks/bases-compras.md`). Solo las columnas del contrato, nunca saldos.
 - La tabla `OCRB` (cuentas bancarias de socios) nunca se extrae, con una sola excepción (decisión del usuario, 2026-12-11): la única consulta de cuentas del conjunto TESORERIA (contrato §15).
   - Esa consulta puede leer la cuenta por defecto del socio (`OCRD.DflAccount`) solo para marcarla en memoria.
   - El robot cifra el número en memoria antes de escribir o enviar nada. El número nunca va a un CSV, a un log ni a un archivo de estado, y TESORERIA no escribe CSV.
