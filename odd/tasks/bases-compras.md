@@ -8,7 +8,7 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
 
 - Read only. Nothing is written to SAP. No bank accounts (`OCRB`), no employee data, no real data in tests or in the repo.
 - Companies: SGX and SDC. The robot already reads both companies for MAESTROS, so SDC adds no work.
-- `OACT`, `OPRC` and `OUOM` are archive-only today (plan §5: CSV only, never MySQL). Moving them to MySQL changes the plan and needs the **user's yes** (decision D1).
+- `OACT`, `OPRC` and `OUOM` are archive-only today (plan §5: CSV only, never MySQL). Moving them to MySQL changes the plan and was approved by the user on 2026-12-21 (decision D1).
 - Contract changes (`docs/contrato-robot.md`) are reviewed and approved by the coordinator. The hub contract `bases-compras` is published with the user's yes.
 - New view columns go at the end, in new migrations. The views are stable for consumers.
 - On GoDaddy, MySQL permissions are per database, not per view: a Compras user on `maestros_sap` would also see clients and contacts (personal data, Ley 1581). A per-view `GRANT` exists only on the VPS (decision D2).
@@ -37,7 +37,7 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
 
 ## Decisions
 
-- D1 (user): move `OACT`, `OPRC` and `OUOM` from archive-only to MySQL (plan §5). Pending.
+- D1 (user): move `OACT`, `OPRC` and `OUOM` from archive-only to MySQL (plan §5). **Decided 2026-12-21: yes** («Sí, pásalas a MySQL»). Plan §5 records the exception.
 - D2 (user): Compras' read access only on the VPS with per-view `GRANT` (recommended), or a database-wide user on GoDaddy before that. Pending.
 - D3 (user and Compras): purchase-order reference field. Reuse `U_SGX_IdPedidoApp` if it is unused on `OPOR` and 6 digits are enough, or create `U_SGX_<Name>` (alphanumeric). A SAP superuser creates it in Customization Tools › User-Defined Fields; Bases SAP never writes to SAP. Pending.
 - D4 (user): app key for Compras' on-demand requests. Pending, not needed before F1.
@@ -64,3 +64,4 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
 ## Progress
 
 - 2026-12-21: ticket 018 accepted; study done; this plan written. Waiting for D1 to D3 from the user. BC-01 can start now.
+- 2026-12-21: D1 decided (yes); plan §5 updated. Waiting for D2 and D3.

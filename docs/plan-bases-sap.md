@@ -129,7 +129,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 
 ## 5. Tablas que solo van a la carpeta
 
-Nunca se envían a la app ni a MySQL. Carpeta: `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS` (variable `BASES_SAP_CSV_DIR`). Su `LEEME.md` es el índice para el usuario.
+Nunca se envían a la app ni a MySQL, salvo la excepción de `OACT`, `OPRC` y `OUOM` (reglas, abajo). Carpeta: `C:\Users\Claude\Documents\CEREBRO\SAP\BASES_DE_DATOS` (variable `BASES_SAP_CSV_DIR`). Su `LEEME.md` es el índice para el usuario.
 
 | Carpeta | Qué guarda | Tablas de SAP | Cada cuánto |
 |---|---|---|---|
@@ -155,6 +155,7 @@ Reglas:
 - Los nombres de tabla salen de la documentación de SAP Business One y se confirman con el catálogo antes de la primera extracción. Si el historial de documentos y asientos (`ADOC`, `ADO1`, `AJDT`, `AJD1`) resulta muy grande, se le avisa al usuario con las cifras antes de extraerlo.
 - Los permisos estándar de SAP vienen codificados en un solo campo de `OUSR` y no se pueden leer por SQL; los adicionales y por grupo sí.
 - Nunca se extraen contraseñas de `OUSR`, ni cédula, salario o cuentas bancarias de `OHEM`. Las columnas se listan una por una; nunca `SELECT *`.
+- `OACT` (plan de cuentas), `OPRC` (centros de costo) y `OUOM` (unidades de medida) siguen en la carpeta y, además, van a MAESTROS como vistas para la app de Compras (decisión del usuario, 2026-12-21: «Sí, pásalas a MySQL»; contrato `bases-compras`, `odd/tasks/bases-compras.md`). Solo las columnas del contrato, nunca saldos.
 - La tabla `OCRB` (cuentas bancarias de socios) nunca se extrae, con una sola excepción (decisión del usuario, 2026-12-11): la única consulta de cuentas del conjunto TESORERIA (contrato §15).
   - Esa consulta puede leer la cuenta por defecto del socio (`OCRD.DflAccount`) solo para marcarla en memoria.
   - El robot cifra el número en memoria antes de escribir o enviar nada. El número nunca va a un CSV, a un log ni a un archivo de estado, y TESORERIA no escribe CSV.
