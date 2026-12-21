@@ -201,8 +201,8 @@ CONSULTA_NIT_PROVEEDORES = "diagnostico/nit_proveedores.sql"
 SECCIONES_NIT = ("tipo_documento", "patron_nit", "patron_por_tipo")
 GRUPOS_NIT = ("resto", "EM")
 ALCANCES_NIT = ("activos", "todos")
-PATRONES_NIT = ("vacio_o_na", "digitos_guion_dv", "solo_digitos", "guion_no_ascii", "letras_o_prefijo",
-                "otra_puntuacion")
+PATRONES_NIT = ("vacio_o_na", "digitos_guion_dv", "solo_digitos", "guion_no_ascii", "puntos_miles",
+                "letras_o_prefijo", "otra_puntuacion")
 OPOR_CAMPOS = "opor_campos"
 CONSULTA_OPOR_CAMPOS = "diagnostico/opor_campos.sql"
 # Campos de usuario de OPOR que pueden no existir en una empresa -> su marca (-- @marca) en las dos

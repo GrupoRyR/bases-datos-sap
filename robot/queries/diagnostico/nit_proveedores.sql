@@ -19,12 +19,15 @@
 --                                      después (900000001-1);
 --                    solo_digitos      solo dígitos ASCII;
 --                    guion_no_ascii    trae un guion que no es el ASCII: U+2010 a U+2015 (guiones y
---                                      rayas) o U+2212 (signo menos);
+--                                      rayas) o U+2212 (signo menos), buscados uno por uno con
+--                                      LOCATE y NCHAR (8208 a 8213 y 8722);
+--                    puntos_miles      dígitos ASCII en grupos de tres separados por puntos (el
+--                                      primero de 1 a 3), con o sin un guion ASCII y un dígito al
+--                                      final (900.000.001-1, 900.000.001);
 --                    letras_o_prefijo  trae letras ASCII (A-Z, a-z), o algo que no es dígito antes
---                                      del primer guion ASCII (también los puntos de miles:
---                                      900.000.001-1);
---                    otra_puntuacion   lo demás: espacios (también al final), puntos sin guion,
---                                      dos dígitos después del guion, otros signos o letras con tilde.
+--                                      del primer guion ASCII (9000.000.001-1, NIT900000001-1);
+--                    otra_puntuacion   lo demás: espacios (también al final), dos dígitos después del
+--                                      guion, otros signos o letras con tilde.
 --                    Salvo en vacio_o_na, el NIT se revisa tal cual, sin recortar espacios.
 --   patron_por_tipo  clave <grupo>|<alcance>|<patrón>|<tipo>: los dos cruzados.
 -- La clasificación se hace dentro de HANA: ningún CardCode, nombre ni NIT sale de la consulta, solo
@@ -34,7 +37,7 @@
 -- nombres de tabla sin esquema (lo pone la conexión).
 -- VALIDAR CON DATOS REALES: que validFor / frozenFor marquen de verdad los proveedores activos;
 -- que U_HBT_TipDoc sea un código corto de texto (CC, CE, NIT, PA o un código de la DIAN) en las dos
--- empresas; que LIKE_REGEXPR de HANA entienda \x{2010} (PCRE) en la clase de guiones no ASCII.
+-- empresas.
 SELECT
     X."seccion"                    AS "seccion",
     X."clave"                      AS "clave",
@@ -64,7 +67,14 @@ FROM (
                   OR UPPER(TRIM(T0."LicTradNum")) = 'N/A'                              THEN 'vacio_o_na'
                 WHEN T0."LicTradNum" LIKE_REGEXPR '^[0-9]+-[0-9]$'                     THEN 'digitos_guion_dv'
                 WHEN T0."LicTradNum" LIKE_REGEXPR '^[0-9]+$'                           THEN 'solo_digitos'
-                WHEN T0."LicTradNum" LIKE_REGEXPR '[\x{2010}-\x{2015}\x{2212}]'        THEN 'guion_no_ascii'
+                WHEN LOCATE(T0."LicTradNum", NCHAR(8208)) > 0
+                  OR LOCATE(T0."LicTradNum", NCHAR(8209)) > 0
+                  OR LOCATE(T0."LicTradNum", NCHAR(8210)) > 0
+                  OR LOCATE(T0."LicTradNum", NCHAR(8211)) > 0
+                  OR LOCATE(T0."LicTradNum", NCHAR(8212)) > 0
+                  OR LOCATE(T0."LicTradNum", NCHAR(8213)) > 0
+                  OR LOCATE(T0."LicTradNum", NCHAR(8722)) > 0                          THEN 'guion_no_ascii'
+                WHEN T0."LicTradNum" LIKE_REGEXPR '^[0-9]{1,3}(\.[0-9]{3})+(-[0-9]){0,1}$' THEN 'puntos_miles'
                 WHEN T0."LicTradNum" LIKE_REGEXPR '[A-Za-z]|^[^-]*[^0-9-][^-]*-'       THEN 'letras_o_prefijo'
                 ELSE 'otra_puntuacion'
             END AS "patron"

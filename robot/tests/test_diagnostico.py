@@ -2077,10 +2077,12 @@ CSV_NIT = [
     "tipo_documento;resto|todos|PA;7",
     "patron_nit;EM|activos|solo_digitos;25", "patron_nit;EM|todos|solo_digitos;29", "patron_nit;EM|todos|vacio_o_na;1",
     "patron_nit;resto|activos|digitos_guion_dv;80", "patron_nit;resto|activos|guion_no_ascii;2",
-    "patron_nit;resto|activos|letras_o_prefijo;6", "patron_nit;resto|activos|otra_puntuacion;3",
+    "patron_nit;resto|activos|letras_o_prefijo;4", "patron_nit;resto|activos|otra_puntuacion;3",
+    "patron_nit;resto|activos|puntos_miles;2",
     "patron_nit;resto|activos|solo_digitos;7", "patron_nit;resto|activos|vacio_o_na;2",
     "patron_nit;resto|todos|digitos_guion_dv;92", "patron_nit;resto|todos|guion_no_ascii;2",
-    "patron_nit;resto|todos|letras_o_prefijo;9", "patron_nit;resto|todos|otra_puntuacion;5",
+    "patron_nit;resto|todos|letras_o_prefijo;6", "patron_nit;resto|todos|otra_puntuacion;5",
+    "patron_nit;resto|todos|puntos_miles;3",
     "patron_nit;resto|todos|solo_digitos;8", "patron_nit;resto|todos|vacio_o_na;4",
     "patron_por_tipo;resto|activos|digitos_guion_dv|NIT;80", "patron_por_tipo;resto|activos|letras_o_prefijo|PA;5",
     "patron_por_tipo;resto|todos|vacio_o_na|(vacio);4",
@@ -2093,8 +2095,8 @@ CONTEXTO_OPOR = "OPOR, todas las órdenes; solo conteos"
 def _linea_nit(empresa: str) -> str:
     return (f"NIT de proveedores {empresa} ({CONTEXTO_NIT}): resto: activos=100, todos=120; EM: activos=25, "
             "todos=30; patrón del NIT de resto activos: vacio_o_na=2, digitos_guion_dv=80, solo_digitos=7, "
-            "guion_no_ascii=2, letras_o_prefijo=6, otra_puntuacion=3; tipo de documento de resto activos: "
-            "(vacio)=2, CE=3, NIT=90, PA=5.")
+            "guion_no_ascii=2, puntos_miles=2, letras_o_prefijo=4, otra_puntuacion=3; tipo de documento de resto "
+            "activos: (vacio)=2, CE=3, NIT=90, PA=5.")
 
 
 def test_nit_proveedores_y_opor_campos_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
@@ -2112,7 +2114,7 @@ def test_nit_proveedores_y_opor_campos_en_las_dos_empresas_con_csv_resumen_y_log
             ";".join(COLUMNAS_OPOR), "500;0;500;120;380"]
         resumen = _resumen(e)
         f = _fila(resumen, empresa, "nit_proveedores")
-        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "30", "", "")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "32", "", "")
         f = _fila(resumen, empresa, "opor_campos")
         assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "1", "", "")
     assert _lineas_con(caplog, "NIT de proveedores") == [_linea_nit(empresa) for empresa in ("SGX", "SDC")]
@@ -2143,7 +2145,7 @@ def test_nit_proveedores_sin_proveedores_escribe_el_csv_vacio_y_lo_dice(escenari
     (0, "clave", "EM"),                     # sin alcance ni tipo
     (0, "clave", None),
     (12, "clave", "EM|activos|raro"),       # patrón que no es de PATRONES_NIT
-    (27, "clave", "resto|todos|raro|NIT"),
+    (29, "clave", "resto|todos|raro|NIT"),
 ])
 def test_nit_proveedores_inesperados_quedan_en_su_parte_y_lo_demas_sigue(escenario, caplog, indice, columna, valor):
     caplog.set_level(logging.INFO, logger="bases_sap")
@@ -2268,7 +2270,17 @@ def test_nit_proveedores_solo_trae_conteos_y_clasifica_el_nit_dentro_de_hana():
     assert [x for x in lineas if '"CardCode"' in x] == [
         "CASE WHEN T0.\"CardCode\" LIKE 'EM%' THEN 'EM' ELSE 'resto' END AS \"grupo\","]
     nit = [x for x in lineas if '"LicTradNum"' in x]
-    assert len(nit) == 6 and all(x.startswith(("WHEN ", "OR ")) for x in nit), nit
+    assert len(nit) == 13 and all(x.startswith(("WHEN ", "OR ")) for x in nit), nit
+    # Los patrones van en el orden de PATRONES_NIT: puntos_miles antes de letras_o_prefijo.
+    assert diagnostico.PATRONES_NIT == ("vacio_o_na", "digitos_guion_dv", "solo_digitos", "guion_no_ascii",
+                                        "puntos_miles", "letras_o_prefijo", "otra_puntuacion")
+    entonces = [codigo.index(f"THEN '{p}'") for p in diagnostico.PATRONES_NIT[:-1]]
+    assert entonces == sorted(entonces)
+    assert "LIKE_REGEXPR '^[0-9]{1,3}(\\.[0-9]{3})+(-[0-9]){0,1}$'" in codigo
+    # Los guiones no ASCII se buscan con LOCATE y NCHAR, sin clases de PCRE (\x{...}).
+    for numero in (8208, 8209, 8210, 8211, 8212, 8213, 8722):
+        assert f'LOCATE(T0."LicTradNum", NCHAR({numero})) > 0' in codigo, numero
+    assert "\\x{" not in texto and "PCRE" not in encabezado
     assert "T0.\"CardType\" = 'S'" in codigo
     for valor in ("'EM'", "'resto'", "'todos'", "'activos'", "'(vacio)'",
                   *(f"'{s}'" for s in diagnostico.SECCIONES_NIT), *(f"'{p}'" for p in diagnostico.PATRONES_NIT)):
@@ -2323,17 +2335,25 @@ def test_sql_sin_campo_falla_si_el_campo_no_va_solo_en_columnas_marcadas(sql):
 
 
 def _regexp(patron: str, valor: str | None) -> bool | None:
-    """LIKE_REGEXPR de HANA en SQLite (X REGEXP Y llama regexp(Y, X)): busca el patrón en el
-    valor, con \\x{HHHH} de PCRE como el carácter Unicode."""
+    """LIKE_REGEXPR de HANA en SQLite (X REGEXP Y llama regexp(Y, X)): busca el patrón en el valor."""
     if valor is None:
         return None
-    return re.search(re.sub(r"\\x\{([0-9A-Fa-f]+)\}", lambda m: chr(int(m.group(1), 16)), patron), valor) is not None
+    return re.search(patron, valor) is not None
+
+
+def _locate(texto: str | None, buscado: str | None) -> int | None:
+    """LOCATE(texto, buscado) de HANA: la posición (desde 1) de buscado en texto, 0 si no está."""
+    if texto is None or buscado is None:
+        return None
+    return texto.find(buscado) + 1
 
 
 def _sqlite_nit() -> sqlite3.Connection:
     """Proveedores inventados: ningún valor viene de SAP."""
     con = sqlite3.connect(":memory:")
     con.create_function("regexp", 2, _regexp)
+    con.create_function("LOCATE", 2, _locate)
+    con.create_function("NCHAR", 1, chr)  # NCHAR(n) de HANA: el carácter Unicode n
     con.execute('CREATE TABLE "DUMMY" ("DUMMY" TEXT)')
     con.execute("INSERT INTO \"DUMMY\" VALUES ('X')")
     con.execute('CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT, '
@@ -2345,13 +2365,17 @@ def _sqlite_nit() -> sqlite3.Connection:
         ("PN000000003", "S", "Y", "N", "900000003\u20104", "NIT", "Tres"),    # guion_no_ascii (U+2010)
         ("PN000000004", "S", "Y", "N", "900000004\u22125", "CE", "Cuatro"),   # guion_no_ascii (U+2212)
         ("PN000000005", "S", "Y", "N", "NIT900000005-6", "PA", "Cinco"),      # letras_o_prefijo: letras
-        ("PN000000006", "S", "Y", "N", "900.000.006-7", "NIT", "Seis"),       # letras_o_prefijo: puntos antes del -
+        ("PN000000006", "S", "Y", "N", "900.000.006-7", "NIT", "Seis"),       # puntos_miles con dígito de verificación
         ("PN000000007", "S", "Y", "N", "900000007 8", None, "Siete"),         # otra_puntuacion; tipo (vacio)
         ("PN000000008", "S", "Y", "N", "900000008-12", "  ", "Ocho"),         # otra_puntuacion: dos dígitos al final
         ("PN000000009", "S", "N", "N", " n/a ", "CE", "Nueve"),               # vacio_o_na; inactivo
         ("PN000000010", "S", "Y", "Y", None, "PA", "Diez"),                   # vacio_o_na; congelado
         ("PN000000011", "S", None, None, "   ", " CE ", "Once"),              # vacio_o_na; sin marcas: activo
         ("PN000000012", "S", "Y", "N", "900000012-3 ", "NIT", "Doce"),        # otra_puntuacion: espacio al final
+        ("PN000000013", "S", "Y", "N", "900.000.013", "NIT", "Trece"),        # puntos_miles sin dígito de verificación
+        ("PN000000014", "S", "Y", "N", "9000.000.014-1", "NIT", "Catorce"),   # letras_o_prefijo: miles mal agrupados
+        ("PN000000015", "S", "Y", "N", "900000015\u20136", "CE", "Quince"),   # guion_no_ascii (U+2013, raya corta)
+        ("PN000000016", "S", "Y", "N", "900.000.016\u20151", "PA", "Dieciséis"),  # guion_no_ascii antes que puntos_miles
         ("EM000000001", "S", "Y", "N", "1000000001", "CC", "Empleado uno"),   # EM activo
         ("EM000000002", "S", "N", "N", "1000000002", "CC", "Empleado dos"),   # EM inactivo
         ("CN000000001", "C", "Y", "N", "900000099-9", "NIT", "Cliente"),      # cliente: no cuenta
@@ -2372,29 +2396,31 @@ def test_nit_proveedores_en_sqlite_cuenta_cada_patron_tipo_grupo_y_alcance():
     assert list(por_seccion) == ["tipo_documento", "patron_nit", "patron_por_tipo"]
     assert por_seccion["tipo_documento"] == [
         ("EM|activos|CC", 1), ("EM|todos|CC", 2),
-        ("resto|activos|(vacio)", 2), ("resto|activos|CE", 2), ("resto|activos|NIT", 5), ("resto|activos|PA", 1),
-        ("resto|todos|(vacio)", 2), ("resto|todos|CE", 3), ("resto|todos|NIT", 5), ("resto|todos|PA", 2),
+        ("resto|activos|(vacio)", 2), ("resto|activos|CE", 3), ("resto|activos|NIT", 7), ("resto|activos|PA", 2),
+        ("resto|todos|(vacio)", 2), ("resto|todos|CE", 4), ("resto|todos|NIT", 7), ("resto|todos|PA", 3),
     ]
     assert por_seccion["patron_nit"] == [
         ("EM|activos|solo_digitos", 1), ("EM|todos|solo_digitos", 2),
-        ("resto|activos|digitos_guion_dv", 1), ("resto|activos|guion_no_ascii", 2),
+        ("resto|activos|digitos_guion_dv", 1), ("resto|activos|guion_no_ascii", 4),
         ("resto|activos|letras_o_prefijo", 2), ("resto|activos|otra_puntuacion", 3),
-        ("resto|activos|solo_digitos", 1), ("resto|activos|vacio_o_na", 1),
-        ("resto|todos|digitos_guion_dv", 1), ("resto|todos|guion_no_ascii", 2),
+        ("resto|activos|puntos_miles", 2), ("resto|activos|solo_digitos", 1), ("resto|activos|vacio_o_na", 1),
+        ("resto|todos|digitos_guion_dv", 1), ("resto|todos|guion_no_ascii", 4),
         ("resto|todos|letras_o_prefijo", 2), ("resto|todos|otra_puntuacion", 3),
-        ("resto|todos|solo_digitos", 1), ("resto|todos|vacio_o_na", 3),
+        ("resto|todos|puntos_miles", 2), ("resto|todos|solo_digitos", 1), ("resto|todos|vacio_o_na", 3),
     ]
     assert por_seccion["patron_por_tipo"] == [
         ("EM|activos|solo_digitos|CC", 1), ("EM|todos|solo_digitos|CC", 2),
-        ("resto|activos|digitos_guion_dv|NIT", 1), ("resto|activos|guion_no_ascii|CE", 1),
-        ("resto|activos|guion_no_ascii|NIT", 1), ("resto|activos|letras_o_prefijo|NIT", 1),
-        ("resto|activos|letras_o_prefijo|PA", 1), ("resto|activos|otra_puntuacion|(vacio)", 2),
-        ("resto|activos|otra_puntuacion|NIT", 1), ("resto|activos|solo_digitos|NIT", 1),
+        ("resto|activos|digitos_guion_dv|NIT", 1), ("resto|activos|guion_no_ascii|CE", 2),
+        ("resto|activos|guion_no_ascii|NIT", 1), ("resto|activos|guion_no_ascii|PA", 1),
+        ("resto|activos|letras_o_prefijo|NIT", 1), ("resto|activos|letras_o_prefijo|PA", 1),
+        ("resto|activos|otra_puntuacion|(vacio)", 2), ("resto|activos|otra_puntuacion|NIT", 1),
+        ("resto|activos|puntos_miles|NIT", 2), ("resto|activos|solo_digitos|NIT", 1),
         ("resto|activos|vacio_o_na|CE", 1),
-        ("resto|todos|digitos_guion_dv|NIT", 1), ("resto|todos|guion_no_ascii|CE", 1),
-        ("resto|todos|guion_no_ascii|NIT", 1), ("resto|todos|letras_o_prefijo|NIT", 1),
-        ("resto|todos|letras_o_prefijo|PA", 1), ("resto|todos|otra_puntuacion|(vacio)", 2),
-        ("resto|todos|otra_puntuacion|NIT", 1), ("resto|todos|solo_digitos|NIT", 1),
+        ("resto|todos|digitos_guion_dv|NIT", 1), ("resto|todos|guion_no_ascii|CE", 2),
+        ("resto|todos|guion_no_ascii|NIT", 1), ("resto|todos|guion_no_ascii|PA", 1),
+        ("resto|todos|letras_o_prefijo|NIT", 1), ("resto|todos|letras_o_prefijo|PA", 1),
+        ("resto|todos|otra_puntuacion|(vacio)", 2), ("resto|todos|otra_puntuacion|NIT", 1),
+        ("resto|todos|puntos_miles|NIT", 2), ("resto|todos|solo_digitos|NIT", 1),
         ("resto|todos|vacio_o_na|CE", 2), ("resto|todos|vacio_o_na|PA", 1),
     ]
     # Ningún código, nombre ni NIT sale de la consulta.
