@@ -23,17 +23,15 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
 - SAP user fields (catalog `_CATALOGO\SGX\campos_usuario\2026-12-20.csv`, metadata only): `OPOR` has 88 user fields. Segurex's own fields use the `SGX_` prefix (44 in all tables); `HBT_` belongs to the localization add-on. `U_SGX_IdPedidoApp` («ID Pedido App», numeric, size 6) and `U_hbt_NumPedidoInterno` («Pedido Interno», alphanumeric 30) already exist on `OPOR` and on every marketing document.
 - No diagnostic counts suppliers by `U_HBT_TipDoc` or checks the `LicTradNum` format.
 
-## Design (proposal)
+## Design
 
-- **Suppliers:** add `bloqueado` (`frozenFor = 'Y'`) and `correo_contacto` (default contact's `E_MailL`, same rule as TESORERIA) at the end of `proveedores` and `v_proveedores`. `activo` keeps its meaning. A new slim view `v_proveedores_compras` exposes only `empresa`, `codigo`, `nombre`, `nit`, `tipo_documento`, `activo`, `bloqueado`, `correo` (`E_Mail`, else `correo_contacto`), `actualizado_en_sap` and `sincronizado_en`, without `EM…` partners.
-- **Catalogs (MAESTROS, full replacement per company, never deleted, missing rows inactive):**
-  - `cuentas_contables` → `v_cuentas_contables`: `codigo`, `codigo_formato`, `nombre`, `imputable` (`Postable = 'Y'`), `nivel`, `cuenta_padre`, `activo` (`Frozen = 'N'`).
-  - `centros_costo` → `v_centros_costo`: `codigo`, `nombre`, `dimension`, `valido_desde`, `valido_hasta`, `activo`.
-  - `unidades_medida` → `v_unidades_medida`: `entry`, `codigo`, `nombre`, `activo` (`Locked = 'N'`).
-  - Requested on demand with the existing `catalogos` scope.
-- **Purchase orders:** new dataset `COMPRAS` on the `maestros` connection (so Compras needs one database on GoDaddy; no new database), part `ordenes_compra` → `v_ordenes_compra`: `doc_entry`, `doc_num`, `fecha`, `codigo_proveedor`, `estado` (`DocStatus`), `cancelada`, `referencia_app` (user field, `null` until it exists), `actualizado_en_sap`. Window by `UpdateDate` (exact window agreed with Datos y API), nightly and on demand.
-- **Access:** views in every environment. GoDaddy now: a read-only Compras user with `SELECT` on `maestros_sap` (D2). VPS: `compras_ro` with `GRANT SELECT` per view.
-- **Schedule:** the 02:00 run plus on-demand requests (`POST /api/v1/solicitudes`, app key created by the user, outside the blocked slots).
+The binding text is `docs/contrato-robot.md` 1.2, §16 (plus the §4.1, §4.2, §4.3, §5 and §13.2 edits). Summary:
+
+- Suppliers: `bloqueado` and `correo_contacto` at the end of `proveedores` / `v_proveedores`; slim view `v_proveedores_compras` without `EM…` partners.
+- Catalogs (MAESTROS, mode `todo`): `cuentas_contables`, `centros_costo`, `unidades_medida` with views; requested through `catalogos`; totals count active rows; transition exception lets an old robot omit them in the nightly run.
+- Purchase orders: dataset `COMPRAS` on the `maestros` connection, part `ordenes_compra`, upsert by `doc_entry`, never deleted; the robot reads `DocDate` or `UpdateDate` since `ventana_desde`; may arrive empty; no totals.
+- Access: GoDaddy now with a read-only user on `maestros_sap` (D2); VPS `compras_ro` with per-view `GRANT`.
+- Schedule: the 02:00 run plus on-demand requests.
 
 ## Decisions
 
@@ -66,3 +64,4 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
 - 2026-12-21: ticket 018 accepted; study done; this plan written. Waiting for D1 to D3 from the user. BC-01 can start now.
 - 2026-12-21: D1 decided (yes); plan §5 updated. Waiting for D2 and D3.
 - 2026-12-21: D2 decided (GoDaddy now). COMPRAS moved to the `maestros` connection. BC-02 done: contract 1.2 §16, §1, §5, §7.1 and plan dataset row (PR #155).
+- 2026-12-21: independent review of the contract (8 findings) applied: transition exception for the new MAESTROS parts, §4 rules for COMPRAS, totals, upsert instead of window delete, catalog types, raw emails.

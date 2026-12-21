@@ -70,7 +70,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 ### Horarios
 
 - **Revisión de solicitudes:** cada minuto.
-- **Corrida completa:** cada noche a las 02:00 (MAESTROS, CARTERA con su foto diaria, y VENTAS).
+- **Corrida completa:** cada noche a las 02:00 (MAESTROS, CARTERA con su foto diaria, VENTAS y, desde el contrato 1.2, COMPRAS).
 - **Fotos de la carpeta:** cada domingo a las 03:00.
 - **Franjas bloqueadas:** mientras existan los otros robots, usan la VPN a las 00:00, 05:00, 06:00, 12:00 y 12:30. Si una solicitud cae a 15 minutos o menos de esas horas, espera, y la app dice a qué hora corre.
 
@@ -99,6 +99,7 @@ No se usa MCP: las apps hablan con la API. Si más adelante un agente de IA nece
 | Grupos de clientes (canal) | `OCRG` | Completa |
 | Condiciones de pago | `OCTG` | Completa |
 | Municipios | `@HBT_MUNICIPIO` | Completa |
+| Cuentas contables, centros de costo y unidades de medida (para Compras) | `OACT`, `OPRC`, `OUOM` | Completa (contrato §16.1) |
 
 - Cada fila lleva empresa (SGX o SDC), código de SAP, activo, `actualizado_en_sap` y `sincronizado_en`. Llave única: empresa + código.
 - Lo que se borra o se inactiva en SAP queda marcado como inactivo. Nunca se borran filas, para no romper las apps.

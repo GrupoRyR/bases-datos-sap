@@ -13,7 +13,7 @@ Versión 1.2 (2026-12-21: para Compras se agregan tres catálogos de MAESTROS, d
 | Lote | Hasta 1.000 filas de una sola parte | Numerados desde 1 en cada corrida |
 | Solicitud | Pedido de actualización de una app o del panel (§7) | Estados en §7.2 |
 | Versión | El commit que corre el servidor, al que el robot se actualiza (§13.1, `POST /api/robot/v1/version`) | 40 caracteres hexadecimales en minúscula, o `null` |
-| Totales | Filas, sumas exactas y nulos de MySQL por grupo, para comparar con SAP (§13.2, `POST /api/robot/v1/totales`) | Solo `MAESTROS`, `CARTERA`, `VENTAS`, `CUENTAS_POR_PAGAR` y `TESORERIA` |
+| Totales | Filas, sumas exactas y nulos de MySQL por grupo, para comparar con SAP (§13.2, `POST /api/robot/v1/totales`) | Solo `MAESTROS`, `CARTERA`, `VENTAS`, `CUENTAS_POR_PAGAR` y `TESORERIA` (`COMPRAS` no tiene, §16.3) |
 | Comparación | Lo que el robot informa al comparar sus totales de SAP con los de MySQL; se guarda y nunca se aplica (§13.3, `POST /api/robot/v1/comparaciones`) | `cuadra` `true` o `false`, con sus `diferencias` |
 
 Solo existen los conjuntos y partes de esta tabla. Las tablas que van solo a la carpeta (plan §5) **nunca** se envían: la API responde 422 a cualquier conjunto o parte desconocidos.
@@ -89,11 +89,11 @@ Una corrida lleva un conjunto de una empresa. Los datos de una corrida no se ven
 - `partes`: cada parte que traerá la corrida y su modo:
   - `todo`: llegan todas las filas que hay en SAP. Al cerrar, las filas de esa parte y empresa que no llegaron quedan inactivas (`activo = false`). Nunca se borran.
   - `cambios`: llegan solo las filas que cambiaron (§5.1). Al cerrar, no se inactiva nada por ausencia.
-- En una corrida `completa` todas las partes del conjunto van, y van en modo `todo`. Única excepción: `SDC` (Derivados) todavía no tiene una lista de precios pública, así que su corrida `completa` de `MAESTROS` puede omitir `precios`; al cerrar no se inactiva nada por esa ausencia. `SGX` siempre la envía.
+- En una corrida `completa` todas las partes del conjunto van, y van en modo `todo`. Única excepción: `SDC` (Derivados) todavía no tiene una lista de precios pública, así que su corrida `completa` de `MAESTROS` puede omitir `precios`; al cerrar no se inactiva nada por esa ausencia. `SGX` siempre la envía. **Excepción de transición** (§16): la `completa` de `MAESTROS` de las dos empresas puede omitir `cuentas_contables`, `centros_costo` y `unidades_medida`, y al cerrar no se inactiva nada por esa ausencia; existe porque el robot se actualiza después del servidor.
 - `empresa`: `SGX` o `SDC`. `PRODUCCION` es solo de `SGX`: una corrida de `SDC` da 422 (§12).
 - `solicitudes`: ids de las solicitudes que atiende (§7). Vacío en una corrida `completa` sin solicitudes. Cada id debe estar `tomada`, ser de la misma empresa y conjunto, y pedir partes incluidas en `partes`; si no, 422.
 - `fecha_corte`: solo en `CARTERA` y `CUENTAS_POR_PAGAR` (§14.3); en los demás conjuntos, 422 (también en `PEDIDOS` y `PRODUCCION`, §11 y §12). En la `completa` nocturna, el día anterior; en una `solicitud`, hoy.
-- `ventana_desde`: solo en `VENTAS` y `PRODUCCION`, donde es obligatoria; en los demás conjuntos, 422 (también en `PEDIDOS`, §11). El primer día de la ventana que trajo la consulta, calculado en HANA (§10.1). En `VENTAS` va entre hoy menos 40 días y mañana (§10.1), salvo en una corrida `historico` o `complemento`, donde es el primer día de un mes (§10.4 y §10.5); en `PRODUCCION`, entre `2026-01-01` y mañana (§12.3).
+- `ventana_desde`: solo en `VENTAS`, `PRODUCCION` y `COMPRAS`, donde es obligatoria; en los demás conjuntos, 422 (también en `PEDIDOS`, §11). El primer día de la ventana que trajo la consulta, calculado en HANA (§10.1). En `VENTAS` va entre hoy menos 40 días y mañana (§10.1), salvo en una corrida `historico` o `complemento`, donde es el primer día de un mes (§10.4 y §10.5); en `PRODUCCION` y `COMPRAS`, entre `2026-01-01` y mañana (§12.3 y §16.3).
 - `ventana_hasta`: el último día que trae una corrida `historico` o `complemento` (§10.4 y §10.5), obligatorio en ellas. En cualquier otro tipo, 422.
 - `extraida_en`: cuándo terminó la consulta a SAP.
 
@@ -115,9 +115,9 @@ Una corrida abierta que pasa **30 minutos sin recibir lotes** queda `vencida`, s
 ```
 
 - `batch`: entero desde 1, consecutivo en la corrida (no por parte). Hasta **1.000 filas** por lote y una sola parte.
-- `columns`: exactamente las columnas de la parte (§5, §6, §10, §11, §12, §14 o §15), en cualquier orden y sin repetir; en una corrida `complemento`, solo las de §10.5. Cada fila de `rows` es una lista con un valor por columna, en ese orden. **Excepciones de transición:** un lote de `VENTAS` puede omitir `ganancia_bruta`, `kilos`, `codigo_envio`, `familia_gsp`, `entrega` y `unidad_medida` (§10); uno de `clientes` o `proveedores`, `contacto_principal` y `tipo_documento`, y uno de `contactos`, `telefono_2` (§5.2). La API acepta ambos encabezados, con y sin esa columna, y guarda `null` cuando falta. Cualquier otra columna que falte o sobre sigue dando 422. Existen porque el robot del PC de TI se actualiza después del servidor y la corrida de las 02:00 no debe fallar entre los dos.
+- `columns`: exactamente las columnas de la parte (§5, §6, §10, §11, §12, §14, §15 o §16), en cualquier orden y sin repetir; en una corrida `complemento`, solo las de §10.5. Cada fila de `rows` es una lista con un valor por columna, en ese orden. **Excepciones de transición:** un lote de `VENTAS` puede omitir `ganancia_bruta`, `kilos`, `codigo_envio`, `familia_gsp`, `entrega` y `unidad_medida` (§10); uno de `clientes` o `proveedores`, `contacto_principal` y `tipo_documento`; uno de `proveedores`, además, `bloqueado` y `correo_contacto` (§16.2), y uno de `contactos`, `telefono_2` (§5.2). La API acepta ambos encabezados, con y sin esa columna, y guarda `null` cuando falta. Cualquier otra columna que falte o sobre sigue dando 422. Existen porque el robot del PC de TI se actualiza después del servidor y la corrida de las 02:00 no debe fallar entre los dos.
 - Valores: enteros como número JSON; montos como texto decimal con punto, hasta 2 decimales y sin separador de miles (`"1234567.89"`), con `-` si son negativos; cantidades y tasas (solo en `VENTAS`, `PEDIDOS` y `PRODUCCION`, §10, §11 y §12) igual que los montos pero con hasta 6 decimales (`"2.500000"`); booleanos como `true`/`false`; fechas `"AAAA-MM-DD"`; horas ISO 8601 con zona; texto hasta 4.000 caracteres, recortado; `null` si falta. Las columnas obligatorias no pueden llegar nulas ni vacías.
-- Una llave (§5, §6, §10, §11, §12, §14 y §15) no puede repetirse en la corrida, ni dentro del lote ni entre lotes.
+- Una llave (§5, §6, §10, §11, §12, §14, §15 y §16) no puede repetirse en la corrida, ni dentro del lote ni entre lotes.
 
 Respuestas:
 
@@ -126,7 +126,7 @@ Respuestas:
 | 201 | Lote nuevo aceptado | `{"batch": 3, "rows": 1000}` |
 | 200 | Mismo `batch` reenviado con el mismo cuerpo (mismo SHA-256) | `{"batch": 3, "rows": 1000, "duplicate": true}` |
 | 409 | Mismo `batch` con otro cuerpo, o corrida que ya no está abierta | `{"message": ..., "estado": "cerrada"}` |
-| 422 | Parte que no está en `partes`, columnas o valores inválidos, llave repetida, fila anterior a `ventana_desde` (§10.1 y §12.3) o posterior a `ventana_hasta` (§10.4 y §10.5) | `{"message": ..., "errors": {"rows.12.codigo": [...]}}`, máximo 50 llaves |
+| 422 | Parte que no está en `partes`, columnas o valores inválidos, llave repetida, fila anterior a `ventana_desde` (§10.1 y §12.3; no aplica a `COMPRAS`, §16.3) o posterior a `ventana_hasta` (§10.4 y §10.5) | `{"message": ..., "errors": {"rows.12.codigo": [...]}}`, máximo 50 llaves |
 
 Un 422 no cierra la corrida: el robot corrige o la marca fallida (§4.4). Ante un error de red o un 5xx, el robot reenvía el mismo lote tal cual (mismo cuerpo, firma nueva) hasta 3 veces con espera creciente.
 
@@ -141,10 +141,10 @@ Un 422 no cierra la corrida: el robot corrige o la marca fallida (§4.4). Ante u
 ```
 
 - `batches` y `filas`: lo que el robot envió. Si la API no tiene todos los lotes del 1 al `batches` o las filas no cuadran, responde 409 con `{"faltan": [4, 5]}` y la corrida sigue abierta para que el robot los reenvíe.
-- `conteo_sap`: **obligatorio en una corrida `completa`, `historico` o `complemento`** y prohibido en las de `solicitud`. Por cada parte, el `COUNT(*)` en SAP con los mismos filtros de la extracción, hecho en la misma conexión justo después de extraer. La API lo guarda y, solo en la `completa`, arma con él el conteo diario del plan §6. Por cada parte calcula cuatro números: `sap` (el `conteo_sap` que envió el robot), `recibidas` (todas las filas que llegaron en los lotes), `activas_recibidas` (las recibidas con `activo = true`; en una parte sin columna `activo`, como `direcciones`, `cartera`, `ventas`, `pedidos` o las de `PRODUCCION`, todas las recibidas cuentan como activas) y `activas_mysql` (las filas de la empresa en MySQL después de aplicar: las de `activo = true` en MAESTROS, todas las líneas en CARTERA, en VENTAS las de la ventana (§10.2) o, en una `historico` o `complemento`, las del rango (§10.4 y §10.5), todas las líneas en PEDIDOS (§11.3) y, en PRODUCCION, las de la ventana en las partes de movimiento y todas en los maestros (§12.3)). SAP envía también las filas inactivas, que quedan en MySQL con `activo = false`: por eso `activas_mysql` se compara con `activas_recibidas` y no con `recibidas`.
+- `conteo_sap`: **obligatorio en una corrida `completa`, `historico` o `complemento`** y prohibido en las de `solicitud`. Por cada parte, el `COUNT(*)` en SAP con los mismos filtros de la extracción, hecho en la misma conexión justo después de extraer. La API lo guarda y, solo en la `completa`, arma con él el conteo diario del plan §6. Por cada parte calcula cuatro números: `sap` (el `conteo_sap` que envió el robot), `recibidas` (todas las filas que llegaron en los lotes), `activas_recibidas` (las recibidas con `activo = true`; en una parte sin columna `activo`, como `direcciones`, `cartera`, `ventas`, `pedidos`, las de `PRODUCCION` u `ordenes_compra`, todas las recibidas cuentan como activas) y `activas_mysql` (las filas de la empresa en MySQL después de aplicar: las de `activo = true` en MAESTROS, todas las líneas en CARTERA, en VENTAS las de la ventana (§10.2) o, en una `historico` o `complemento`, las del rango (§10.4 y §10.5), todas las líneas en PEDIDOS (§11.3) y, en PRODUCCION, las de la ventana en las partes de movimiento y todas en los maestros (§12.3) y, en COMPRAS, las de la empresa escritas por este cierre (§16.3)). SAP envía también las filas inactivas, que quedan en MySQL con `activo = false`: por eso `activas_mysql` se compara con `activas_recibidas` y no con `recibidas`.
 - `cuadra` es verdadero cuando `sap == recibidas` **y** `activas_mysql == activas_recibidas`. En CARTERA, VENTAS, PEDIDOS y PRODUCCION `activas_recibidas == recibidas`, así que la regla no cambia.
-- Al cerrar, la API aplica en una transacción: inserta o actualiza por llave, pone `sincronizado_en` y, en las partes `todo`, inactiva lo que no llegó. En `CARTERA` reemplaza la cartera actual de la empresa y, en la corrida `completa`, guarda además la foto del día con `fecha_corte` (§6). En `VENTAS` reemplaza solo la ventana de la empresa (§10.2). En `PEDIDOS` reemplaza todos los pedidos de la empresa (§11.3). En `PRODUCCION` reemplaza la ventana en las partes de movimiento y todas las filas en los maestros (§12.3).
-- Una parte `todo` con 0 filas no se aplica y la corrida falla (422): una lectura vacía de SAP nunca vacía una tabla.
+- Al cerrar, la API aplica en una transacción: inserta o actualiza por llave, pone `sincronizado_en` y, en las partes `todo`, inactiva lo que no llegó. En `CARTERA` reemplaza la cartera actual de la empresa y, en la corrida `completa`, guarda además la foto del día con `fecha_corte` (§6). En `VENTAS` reemplaza solo la ventana de la empresa (§10.2). En `PEDIDOS` reemplaza todos los pedidos de la empresa (§11.3). En `PRODUCCION` reemplaza la ventana en las partes de movimiento y todas las filas en los maestros (§12.3). En `COMPRAS` inserta o actualiza por llave y nunca borra (§16.3).
+- Una parte `todo` con 0 filas no se aplica y la corrida falla (422): una lectura vacía de SAP nunca vacía una tabla. Excepciones: `saldos_favor` (§14.3) y `ordenes_compra` (§16.3), que pueden llegar vacías.
 
 Respuesta 200:
 
@@ -213,9 +213,9 @@ Obligatorias en **negrita**. Montos, texto decimal; banderas, booleano.
 | `grupos_clientes` | **`codigo`** (`GroupCode`), **`nombre`** (`GroupName`), **`activo`** |
 | `condiciones_pago` | **`codigo`** (`GroupNum`), **`nombre`** (`PymntGroup`), `dias_extra` (`ExtraDays`), `meses_extra` (`ExtraMonth`), **`activo`** |
 | `municipios` | **`codigo`** (`Code`), **`nombre`** (`Name`), **`activo`** |
-| `cuentas_contables` | **`codigo`** (`AcctCode`), **`nombre`** (`AcctName`), `codigo_formato` (`FormatCode`), **`imputable`** (`Postable = 'Y'`: cuenta de detalle, no de título), `nivel` (`Levels`), `cuenta_padre` (`FatherNum`), **`activo`** |
-| `centros_costo` | **`codigo`** (`PrcCode`), **`nombre`** (`PrcName`), `dimension` (`DimCode`), `valido_desde` (`ValidFrom`), `valido_hasta` (`ValidTo`), **`activo`** |
-| `unidades_medida` | **`codigo`** (`UomCode`), **`nombre`** (`UomName`), `entry` (`UomEntry`), **`activo`** |
+| `cuentas_contables` | **`codigo`** (`AcctCode`, texto), **`nombre`** (`AcctName`), `codigo_formato` (`FormatCode`, texto), **`imputable`** (`Postable = 'Y'`: cuenta de detalle, no de título), `nivel` (`Levels`, entero), `cuenta_padre` (`FatherNum`, texto, el `AcctCode` del padre; `null` en el nivel 1), **`activo`** |
+| `centros_costo` | **`codigo`** (`PrcCode`, texto), **`nombre`** (`PrcName`), `dimension` (`DimCode`, entero), `valido_desde` (`ValidFrom`, fecha), `valido_hasta` (`ValidTo`, fecha), **`activo`** |
+| `unidades_medida` | **`codigo`** (`UomCode`, texto), **`nombre`** (`UomName`), **`numero_interno`** (`UomEntry`, entero: el que usan `OITM` y las líneas de los documentos), **`activo`** |
 
 `proveedores` lleva además, al final y después de `tipo_documento`, `bloqueado` y `correo_contacto` (§16.2). `clientes` no las lleva.
 
@@ -696,7 +696,7 @@ Solo lee. Cuerpo:
 {"conjunto": "VENTAS", "empresa": "SGX", "desde": "2025-01-01", "hasta": "2026-11-26"}
 ```
 
-- `conjunto`: `MAESTROS`, `CARTERA`, `VENTAS`, `CUENTAS_POR_PAGAR` (sus grupos, en §14.5) o `TESORERIA` (sus grupos, en §15.8). `PEDIDOS`, `PRODUCCION` o cualquier otro, 422 (por ahora no tienen totales).
+- `conjunto`: `MAESTROS`, `CARTERA`, `VENTAS`, `CUENTAS_POR_PAGAR` (sus grupos, en §14.5) o `TESORERIA` (sus grupos, en §15.8). `PEDIDOS`, `PRODUCCION`, `COMPRAS` o cualquier otro, 422 (por ahora no tienen totales).
 - `empresa`: `SGX` o `SDC`.
 - `desde` y `hasta`: fechas `AAAA-MM-DD`, cada una opcional, **solo en `VENTAS`**. Filtran `fecha_contabilizacion`, las dos incluidas. `null` es lo mismo que no enviarla.
 
@@ -730,12 +730,12 @@ En `MAESTROS`: un grupo por parte (§5), todas y en el orden de §1, también la
 {"conjunto": "MAESTROS", "empresa": "SDC", "grupos": [{"clave": "clientes", "filas": 6098, "sumas": {}, "nulos": {}}, {"clave": "proveedores", "filas": 0, "sumas": {}, "nulos": {}}]}
 ```
 
-(El ejemplo corta la lista: llegan las doce partes.)
+(El ejemplo corta la lista: llegan las quince partes, también `cuentas_contables`, `centros_costo` y `unidades_medida`, con las filas de `activo = true` y sin sumas ni nulos (§16.1).)
 
 - **Sumas.** Texto con el formato de los montos y cantidades de §4.2: punto decimal, sin separador de miles, `-` si son negativas, y siempre con exactamente 2 decimales (`total`, `saldo`) o 6 (`cantidad`), aunque sean ceros (`"0.00"`). La API suma exacto, en decimal y nunca en coma flotante; como cada valor guardado ya tiene esos decimales, la suma no se redondea. El robot suma lo de SAP también exacto (en HANA o con `Decimal`) y redondea al final a 2 o 6 decimales, la mitad lejos del cero.
 - **Regla para cuadrar.** Por cada `clave`, `filas` y cada número de `nulos` deben ser iguales, y cada valor de `sumas` debe ser igual como texto después de ese redondeo. Una `clave` que está en un lado y no en el otro es una diferencia (en VENTAS, un mes con líneas solo en SAP o solo en MySQL).
 - 422 (`{"message": "La consulta no cumple el contrato.", "errors": {...}}`, como en §4.2):
-  - `conjunto` que falta, desconocido o sin totales (`PEDIDOS`, `PRODUCCION`);
+  - `conjunto` que falta, desconocido o sin totales (`PEDIDOS`, `PRODUCCION`, `COMPRAS`);
   - `empresa` que falta o desconocida;
   - `desde` o `hasta` en `MAESTROS`, `CARTERA`, `CUENTAS_POR_PAGAR` o `TESORERIA`;
   - `desde` o `hasta` que no es una fecha `AAAA-MM-DD` real (un número, una hora o `2026-02-30`);
@@ -1081,23 +1081,24 @@ En `TESORERIA`, sin `desde` ni `hasta`, dos grupos en este orden: `beneficiarios
 
 Para la app de Compras y Proveedores (oficina `compras`, contrato del centro `bases-compras`, ticket `20261218-compras-018`). Todo se guarda en `maestros_sap` (conexión `maestros`, sin base nueva ni variables de entorno nuevas), para que Compras necesite permiso en una sola base. Las dos empresas, `SGX` y `SDC`. Solo lectura de SAP: nada se escribe en SAP, no se lee `OCRB` ni datos de empleados.
 
-Es un cambio menor y compatible, con la excepción de transición de §4.2: se despliega primero el servidor y después el robot. Un robot que todavía no envía las partes o columnas nuevas sigue funcionando: las columnas quedan `null` y las partes vacías hasta su primera corrida con ellas.
+Es un cambio menor y compatible, con la excepción de transición de §4.2: se despliega primero el servidor y después el robot. Un robot que todavía no envía las partes o columnas nuevas sigue funcionando (excepciones de transición de §4.1 y §4.2): las columnas quedan `null` y las tablas nuevas sin filas hasta su primera corrida con ellas.
 
 ### 16.1 Catálogos: `cuentas_contables`, `centros_costo` y `unidades_medida`
 
-- Partes de MAESTROS (§5.1 y §5.2), siempre en modo `todo`, en la nocturna y en la solicitud `MAESTROS` | `catalogos` (§7.1). Siguen además en la carpeta `CONTABILIDAD` e `INVENTARIO` de cada domingo (plan §5; decisión del usuario, 2026-12-21).
+- Partes de MAESTROS (§5.1 y §5.2), siempre en modo `todo`, en la nocturna y en la solicitud `MAESTROS` | `catalogos` (§7.1). Siguen además en las carpetas `CONTABILIDAD` (`OACT`, `OPRC`) e `INVENTARIO` (`OUOM`) de cada domingo (plan §5; decisión del usuario, 2026-12-21), y como toda parte de MAESTROS quedan también en el CSV de cada corrida (`MAESTROS\<EMP>\<parte>\`).
 - Solo las columnas de §5.2. Nunca saldos ni movimientos de `OACT`.
 - Como los demás catálogos: nunca se borran filas; las que dejan de llegar en una corrida con la parte quedan con `activo = false`.
+- **Totales (§13.2).** Una clave por parte con `filas` = las de `activo = true`, sin sumas ni nulos. Mientras el robot no las calcule, la comparación nocturna de MAESTROS marca esas tres claves como diferencia: es esperado durante la transición y se acaba con el despliegue del robot.
 - Vistas `v_cuentas_contables`, `v_centros_costo` y `v_unidades_medida`: `empresa`, las columnas de §5.2 en ese orden y `sincronizado_en`.
 - Por validar con `--catalogo` antes de la primera carga: que esas columnas existan con esos nombres en las dos empresas (hoy las consultas de la carpeta dicen «VALIDAR CON DATOS REALES»).
 
 ### 16.2 Proveedores: `bloqueado` y `correo_contacto`
 
 - **`bloqueado`** (booleano): `frozenFor = 'Y'`. `activo` no cambia: sigue en `false` si `validFor = 'N'` o `frozenFor = 'Y'` (§5.1).
-- **`correo_contacto`** (texto): el `E_MailL` del contacto por defecto (`OCPR` con el mismo `CardCode` y `Name = CntctPrsn`); si hay varios contactos con ese nombre, el menor correo no vacío; `null` si no hay. Es la misma regla de TESORERIA (§15.3).
+- **`correo_contacto`** (texto): el `E_MailL` del contacto por defecto (`OCPR` con el mismo `CardCode` y `Name = CntctPrsn`); si hay varios contactos con ese nombre, el menor correo no vacío; `null` si no hay. Es el mismo cruce de `OCPR` de TESORERIA (§15.3), pero **como llega de SAP**: sin partir por `;` o `,` ni validar. La API tampoco valida el formato.
 - Van al final de `proveedores` y de `v_proveedores`, después de `tipo_documento`, y son opcionales en el encabezado del lote (§4.2). Las filas ya guardadas las tienen `null` hasta la siguiente corrida que traiga al proveedor; la nocturna completa las llena todas.
 - Ni el robot ni la API escriben correos en el log.
-- **Vista `v_proveedores_compras`**: `empresa`, `codigo`, `nombre`, `nit`, `tipo_documento`, `activo`, `bloqueado`, `correo` (`correo` de `proveedores` si no está vacío; si no, `correo_contacto`), `actualizado_en_sap` y `sincronizado_en`. Sin los socios cuyo `codigo` empieza por `EM` (empleados).
+- **Vista `v_proveedores_compras`**: `empresa`, `codigo`, `nombre`, `nit`, `tipo_documento`, `activo`, `bloqueado`, `correo` (`correo` de `proveedores` si no está vacío; si no, `correo_contacto`; tal como llegan, así que puede traer varias direcciones separadas), `actualizado_en_sap` y `sincronizado_en`. Sin los socios cuyo `codigo` empieza por `EM` (empleados).
 
 ### 16.3 COMPRAS: `ordenes_compra`
 
@@ -1115,13 +1116,15 @@ Una fila por orden de compra (`OPOR`, solo el encabezado). Llave `doc_entry`, ú
 | **`actualizado_en_sap`** | `UpdateDate` y `UpdateTS`, como en §5.1 | Fecha y hora |
 
 - **`referencia_app`.** El campo todavía no existe en SAP: lo decide Compras con el usuario. Hasta entonces el robot pone en la expresión marcada `-- @referencia_app` `CAST(NULL AS NVARCHAR(50))`, y la columna llega `null`. Cuando exista, cambiar esa expresión es un PATCH de este contrato.
-- **Ventana.** Igual que PRODUCCION (§12.3): `DocDate` desde `ADD_DAYS(CURRENT_DATE, -6 - DAYOFMONTH(CURRENT_DATE))` hasta hoy, calculada en HANA antes y después de extraer y enviada como `ventana_desde`. La API acepta `ventana_desde` entre `2026-01-01` y mañana; si falta o queda fuera, 422, y una fila con `fecha` anterior a `ventana_desde` da 422. `fecha_corte` no aplica.
+- **Modo.** Siempre `todo`, pero sin columna `activo` y sin borrar: en SAP una orden de compra no se borra, se cancela o se cierra, así que basta con actualizar por llave.
+- **Ventana.** El robot trae las órdenes con `DocDate` **o** `UpdateDate` desde `ventana_desde` = `ADD_DAYS(CURRENT_DATE, -6 - DAYOFMONTH(CURRENT_DATE))`, calculada en HANA antes y después de extraer como en §10.1. Así, una orden vieja que se cierra o se cancela vuelve a llegar con su estado nuevo. La API acepta `ventana_desde` entre `2026-01-01` y mañana; si falta o queda fuera, 422. Una fila con `fecha` anterior a `ventana_desde` **no** da 422 (puede venir por `UpdateDate`). `fecha_corte` no aplica.
 - **Carga inicial.** Una vez, a mano, el robot corre `COMPRAS` de cada empresa con `ventana_desde` = `2026-11-01`.
-- **Cierre**, en una transacción: borra las filas de la empresa con `fecha` desde `ventana_desde` y escribe las recibidas, con `sincronizado_en`. Lo anterior a `ventana_desde` no se toca. Sin columna `activo` ni foto diaria.
-- **Puede llegar vacía.** Una ventana sin órdenes de compra es posible: un cierre con 0 filas vale y deja la ventana vacía.
-- **Corrida nocturna.** En la `completa` de las 02:00, para las dos empresas. `conteo_sap.ordenes_compra` es el `COUNT(*)` de la misma consulta, en la misma conexión; `activas_mysql`, las filas de la empresa con `fecha` desde `ventana_desde` después de aplicar.
+- **Cierre**, en una transacción: inserta o actualiza por `doc_entry` las recibidas, con `sincronizado_en`. Nunca borra ni inactiva. Sin foto diaria.
+- **Puede llegar vacía** (§4.3). Una ventana sin órdenes nuevas ni cambiadas es posible: un cierre con 0 filas vale y no cambia nada.
+- **Corrida nocturna.** En la `completa` de las 02:00, para las dos empresas. `conteo_sap.ordenes_compra` es el `COUNT(*)` de la misma consulta, en la misma conexión; `activas_recibidas` = `recibidas`; `activas_mysql`, las filas de la empresa escritas por este cierre.
 - **Solicitudes (§7.1).** `COMPRAS` | `null` | `ordenes_compra`, de `SGX` o `SDC`.
 - **Carpeta.** `COMPRAS\<EMP>\ordenes_compra\aaaa-mm-dd_hhmm.csv` dentro de `BASES_SAP_CSV_DIR`; se borran a los 90 días.
+- **Sin totales ni comparación** (§13.2).
 - Vista `v_ordenes_compra`: `empresa`, las columnas de la tabla en ese orden y `sincronizado_en`.
 
 ### 16.4 Permisos
@@ -1134,5 +1137,5 @@ Una fila por orden de compra (`OPOR`, solo el encabezado). Llave `doc_entry`, ú
 ### 16.5 Validación con SAP (antes de dar las vistas por buenas)
 
 - Catálogos: filas por empresa contra `COUNT(*)` de `OACT`, `OPRC` y `OUOM` el mismo día.
-- `ordenes_compra`: filas por mes de la carga inicial contra `COUNT(*)` de `OPOR` por `DocDate`.
+- `ordenes_compra`: filas por mes de la carga inicial contra `COUNT(*)` de `OPOR` por `DocDate`. Antes de la primera carga, validar con `--catalogo` que `OPOR.UpdateTS` exista en las dos empresas.
 - `bloqueado` y `correo_contacto`: conteos de proveedores bloqueados y con correo de contacto contra el diagnóstico `correos_proveedores`.
