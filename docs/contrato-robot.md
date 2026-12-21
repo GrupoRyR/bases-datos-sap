@@ -1,6 +1,6 @@
 # Contrato del robot
 
-Versión 1.2 (2026-12-21: para Compras se agregan tres catálogos de MAESTROS, dos columnas al final de `proveedores` y el conjunto COMPRAS, §16; cambio menor y compatible, nada de lo anterior cambia). Versión 1.1 (2026-12-11): conjunto TESORERIA, §15. Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
+Versión 1.2.1 (2026-12-21: la llave de `unidades_medida` pasa a `numero_interno`, §5.1 y §16.1). Versión 1.2 (2026-12-21: para Compras se agregan tres catálogos de MAESTROS, dos columnas al final de `proveedores` y el conjunto COMPRAS, §16; cambio menor y compatible, nada de lo anterior cambia). Versión 1.1 (2026-12-11): conjunto TESORERIA, §15. Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
 
 ## 1. Términos
 
@@ -189,7 +189,7 @@ Cada fila en MySQL lleva además `empresa` (de la corrida) y `sincronizado_en` (
 | `municipios` | `@HBT_MUNICIPIO` | `codigo` | `todo` |
 | `cuentas_contables` | `OACT` (§16.1) | `codigo` | `todo` |
 | `centros_costo` | `OPRC` (§16.1) | `codigo` | `todo` |
-| `unidades_medida` | `OUOM` (§16.1) | `codigo` | `todo` |
+| `unidades_medida` | `OUOM` (§16.1) | `numero_interno` | `todo` |
 
 - **Cambios.** En modo `cambios` el robot trae las filas con `actualizado_en_sap >= desde`, donde `desde` lo da la API al tomar la solicitud (§7.3). Si `desde` es `null`, trae todo. Que se repita una fila ya enviada no hace daño: se actualiza por llave.
 - **`actualizado_en_sap`** une `UpdateDate` y `UpdateTS` (entero `HHMMSS`) en una hora con zona `-05:00`. Si `UpdateTS` es nulo, se toma `00:00:00`; si `UpdateDate` es nulo, se usa `CreateDate`.
@@ -1090,7 +1090,8 @@ Es un cambio menor y compatible, con la excepción de transición de §4.2: se d
 - Como los demás catálogos: nunca se borran filas; las que dejan de llegar en una corrida con la parte quedan con `activo = false`.
 - **Totales (§13.2).** Una clave por parte con `filas` = las de `activo = true`, sin sumas ni nulos. Mientras el robot no las calcule, la comparación nocturna de MAESTROS marca esas tres claves como diferencia: es esperado durante la transición y se acaba con el despliegue del robot.
 - Vistas `v_cuentas_contables`, `v_centros_costo` y `v_unidades_medida`: `empresa`, las columnas de §5.2 en ese orden y `sincronizado_en`.
-- Por validar con `--catalogo` antes de la primera carga: que esas columnas existan con esos nombres en las dos empresas (hoy las consultas de la carpeta dicen «VALIDAR CON DATOS REALES»).
+- **Llave de `unidades_medida`: `numero_interno`** (`UomEntry`), no `codigo`. En SAP `UomCode` distingue mayúsculas y minúsculas, y en SDC hay códigos que solo difieren en eso; el robot compara las llaves sin distinguirlas y rechazaba la parte. `UomEntry` es la llave de SAP y la que usan `OITM` y las líneas. Por eso `codigo` no es único en `v_unidades_medida`: quien lea la vista identifica la unidad por `empresa` y `numero_interno`.
+- Validado con `--catalogo` y `--diagnostico` el 2026-12-21: las columnas existen con esos nombres en las dos empresas y las tres consultas corren.
 
 ### 16.2 Proveedores: `bloqueado` y `correo_contacto`
 
