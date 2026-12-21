@@ -1,2 +1,4 @@
 hdbcli==2.29.27
 python-dotenv==1.2.4
+# TESORERIA (contrato 15.4): sobre sellado (crypto_box_seal) y firma Ed25519 de las cuentas.
+PyNaCl==1.6.2

@@ -334,6 +334,9 @@ El botón del panel crea solicitudes por dentro (contratos de `Sap`), con las mi
 | Robot | `HANA_<EMP>_CXP_EXCLUIR_ASIENTOS` | `TransId` que CUENTAS_POR_PAGAR no trae, separados por comas (§14.1). Opcional: sin ella, los de §14.1 |
 | Robot | `HANA_<EMP>_CXP_PREFIJOS` | Prefijos del código del socio que entran a CUENTAS_POR_PAGAR, separados por comas, solo mayúsculas y dígitos (§14.1). Opcional: sin ella, los de §14.1 |
 | Robot | `BASES_SAP_TESORERIA` | Decide si el robot extrae, envía y compara TESORERIA (§15). **Apagado por defecto** (sin la variable, vacía o `false`), al revés de CUENTAS_POR_PAGAR; lo enciende un valor verdadero (`true`, `1`, `si`…) |
+| Robot | `BASES_SAP_TESORERIA_LLAVE_FIRMA` | Ruta del archivo, fuera del repo, con la semilla Ed25519 con que el robot firma cada cuenta (§15.4): 32 bytes en una línea de base64. Privada |
+| Robot | `BASES_SAP_TESORERIA_LLAVE_HUELLA` | Ruta del archivo, fuera del repo, con la llave HMAC de `huella` (§15.4): al menos 32 bytes al azar en una línea de base64. Privada, como la de firma |
+| Robot | `BASES_SAP_TESORERIA_LLAVE_PUBLICA` | Ruta del archivo con la llave pública X25519 de Tesorería (§15.4): 32 bytes en una línea de base64. El robot no sella si su SHA-256 no es el fijado en su código |
 
 ## 10. VENTAS
 

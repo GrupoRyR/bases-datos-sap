@@ -167,9 +167,8 @@ CONJUNTOS = {"cartera": "CARTERA", "ventas": "VENTAS", "pedidos": "PEDIDOS",
              **{p: "PRODUCCION" for p in PRODUCCION}}
 MAESTROS = [p for p in COLUMNAS if p not in CONJUNTOS]
 CUENTAS_POR_PAGAR = ("cuentas_por_pagar", "saldos_favor")
-# TESORERIA (§15): por ahora solo beneficiarios (cuentas_bancarias llega en su PR); sus columnas
-# las revisa test_tesoreria.py.
-TESORERIA = ("beneficiarios",)
+# TESORERIA (§15): sus columnas las revisan test_tesoreria.py y test_tesoreria_cuentas.py.
+TESORERIA = ("beneficiarios", "cuentas_bancarias")
 
 
 def test_estan_todas_las_partes_del_contrato():

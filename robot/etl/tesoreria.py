@@ -10,23 +10,35 @@
   None) y ninguna traza escrita con `exc_info` (registro.py) puede mostrar un valor.
 - **Beneficiarios** (§15.3). La consulta trae los correos crudos del socio y de su contacto por
   defecto; aquí se calculan `tipo` y `correo` y cada fila queda en las columnas del contrato.
+- **Cuentas bancarias** (§15.4). La consulta trae el número de cuenta y la cuenta por defecto del
+  socio. Aquí, fila por fila y detrás de la barrera, el número se normaliza, se calculan
+  `ultimos4`, `por_defecto` y `huella`, se sella hacia Tesorería (`cifrado`) y la fila se firma
+  (`firma`) con las llaves de tesoreria_llaves.py. Las filas preparadas nunca traen el número, y
+  extraccion.py vacía las filas crudas apenas se preparan.
 
-documento, tipo_documento y correo son datos personales (Ley 1581 de 2012): nunca van al log,
-a un mensaje de error, al archivo de estado ni a un correo. TESORERIA tampoco escribe CSV
+documento, tipo_documento y correo son datos personales (Ley 1581 de 2012), y el número de cuenta
+solo existe en la memoria del robot, entre la lectura de HANA y el sellado (§15.2): ninguno va al
+log, a un mensaje de error, al archivo de estado ni a un correo. TESORERIA tampoco escribe CSV
 (esquema.CONJUNTOS_SIN_CSV).
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
+import hashlib
+import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any, Callable, Sequence, TypeVar
 
+import config
 import esquema
 import hana
 from config import Config
-from esquema import BOOL, TEXTO, Columna, Parte
+from esquema import BOOL, ENTERO, TEXTO, Columna, Parte
 from registro import obtener
+from tesoreria_llaves import PREFIJO, Llaves
 
 log = obtener("tesoreria")
 
@@ -34,6 +46,8 @@ CONJUNTO = "TESORERIA"
 # Las partes que toda corrida de TESORERIA lleva (contrato §15.1). Mientras alguna no exista en
 # esquema.PARTES, el conjunto está incompleto y el robot lo trata como apagado.
 PARTES = ("beneficiarios", "cuentas_bancarias")
+# La parte que lleva números de cuenta y necesita las llaves (§15.4).
+CUENTAS = "cuentas_bancarias"
 
 # CardCode de los empleados (contrato §15.3): su correo siempre va en null.
 PREFIJO_EMPLEADO = "EM"
@@ -182,10 +196,12 @@ def _beneficiario(parte: Parte, fila: Sequence[Any], posiciones: list[int]) -> l
 
 
 def preparar_beneficiarios(
-    parte: Parte, columnas_hana: Sequence[str], filas: Sequence[Sequence[Any]]
+    parte: Parte, columnas_hana: Sequence[str], filas: Sequence[Sequence[Any]],
+    contexto: Contexto | None = None,
 ) -> list[list[Any]]:
     """Filas de la consulta -> filas del contrato, en el orden de `parte.columnas`, cada una
-    detrás de la barrera con su número de fila. La llave repetida falla sin número de fila."""
+    detrás de la barrera con su número de fila. La llave repetida falla sin número de fila.
+    No usa `contexto`: los beneficiarios no se sellan ni se firman."""
     posiciones = proteger(parte.nombre, lambda: esquema.indices(columnas_hana, COLUMNAS_BENEFICIARIOS))
     salida: list[list[Any]] = []
     for numero, fila in enumerate(filas, start=1):
@@ -194,12 +210,234 @@ def preparar_beneficiarios(
     return salida
 
 
-# Cómo se prepara cada parte de TESORERIA. La de cuentas_bancarias llega con su parte (PR 2).
-PREPARAR: dict[str, Callable[[Parte, Sequence[str], Sequence[Sequence[Any]]], list[list[Any]]]] = {
+
+
+# --- Cuentas bancarias (§15.4) ------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Contexto:
+    """Lo que cuentas_bancarias necesita además de sus filas: la empresa de la corrida, las llaves
+    ya leídas (tesoreria_llaves.cargar) y el reloj de `firmado_en`, que las pruebas cambian."""
+
+    empresa: str
+    llaves: Llaves | None = dataclasses.field(default=None, repr=False)
+    reloj: Callable[[], datetime] = config.ahora
+
+
+class SinLlaves(RuntimeError):
+    """cuentas_bancarias llegó a prepararse sin las llaves: nunca debería pasar."""
+
+
+class NumeroInvalido(esquema.ValorInvalido):
+    """El número normalizado no termina en 4 dígitos (PENDIENTE del contrato: la corrida falla)."""
+
+
+class CampoConSeparador(esquema.ValorInvalido):
+    """codigo_socio, banco_codigo o tipo_cuenta traen `|`, que separa los campos firmados."""
+
+
+# Columnas de tesoreria/cuentas_bancarias.sql. `numero` (OCRB) y `cuenta_defecto` (OCRD.DflAccount)
+# son números de cuenta: solo se usan aquí, en memoria, y nunca salen en una fila preparada.
+COLUMNAS_CUENTAS = (
+    Columna("codigo_socio", "codigo_socio", TEXTO),
+    Columna("id_cuenta", "id_cuenta", ENTERO),
+    Columna("banco_codigo", "banco_codigo", TEXTO),
+    Columna("banco_nombre", "banco_nombre", TEXTO),
+    Columna("tipo_cuenta", "tipo_cuenta", TEXTO),
+    Columna("numero", "numero", TEXTO),
+    Columna("banco_defecto", "banco_defecto", TEXTO),
+    Columna("cuenta_defecto", "cuenta_defecto", TEXTO),
+    Columna("activo", "activo", BOOL),
+)
+SEPARADOR = "|"
+_SIN_SEPARADORES = str.maketrans("", "", " -.")
+_TERMINA_EN_4_DIGITOS = re.compile(r"[0-9]{4}\Z")
+
+
+def necesita_llaves(trabajo: Any) -> bool:
+    """True si el trabajo trae cuentas_bancarias: sin sus llaves no se puede extraer."""
+    return CUENTAS in trabajo.partes
+
+
+def limpiar_numero(valor: Any) -> str:
+    """El número sin espacios, guiones ni puntos y en mayúscula (§15.4). Solo acepta texto: un
+    número de HANA convertido a entero perdería los ceros de la izquierda."""
+    if not isinstance(valor, str):
+        raise TypeError("El número de cuenta no llegó como texto.")
+    return valor.translate(_SIN_SEPARADORES).upper()
+
+
+def normalizar_numero(valor: Any) -> str:
+    """El número normalizado; falla si no termina en 4 dígitos (PENDIENTE del contrato), también
+    si llegó vacío."""
+    if valor is None:
+        raise NumeroInvalido("El número de cuenta llegó vacío.")
+    numero = limpiar_numero(valor)
+    if not _TERMINA_EN_4_DIGITOS.search(numero):
+        raise NumeroInvalido("El número de cuenta no termina en 4 dígitos.")
+    return numero
+
+
+def hora_firma(reloj: Callable[[], datetime]) -> str:
+    """`firmado_en`: la hora UTC del reloj, en ISO 8601 con Z y segundos enteros."""
+    momento = reloj()
+    if momento.tzinfo is None:
+        raise ValueError("El reloj de la firma no trae zona horaria.")
+    return momento.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def mensaje_huella(banco_codigo: str, tipo_cuenta: str | None, numero: str) -> bytes:
+    """Los bytes de la huella (§15.4): un tipo_cuenta nulo va como cadena vacía."""
+    return SEPARADOR.join((PREFIJO, banco_codigo, tipo_cuenta or "", numero)).encode("utf-8")
+
+
+def sobre(empresa: str, codigo_socio: str, id_cuenta: int, banco_codigo: str, tipo_cuenta: str | None,
+          numero: str, firmado_en: str) -> bytes:
+    """El JSON que se sella hacia Tesorería (§15.4): estas llaves en este orden, sin espacios y en
+    UTF-8; id_cuenta es un entero y un tipo_cuenta nulo va como null."""
+    return json.dumps(
+        {"empresa": empresa, "codigo_socio": codigo_socio, "id_cuenta": id_cuenta,
+         "banco_codigo": banco_codigo, "tipo_cuenta": tipo_cuenta, "numero": numero,
+         "firmado_en": firmado_en},
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _texto_firma(valor: Any) -> str:
+    if isinstance(valor, bool):
+        return "true" if valor else "false"
+    if valor is None:
+        return ""
+    return str(valor)  # los enteros en decimal, sin ceros a la izquierda
+
+
+def mensaje_firmado(empresa: str, codigo_socio: str, id_cuenta: int, version_llave: int, banco_codigo: str,
+                    tipo_cuenta: str | None, por_defecto: bool, activo: bool, ultimos4: str, huella: str,
+                    firmado_en: str, sellado: bytes) -> bytes:
+    """Los bytes que firma el robot (§15.4): los campos separados por `|`, con `|` al final, y
+    después los bytes de `cifrado`. Nunca el número en claro."""
+    campos = (PREFIJO, empresa, codigo_socio, id_cuenta, version_llave, banco_codigo, tipo_cuenta,
+              por_defecto, activo, ultimos4, huella, firmado_en)
+    return (SEPARADOR.join(_texto_firma(c) for c in campos) + SEPARADOR).encode("utf-8") + sellado
+
+
+def _base64(datos: bytes) -> str:
+    return base64.b64encode(datos).decode("ascii")
+
+
+def _cuenta(parte: Parte, fila: Sequence[Any], posiciones: list[int], contexto: Contexto,
+            llaves: Llaves) -> list[Any]:
+    """Una fila de la consulta -> una fila del contrato, con el número sellado y firmado."""
+    crudo = {c.nombre: fila[p] for c, p in zip(COLUMNAS_CUENTAS, posiciones)}
+    codigo_socio = esquema.serializar(crudo["codigo_socio"], TEXTO, "codigo_socio")
+    id_cuenta = esquema.serializar(crudo["id_cuenta"], ENTERO, "id_cuenta")
+    banco_codigo = esquema.serializar(crudo["banco_codigo"], TEXTO, "banco_codigo")
+    banco_nombre = esquema.serializar(crudo["banco_nombre"], TEXTO, "banco_nombre")
+    tipo_cuenta = esquema.serializar(crudo["tipo_cuenta"], TEXTO, "tipo_cuenta")
+    activo = esquema.serializar(crudo["activo"], BOOL, "activo")
+    obligatorias = {"codigo_socio": codigo_socio, "id_cuenta": id_cuenta, "banco_codigo": banco_codigo,
+                    "activo": activo}
+    for nombre, valor in obligatorias.items():
+        if valor is None:
+            raise esquema.ValorInvalido(f"La columna obligatoria {nombre} llegó vacía.")
+    if id_cuenta <= 0:
+        raise esquema.ValorInvalido("id_cuenta no es un entero positivo.")
+    for nombre, valor in (("codigo_socio", codigo_socio), ("banco_codigo", banco_codigo),
+                          ("tipo_cuenta", tipo_cuenta)):
+        if valor is not None and SEPARADOR in valor:
+            raise CampoConSeparador(f"{nombre} trae {SEPARADOR}.")
+
+    numero = normalizar_numero(crudo["numero"])
+    ultimos4 = numero[-4:]
+    banco_defecto = esquema.serializar(crudo["banco_defecto"], TEXTO, "banco_defecto")
+    cuenta_defecto = crudo["cuenta_defecto"]
+    por_defecto = (banco_defecto == banco_codigo and cuenta_defecto is not None
+                   and limpiar_numero(cuenta_defecto) == numero)
+    huella = llaves.huella(mensaje_huella(banco_codigo, tipo_cuenta, numero))
+    firmado_en = hora_firma(contexto.reloj)
+    sellado = llaves.sellar(sobre(contexto.empresa, codigo_socio, id_cuenta, banco_codigo, tipo_cuenta,
+                                  numero, firmado_en))
+    firma = llaves.firmar(mensaje_firmado(contexto.empresa, codigo_socio, id_cuenta, llaves.version,
+                                          banco_codigo, tipo_cuenta, por_defecto, activo, ultimos4, huella,
+                                          firmado_en, sellado))
+    valores = {
+        "codigo_socio": codigo_socio,
+        "id_cuenta": id_cuenta,
+        "banco_codigo": banco_codigo,
+        "banco_nombre": banco_nombre,
+        "tipo_cuenta": tipo_cuenta,
+        "por_defecto": por_defecto,
+        "ultimos4": ultimos4,
+        "huella": huella,
+        "cifrado": _base64(sellado),
+        "firma": _base64(firma),
+        "version_llave": llaves.version,
+        "firmado_en": firmado_en,
+        "activo": activo,
+    }
+    return [valores[columna.nombre] for columna in parte.columnas]
+
+
+def revisar_contexto(parte: Parte, contexto: Contexto | None) -> Llaves:
+    """Las llaves del contexto; sin ellas, falla antes de leer HANA (etapa CONFIGURACION)."""
+    if contexto is None or contexto.llaves is None:
+        raise ErrorTesoreria(SinLlaves.__name__, parte.nombre, None, "CONFIGURACION")
+    return contexto.llaves
+
+
+def preparar_cuentas(
+    parte: Parte, columnas_hana: Sequence[str], filas: Sequence[Sequence[Any]],
+    contexto: Contexto | None = None,
+) -> list[list[Any]]:
+    """Filas de la consulta -> filas del contrato, cada una detrás de la barrera con su número
+    de fila. Si una falla, se corta ahí: la fila cruda (con el número) no queda en la traza."""
+    llaves = revisar_contexto(parte, contexto)
+    assert contexto is not None
+    posiciones = proteger(parte.nombre, lambda: esquema.indices(columnas_hana, COLUMNAS_CUENTAS))
+    salida: list[list[Any]] = []
+    fallo: ErrorTesoreria | None = None
+    fila: Sequence[Any] | None = None
+    for numero, fila in enumerate(filas, start=1):
+        try:
+            salida.append(proteger(parte.nombre, lambda: _cuenta(parte, fila, posiciones, contexto, llaves),
+                                   numero))
+        except ErrorTesoreria as exc:
+            fallo = exc
+            break
+    fila = None  # la última fila cruda, también para el lambda que la cerró
+    if fallo is not None:
+        raise fallo
+    proteger(parte.nombre, lambda: esquema.revisar_llave(parte, salida))
+    return salida
+
+
+# --- Agregado de las huellas (§15.8) -----------------------------------------------------------
+
+# El agregado sin cuentas activas: los primeros 32 caracteres del SHA-256 de la cadena vacía.
+AGREGADO_SIN_CUENTAS = hashlib.sha256(b"").hexdigest()[:32]
+
+
+def agregado_cuentas(columnas: Sequence[str], filas: Sequence[Sequence[Any]]) -> str:
+    """`huellas.cuentas` de /totales (§15.8): las líneas `codigo_socio|id_cuenta|huella` de las
+    cuentas activas, ordenadas por bytes de menor a mayor y unidas por `\n` sin salto final;
+    los primeros 32 caracteres de su SHA-256 en hexadecimal minúscula. Sale de las filas ya
+    preparadas: nunca de un número, y ninguna huella suelta sale de aquí."""
+    codigo, id_cuenta, huella, activo = (columnas.index(n) for n in ("codigo_socio", "id_cuenta", "huella", "activo"))
+    lineas = sorted(f"{f[codigo]}{SEPARADOR}{f[id_cuenta]}{SEPARADOR}{f[huella]}".encode("utf-8")
+                    for f in filas if f[activo] is True)
+    return hashlib.sha256(b"\n".join(lineas)).hexdigest()[:32]
+
+
+# Cómo se prepara cada parte de TESORERIA.
+PREPARAR: dict[str, Callable[[Parte, Sequence[str], Sequence[Sequence[Any]], Contexto | None],
+                             list[list[Any]]]] = {
     "beneficiarios": preparar_beneficiarios,
+    CUENTAS: preparar_cuentas,
 }
 
 
-def preparar(parte: Parte, columnas_hana: Sequence[str], filas: Sequence[Sequence[Any]]) -> list[list[Any]]:
+def preparar(parte: Parte, columnas_hana: Sequence[str], filas: Sequence[Sequence[Any]],
+             contexto: Contexto | None = None) -> list[list[Any]]:
     """Las filas de una parte de TESORERIA, ya en las columnas del contrato."""
-    return PREPARAR[parte.nombre](parte, columnas_hana, filas)
+    return PREPARAR[parte.nombre](parte, columnas_hana, filas, contexto)

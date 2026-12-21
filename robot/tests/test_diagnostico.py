@@ -31,13 +31,18 @@ def test_el_diagnostico_no_lee_ni_escribe_tesoreria(escenario):
     _, fallos = _correr(e)
     assert fallos == []
     tesoreria = [n for n, p in esquema.PARTES.items() if p.conjunto == "TESORERIA"]
-    assert tesoreria == ["beneficiarios"]
+    assert tesoreria == ["beneficiarios", "cuentas_bancarias"]
     assert not [x for x in e.hana.ejecutadas if x.parte in tesoreria]
+    # The diagnostic's own count of OCRB (diagnostico/cuentas_bancarias.sql, only counts) shares
+    # its name with the part cuentas_bancarias: it may write only under _DIAGNOSTICO.
     escritos = [r.relative_to(e.csv_dir).as_posix() for r in e.csv_dir.rglob("*") if r.is_file()]
-    assert escritos and not [r for r in escritos if any(n in r for n in tesoreria)]
-    assert not [f for f in _resumen(e) if f["conjunto"] == "TESORERIA" or f["parte"] in tesoreria]
+    assert escritos and not [r for r in escritos if "TESORERIA" in r or "beneficiarios" in r]
+    assert not [r for r in escritos if "cuentas_bancarias" in r and not r.startswith("_DIAGNOSTICO/")]
+    assert not [f for f in _resumen(e) if f["conjunto"] == "TESORERIA" or f["parte"] == "beneficiarios"]
     for archivo in e.csv_dir.rglob("*.csv"):
-        assert "@example.com" not in archivo.read_text(encoding="utf-8-sig")
+        texto = archivo.read_text(encoding="utf-8-sig")
+        assert "@example.com" not in texto
+        assert not [n for n in fake_hana.NUMEROS_DE_PRUEBA if n in texto]
 
 
 def _resumen(e) -> list[dict[str, str]]:

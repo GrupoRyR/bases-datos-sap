@@ -10,7 +10,8 @@ solicitud) del contrato. El contrato manda: si cambia, se cambia aquí también.
   ("Código SN", "Tipo objeto"...), y `hana` es esa etiqueta. En CUENTAS_POR_PAGAR es la
   de CxPWeb, con las mismas etiquetas más `trans_id`.
 - En TESORERIA las columnas son las del contrato, pero la consulta trae otras (los correos
-  crudos, sin `tipo`): las filas las prepara tesoreria.py, no preparar_filas().
+  crudos, sin `tipo`; en cuentas_bancarias, el número que se sella en memoria): las filas las
+  prepara tesoreria.py, no preparar_filas().
 - `indices()` falla ruidosamente si alguien edita el SQL y desaparece una
   columna (regla 7 del skill robot-sap-hana).
 """
@@ -276,6 +277,25 @@ _BENEFICIARIOS = (
     _m("activo", BOOL, requerida=True),
 )
 
+# TESORERIA, parte cuentas_bancarias (contrato §15.4), en este orden: las columnas del lote. Ninguna
+# es el número de cuenta: la consulta lo trae y tesoreria.py lo sella en memoria (ultimos4,
+# huella, cifrado y firma salen de él). Todas las calcula tesoreria.py, no preparar_filas().
+_CUENTAS_BANCARIAS = (
+    _m("codigo_socio", requerida=True),
+    _m("id_cuenta", ENTERO, requerida=True),
+    _m("banco_codigo", requerida=True),
+    _m("banco_nombre"),
+    _m("tipo_cuenta"),
+    _m("por_defecto", BOOL, requerida=True),
+    _m("ultimos4", requerida=True),
+    _m("huella", requerida=True),
+    _m("cifrado", requerida=True),
+    _m("firma", requerida=True),
+    _m("version_llave", ENTERO, requerida=True),
+    _m("firmado_en", HORA, requerida=True),
+    _m("activo", BOOL, requerida=True),
+)
+
 
 # Orden del contrato §10; `hana` es la etiqueta de la consulta del gestor (lote `ventas`).
 _VENTAS = (
@@ -515,6 +535,10 @@ PARTES: dict[str, Parte] = {
         # OCRD. Siempre completa, en modo todo; nunca a la carpeta (CONJUNTOS_SIN_CSV).
         Parte("beneficiarios", "TESORERIA", "tesoreria/beneficiarios.sql", _BENEFICIARIOS,
               ("codigo",), "todo", False),
+        # Cuentas bancarias de esos proveedores (contrato §15.4): una por fila de OCRB, con el
+        # número sellado y firmado en memoria. Siempre completa, en modo todo; nunca a la carpeta.
+        Parte("cuentas_bancarias", "TESORERIA", "tesoreria/cuentas_bancarias.sql", _CUENTAS_BANCARIAS,
+              ("codigo_socio", "id_cuenta"), "todo", False),
     )
 }
 
