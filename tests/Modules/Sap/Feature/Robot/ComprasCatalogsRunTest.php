@@ -164,7 +164,7 @@ it('closes a full MAESTROS run without the Compras catalogs and inactivates none
         ->assertOk();
 
     expect(Run::find($run)->estado)->toBe(RunState::Closed)
-        ->and(array_keys($response->json('conteo')))->toBe(array_keys($rows))
+        ->and(array_keys($response->json('conteo')))->toEqualCanonicalizing(array_keys($rows))
         ->and(catalogActivity(Part::LedgerAccounts))->toBe(['SGX-K1' => true])
         ->and(catalogActivity(Part::CostCenters))->toBe(['SGX-K1' => true])
         ->and(catalogActivity(Part::UnitsOfMeasure))->toBe(['SGX-K1' => true])

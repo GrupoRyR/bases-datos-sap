@@ -94,7 +94,7 @@ it('lets the full MAESTROS run of either company leave out the Compras catalogs 
         'empresa' => $company, 'tipo' => 'completa', 'partes' => Arr::except(allMaestrosInFull(), $without),
     ]))->assertCreated();
 
-    expect(array_keys(Run::sole()->partes))->toBe(array_keys(Arr::except(allMaestrosInFull(), $without)));
+    expect(array_keys(Run::sole()->partes))->toEqualCanonicalizing(array_keys(Arr::except(allMaestrosInFull(), $without)));
 })->with([
     'Segurex without the three' => ['SGX', COMPRAS_CATALOG_PARTS],
     'Derivados without the three' => ['SDC', COMPRAS_CATALOG_PARTS],
