@@ -31,21 +31,21 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
   - `centros_costo` → `v_centros_costo`: `codigo`, `nombre`, `dimension`, `valido_desde`, `valido_hasta`, `activo`.
   - `unidades_medida` → `v_unidades_medida`: `entry`, `codigo`, `nombre`, `activo` (`Locked = 'N'`).
   - Requested on demand with the existing `catalogos` scope.
-- **Purchase orders:** new dataset `COMPRAS` on the `cartera` connection (supplier side, next to CUENTAS_POR_PAGAR; no new database), part `ordenes_compra` → `v_ordenes_compra`: `doc_entry`, `doc_num`, `fecha`, `codigo_proveedor`, `estado` (`DocStatus`), `cancelada`, `referencia_app` (user field, `null` until it exists), `actualizado_en_sap`. Window by `UpdateDate` (exact window agreed with Datos y API), nightly and on demand.
-- **Access:** views in every environment; Compras' user `compras_ro` with `GRANT SELECT` per view on the VPS. No Compras user on GoDaddy unless the user decides otherwise (D2).
+- **Purchase orders:** new dataset `COMPRAS` on the `maestros` connection (so Compras needs one database on GoDaddy; no new database), part `ordenes_compra` → `v_ordenes_compra`: `doc_entry`, `doc_num`, `fecha`, `codigo_proveedor`, `estado` (`DocStatus`), `cancelada`, `referencia_app` (user field, `null` until it exists), `actualizado_en_sap`. Window by `UpdateDate` (exact window agreed with Datos y API), nightly and on demand.
+- **Access:** views in every environment. GoDaddy now: a read-only Compras user with `SELECT` on `maestros_sap` (D2). VPS: `compras_ro` with `GRANT SELECT` per view.
 - **Schedule:** the 02:00 run plus on-demand requests (`POST /api/v1/solicitudes`, app key created by the user, outside the blocked slots).
 
 ## Decisions
 
 - D1 (user): move `OACT`, `OPRC` and `OUOM` from archive-only to MySQL (plan §5). **Decided 2026-12-21: yes** («Sí, pásalas a MySQL»). Plan §5 records the exception.
-- D2 (user): Compras' read access only on the VPS with per-view `GRANT` (recommended), or a database-wide user on GoDaddy before that. Pending.
+- D2 (user): **Decided 2026-12-21: GoDaddy now** («hazlo de una vez en donde está alojado, con eso cuando nos pasemos al vps ya está eso»), after being told the user would see all of `maestros_sap`, including clients and contacts. Per-view `GRANT` on the VPS.
 - D3 (user and Compras): purchase-order reference field. Reuse `U_SGX_IdPedidoApp` if it is unused on `OPOR` and 6 digits are enough, or create `U_SGX_<Name>` (alphanumeric). A SAP superuser creates it in Customization Tools › User-Defined Fields; Bases SAP never writes to SAP. Pending.
 - D4 (user): app key for Compras' on-demand requests. Pending, not needed before F1.
 
 ## Tasks
 
 - [ ] BC-01 Diagnostic `nit_proveedores`: counts only, per company, by `U_HBT_TipDoc` and by `LicTradNum` pattern (ASCII hyphen with one check digit, digits only, non-ASCII dash, letters or prefix, empty or `N/A`), plus usage of `U_SGX_IdPedidoApp` and `U_hbt_NumPedidoInterno` on `OPOR` (filled or empty). Then the coordinator runs `--diagnostico` and answers Compras and the Gestor (P9). Route: Robot (delegated writer). Needs no decision.
-- [ ] BC-02 Contract `docs/contrato-robot.md`: supplier columns (§5), catalog parts, dataset `COMPRAS` (§1, §7.1, new §16). Plan §5 and dataset table after D1. Route: coordinator (docs).
+- [x] BC-02 Contract `docs/contrato-robot.md`: supplier columns (§5), catalog parts, dataset `COMPRAS` (§1, §7.1, new §16). Plan §5 and dataset table after D1. Route: coordinator (docs).
 - [ ] BC-03 Server: migrations, `Part`/`Dataset`, apply and close rules, views, requests, Panel labels, schema tests. Route: Datos y API (delegated writer), then Panel labels.
 - [ ] BC-04 Robot: supplier columns, three catalog queries (validated with `--catalogo`), `OPOR` query, schema, nightly and request wiring, fakes and tests. Route: Robot (delegated writer).
 - [ ] BC-05 Hub contract `bases-compras` 0.1.0 (draft → published with the user's yes) and `contract_notice` to Compras. Route: coordinator.
@@ -65,3 +65,4 @@ Give the Compras y Proveedores app (office `compras`) read-only SAP data from th
 
 - 2026-12-21: ticket 018 accepted; study done; this plan written. Waiting for D1 to D3 from the user. BC-01 can start now.
 - 2026-12-21: D1 decided (yes); plan §5 updated. Waiting for D2 and D3.
+- 2026-12-21: D2 decided (GoDaddy now). COMPRAS moved to the `maestros` connection. BC-02 done: contract 1.2 §16, §1, §5, §7.1 and plan dataset row (PR #155).

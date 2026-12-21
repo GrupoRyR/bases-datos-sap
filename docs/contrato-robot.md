@@ -1,14 +1,14 @@
 # Contrato del robot
 
-Versión 1.1 (2026-12-11: se agrega el conjunto TESORERIA, §15; cambio menor y compatible, los conjuntos y partes anteriores no cambian). Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
+Versión 1.2 (2026-12-21: para Compras se agregan tres catálogos de MAESTROS, dos columnas al final de `proveedores` y el conjunto COMPRAS, §16; cambio menor y compatible, nada de lo anterior cambia). Versión 1.1 (2026-12-11): conjunto TESORERIA, §15. Lo implementan dos sesiones en paralelo: «Datos y API» (el servidor, `app/Modules/Sap`) y «Robot» (el cliente, `robot/`). Después de fusionarlo **no se cambia sin la revisión del coordinador**: cualquier cambio se propone, el coordinador lo aprueba y le avisa al usuario en una línea (decisión del usuario, 2026-11-30), y las dos sesiones lo aplican en el mismo PR o en PR encadenados. Manda `docs/plan-bases-sap.md`; si este documento choca con el plan, se corrige este.
 
 ## 1. Términos
 
 | Término | Qué es | Valores |
 |---|---|---|
 | Empresa | Empresa de SAP | `SGX` (esquema `SEGUREX`), `SDC` (esquema `HBT_SDERIVADOS`) |
-| Conjunto | Grupo de datos con su propia base MySQL | `MAESTROS` (`maestros_sap`), `CARTERA` (`cartera_sap`), `VENTAS` (`ventas_sap`), `PEDIDOS` (también en `ventas_sap`, §11), `PRODUCCION` (también en `ventas_sap`, solo `SGX`, §12), `CUENTAS_POR_PAGAR` (también en `cartera_sap`, §14), `TESORERIA` (`tesoreria_sap`, §15) |
-| Parte | Tabla lógica dentro de un conjunto (§5, §6, §10, §11, §12, §14 y §15) | `clientes`, `proveedores`, `direcciones`, `contactos`, `articulos`, `grupos_articulos`, `marcas`, `precios`, `vendedores`, `grupos_clientes`, `condiciones_pago`, `municipios`, `cartera`, `ventas`, `pedidos`, `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico`, `cuentas_por_pagar`, `saldos_favor`, `beneficiarios`, `cuentas_bancarias` |
+| Conjunto | Grupo de datos con su propia base MySQL | `MAESTROS` (`maestros_sap`), `CARTERA` (`cartera_sap`), `VENTAS` (`ventas_sap`), `PEDIDOS` (también en `ventas_sap`, §11), `PRODUCCION` (también en `ventas_sap`, solo `SGX`, §12), `CUENTAS_POR_PAGAR` (también en `cartera_sap`, §14), `TESORERIA` (`tesoreria_sap`, §15), `COMPRAS` (también en `maestros_sap`, §16) |
+| Parte | Tabla lógica dentro de un conjunto (§5, §6, §10, §11, §12, §14, §15 y §16) | `clientes`, `proveedores`, `direcciones`, `contactos`, `articulos`, `grupos_articulos`, `marcas`, `precios`, `vendedores`, `grupos_clientes`, `condiciones_pago`, `municipios`, `cuentas_contables`, `centros_costo`, `unidades_medida`, `cartera`, `ventas`, `pedidos`, `produccion_terminado`, `produccion_carga_planta`, `produccion_costos`, `produccion_despiece`, `produccion_rutas`, `produccion_costeo_teorico`, `cuentas_por_pagar`, `saldos_favor`, `beneficiarios`, `cuentas_bancarias`, `ordenes_compra` |
 | Corrida | Un envío completo del robot: iniciar, lotes y cerrar (§4) | Tipo `completa`, `solicitud`, `historico` (solo `VENTAS`, §10.4) o `complemento` (solo `VENTAS`, §10.5) |
 | Lote | Hasta 1.000 filas de una sola parte | Numerados desde 1 en cada corrida |
 | Solicitud | Pedido de actualización de una app o del panel (§7) | Estados en §7.2 |
@@ -187,11 +187,14 @@ Cada fila en MySQL lleva además `empresa` (de la corrida) y `sincronizado_en` (
 | `grupos_clientes` | `OCRG` con `GroupType = 'C'` (canal) | `codigo` | `todo` |
 | `condiciones_pago` | `OCTG` | `codigo` | `todo` |
 | `municipios` | `@HBT_MUNICIPIO` | `codigo` | `todo` |
+| `cuentas_contables` | `OACT` (§16.1) | `codigo` | `todo` |
+| `centros_costo` | `OPRC` (§16.1) | `codigo` | `todo` |
+| `unidades_medida` | `OUOM` (§16.1) | `codigo` | `todo` |
 
 - **Cambios.** En modo `cambios` el robot trae las filas con `actualizado_en_sap >= desde`, donde `desde` lo da la API al tomar la solicitud (§7.3). Si `desde` es `null`, trae todo. Que se repita una fila ya enviada no hace daño: se actualiza por llave.
 - **`actualizado_en_sap`** une `UpdateDate` y `UpdateTS` (entero `HHMMSS`) en una hora con zona `-05:00`. Si `UpdateTS` es nulo, se toma `00:00:00`; si `UpdateDate` es nulo, se usa `CreateDate`.
 - **Direcciones y contactos.** Por cada socio enviado en la corrida llegan **todas** sus direcciones y contactos; los que tenía en MySQL y no llegaron quedan inactivos, aunque la parte vaya en modo `cambios`. No se envían direcciones ni contactos de un socio que no vino en la corrida.
-- **`activo`.** Socios y artículos: `false` si `validFor = 'N'` o `frozenFor = 'Y'`. Contactos: `Active = 'Y'`. Vendedores: `Active = 'Y'`. Catálogos sin bandera: `true`.
+- **`activo`.** Socios y artículos: `false` si `validFor = 'N'` o `frozenFor = 'Y'`. Contactos: `Active = 'Y'`. Vendedores: `Active = 'Y'`. Cuentas contables: `Frozen = 'N'`. Centros de costo: `Active = 'Y'`. Unidades de medida: `Locked = 'N'`. Catálogos sin bandera: `true`.
 
 ### 5.2 Columnas
 
@@ -210,6 +213,11 @@ Obligatorias en **negrita**. Montos, texto decimal; banderas, booleano.
 | `grupos_clientes` | **`codigo`** (`GroupCode`), **`nombre`** (`GroupName`), **`activo`** |
 | `condiciones_pago` | **`codigo`** (`GroupNum`), **`nombre`** (`PymntGroup`), `dias_extra` (`ExtraDays`), `meses_extra` (`ExtraMonth`), **`activo`** |
 | `municipios` | **`codigo`** (`Code`), **`nombre`** (`Name`), **`activo`** |
+| `cuentas_contables` | **`codigo`** (`AcctCode`), **`nombre`** (`AcctName`), `codigo_formato` (`FormatCode`), **`imputable`** (`Postable = 'Y'`: cuenta de detalle, no de título), `nivel` (`Levels`), `cuenta_padre` (`FatherNum`), **`activo`** |
+| `centros_costo` | **`codigo`** (`PrcCode`), **`nombre`** (`PrcName`), `dimension` (`DimCode`), `valido_desde` (`ValidFrom`), `valido_hasta` (`ValidTo`), **`activo`** |
+| `unidades_medida` | **`codigo`** (`UomCode`), **`nombre`** (`UomName`), `entry` (`UomEntry`), **`activo`** |
+
+`proveedores` lleva además, al final y después de `tipo_documento`, `bloqueado` y `correo_contacto` (§16.2). `clientes` no las lleva.
 
 `tipo_documento` (2026-12-03) es un cambio menor y compatible: va al final, después de `contacto_principal`, y es una excepción de transición de §4.2. Se despliega primero el servidor y después el robot: un robot que todavía no lo envía sigue funcionando y la columna queda `null` hasta su primera corrida con él. `tipo_documento` y `nit` son datos personales de las personas naturales (por ejemplo, los empleados, proveedores con `CardCode` que empieza por `EM`): ni el robot ni la API escriben sus valores en el log.
 
@@ -247,7 +255,8 @@ Tipos: `slp_code`, `total_plazos`, `no_plazo` y `dias`, enteros; las `fecha_*`, 
 | `MAESTROS` | `articulos` | `articulos`, `grupos_articulos`, `marcas` |
 | `MAESTROS` | `precios` | `precios` |
 | `MAESTROS` | `vendedores` | `vendedores` |
-| `MAESTROS` | `catalogos` | `grupos_clientes`, `condiciones_pago`, `municipios` |
+| `MAESTROS` | `catalogos` | `grupos_clientes`, `condiciones_pago`, `municipios`, `cuentas_contables`, `centros_costo`, `unidades_medida` |
+| `COMPRAS` | `null` | `ordenes_compra` (§16.3) |
 
 Cada solicitud es de una empresa (`SGX` o `SDC`). `PRODUCCION` solo se pide para `SGX`: una solicitud de `SDC` da 422 (§12). Una solicitud de `MAESTROS` completo de `SDC` se atiende sin `precios` en la corrida (§4.1); una solicitud de solo `precios` sí los necesita en `partes`, y el robot la falla si la empresa no tiene lista.
 
@@ -1067,3 +1076,63 @@ En `TESORERIA`, sin `desde` ni `hasta`, dos grupos en este orden: `beneficiarios
   - una cuenta cambiada agrega exactamente una fila de cambio (TB-07).
 - **`--comparar --conjunto TESORERIA`** cuadra en las dos empresas.
 - Antes del primer número real, el usuario hace sus pasos U2, U3, U5, U7 y U12 de `odd/tasks/tesoreria-beneficiarios.md`.
+
+## 16. Datos para Compras
+
+Para la app de Compras y Proveedores (oficina `compras`, contrato del centro `bases-compras`, ticket `20261218-compras-018`). Todo se guarda en `maestros_sap` (conexión `maestros`, sin base nueva ni variables de entorno nuevas), para que Compras necesite permiso en una sola base. Las dos empresas, `SGX` y `SDC`. Solo lectura de SAP: nada se escribe en SAP, no se lee `OCRB` ni datos de empleados.
+
+Es un cambio menor y compatible, con la excepción de transición de §4.2: se despliega primero el servidor y después el robot. Un robot que todavía no envía las partes o columnas nuevas sigue funcionando: las columnas quedan `null` y las partes vacías hasta su primera corrida con ellas.
+
+### 16.1 Catálogos: `cuentas_contables`, `centros_costo` y `unidades_medida`
+
+- Partes de MAESTROS (§5.1 y §5.2), siempre en modo `todo`, en la nocturna y en la solicitud `MAESTROS` | `catalogos` (§7.1). Siguen además en la carpeta `CONTABILIDAD` e `INVENTARIO` de cada domingo (plan §5; decisión del usuario, 2026-12-21).
+- Solo las columnas de §5.2. Nunca saldos ni movimientos de `OACT`.
+- Como los demás catálogos: nunca se borran filas; las que dejan de llegar en una corrida con la parte quedan con `activo = false`.
+- Vistas `v_cuentas_contables`, `v_centros_costo` y `v_unidades_medida`: `empresa`, las columnas de §5.2 en ese orden y `sincronizado_en`.
+- Por validar con `--catalogo` antes de la primera carga: que esas columnas existan con esos nombres en las dos empresas (hoy las consultas de la carpeta dicen «VALIDAR CON DATOS REALES»).
+
+### 16.2 Proveedores: `bloqueado` y `correo_contacto`
+
+- **`bloqueado`** (booleano): `frozenFor = 'Y'`. `activo` no cambia: sigue en `false` si `validFor = 'N'` o `frozenFor = 'Y'` (§5.1).
+- **`correo_contacto`** (texto): el `E_MailL` del contacto por defecto (`OCPR` con el mismo `CardCode` y `Name = CntctPrsn`); si hay varios contactos con ese nombre, el menor correo no vacío; `null` si no hay. Es la misma regla de TESORERIA (§15.3).
+- Van al final de `proveedores` y de `v_proveedores`, después de `tipo_documento`, y son opcionales en el encabezado del lote (§4.2). Las filas ya guardadas las tienen `null` hasta la siguiente corrida que traiga al proveedor; la nocturna completa las llena todas.
+- Ni el robot ni la API escriben correos en el log.
+- **Vista `v_proveedores_compras`**: `empresa`, `codigo`, `nombre`, `nit`, `tipo_documento`, `activo`, `bloqueado`, `correo` (`correo` de `proveedores` si no está vacío; si no, `correo_contacto`), `actualizado_en_sap` y `sincronizado_en`. Sin los socios cuyo `codigo` empieza por `EM` (empleados).
+
+### 16.3 COMPRAS: `ordenes_compra`
+
+Una fila por orden de compra (`OPOR`, solo el encabezado). Llave `doc_entry`, única por empresa.
+
+| Columna | Origen | Tipo |
+|---|---|---|
+| **`doc_entry`** | `DocEntry` | Entero |
+| **`numero_documento`** | `DocNum` | Entero |
+| **`fecha`** | `DocDate` | Fecha |
+| **`codigo_proveedor`** | `CardCode` | Texto |
+| **`estado`** | `DocStatus`: `abierto` (`O`) o `cerrado` (`C`) | Texto |
+| **`cancelada`** | `CANCELED <> 'N'` | Booleano |
+| `referencia_app` | Campo de usuario con el número de la compra en la app de Compras | Texto, hasta 50 |
+| **`actualizado_en_sap`** | `UpdateDate` y `UpdateTS`, como en §5.1 | Fecha y hora |
+
+- **`referencia_app`.** El campo todavía no existe en SAP: lo decide Compras con el usuario. Hasta entonces el robot pone en la expresión marcada `-- @referencia_app` `CAST(NULL AS NVARCHAR(50))`, y la columna llega `null`. Cuando exista, cambiar esa expresión es un PATCH de este contrato.
+- **Ventana.** Igual que PRODUCCION (§12.3): `DocDate` desde `ADD_DAYS(CURRENT_DATE, -6 - DAYOFMONTH(CURRENT_DATE))` hasta hoy, calculada en HANA antes y después de extraer y enviada como `ventana_desde`. La API acepta `ventana_desde` entre `2026-01-01` y mañana; si falta o queda fuera, 422, y una fila con `fecha` anterior a `ventana_desde` da 422. `fecha_corte` no aplica.
+- **Carga inicial.** Una vez, a mano, el robot corre `COMPRAS` de cada empresa con `ventana_desde` = `2026-11-01`.
+- **Cierre**, en una transacción: borra las filas de la empresa con `fecha` desde `ventana_desde` y escribe las recibidas, con `sincronizado_en`. Lo anterior a `ventana_desde` no se toca. Sin columna `activo` ni foto diaria.
+- **Puede llegar vacía.** Una ventana sin órdenes de compra es posible: un cierre con 0 filas vale y deja la ventana vacía.
+- **Corrida nocturna.** En la `completa` de las 02:00, para las dos empresas. `conteo_sap.ordenes_compra` es el `COUNT(*)` de la misma consulta, en la misma conexión; `activas_mysql`, las filas de la empresa con `fecha` desde `ventana_desde` después de aplicar.
+- **Solicitudes (§7.1).** `COMPRAS` | `null` | `ordenes_compra`, de `SGX` o `SDC`.
+- **Carpeta.** `COMPRAS\<EMP>\ordenes_compra\aaaa-mm-dd_hhmm.csv` dentro de `BASES_SAP_CSV_DIR`; se borran a los 90 días.
+- Vista `v_ordenes_compra`: `empresa`, las columnas de la tabla en ese orden y `sincronizado_en`.
+
+### 16.4 Permisos
+
+- Compras lee solo `v_proveedores_compras`, `v_cuentas_contables`, `v_centros_costo`, `v_unidades_medida` y `v_ordenes_compra`, con su propio usuario MySQL de solo lectura.
+- **GoDaddy** (decisión del usuario, 2026-12-21: «hazlo de una vez en donde está alojado»): cPanel da permisos por base, así que el usuario de Compras tiene `SELECT` sobre `maestros_sap` entera y también podría leer las demás vistas y tablas de MAESTROS, con datos personales de clientes y contactos. El usuario lo aceptó. Compras se compromete por contrato a leer solo las cinco vistas.
+- **VPS:** `compras_ro` con `GRANT SELECT` vista por vista, solo esas cinco. Nunca permiso sobre la base entera ni sobre las tablas.
+- Ningún permiso de Compras en `bases_sap`, `cartera_sap`, `ventas_sap` ni `tesoreria_sap`.
+
+### 16.5 Validación con SAP (antes de dar las vistas por buenas)
+
+- Catálogos: filas por empresa contra `COUNT(*)` de `OACT`, `OPRC` y `OUOM` el mismo día.
+- `ordenes_compra`: filas por mes de la carga inicial contra `COUNT(*)` de `OPOR` por `DocDate`.
+- `bloqueado` y `correo_contacto`: conteos de proveedores bloqueados y con correo de contacto contra el diagnóstico `correos_proveedores`.
