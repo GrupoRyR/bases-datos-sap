@@ -133,6 +133,21 @@ def test_purgar_corridas_borra_solo_corridas_viejas(tmp_path: Path):
         assert ruta.exists()
 
 
+def test_purgar_corridas_borra_las_ordenes_de_compra_viejas(tmp_path: Path):
+    # COMPRAS\<EMP>\ordenes_compra\ keeps 90 days like the other runs (contract §16.3).
+    raiz = tmp_path
+    vieja_sgx = _tocar(raiz / "COMPRAS" / "SGX" / "ordenes_compra" / "2026-07-27_0200.csv")
+    vieja_sdc = _tocar(raiz / "COMPRAS" / "SDC" / "ordenes_compra" / "2026-07-01_0200-2.csv")
+    limite = _tocar(raiz / "COMPRAS" / "SGX" / "ordenes_compra" / "2026-07-28_0200.csv")
+    nueva = _tocar(raiz / "COMPRAS" / "SDC" / "ordenes_compra" / "2026-10-25_0200.csv")
+
+    borrados = Carpeta(raiz).purgar_corridas(date(2026, 10, 26))
+
+    assert sorted(borrados) == sorted([vieja_sgx, vieja_sdc])
+    assert not vieja_sgx.exists() and not vieja_sdc.exists()
+    assert limite.exists() and nueva.exists()
+
+
 def test_purgar_corridas_sin_carpetas_no_falla(tmp_path: Path):
     assert Carpeta(tmp_path / "no-existe").purgar_corridas(date(2026, 10, 26)) == []
 

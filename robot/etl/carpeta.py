@@ -325,6 +325,7 @@ class Carpeta:
             *self.raiz.glob("MAESTROS/*/*"),
             *self.raiz.glob("CARTERA/*/cartera"),
             *self.raiz.glob("PRODUCCION/*/*"),
+            *self.raiz.glob("COMPRAS/*/*"),  # ordenes_compra, 90 days (contract §16.3)
             *(c for conjunto in CONJUNTOS_SIN_CARPETA_DE_PARTE for c in self.raiz.glob(f"{conjunto}/*")),
         ]
         borrados: list[Path] = []
