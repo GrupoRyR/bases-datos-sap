@@ -62,7 +62,8 @@ def test_resumen_con_filas_conteos_y_activos(escenario):
     partes = [*con_csv, "listas_precios", "cxp_por_cuenta", "cuentas_bancarias",
               "cuentas_bancarias_cifradas", "cuentas_empleados", "ventas_vs_reporte", "ciudad_envio",
               "ventas_vs_contabilidad", "series_pago_efectuado", "series_pago_efectuado_defecto", "bancos_propios",
-              "pais_origen", "unidades_d1", "correos_proveedores", "pagos_efectuados", "entregas_series",
+              "pais_origen", "unidades_d1", "correos_proveedores", "pagos_efectuados", "nit_proveedores",
+              "opor_campos", "entregas_series",
               "entregas_repetidas", "produccion_fechas", "produccion_fecha_real"]
     # PRODUCCION y las fechas de producción son solo de SGX (contrato §12): Derivados no las consulta.
     # Las series de las entregas de D1 son solo de SDC (orden 20261211-bases-sap-050).
@@ -2053,3 +2054,401 @@ def test_pagos_efectuados_en_sqlite_la_muestra_trae_los_3_mas_recientes_por_caso
 def test_pagos_efectuados_en_sqlite_sin_pagos_no_trae_filas():
     con, _ = _sqlite_pagos()
     assert con.execute(SQL_PAGOS.read_text(encoding="utf-8")).fetchall() == []
+
+
+# --- NIT de los proveedores y campos de las órdenes de compra (tarea BC-01 de bases-compras) ----
+# Cómo está escrito el NIT (OCRD.LicTradNum) de los proveedores y cuántos hay por U_HBT_TipDoc,
+# por grupo (EM o resto) y alcance (activos o todos); y si las órdenes de compra (OPOR) usan
+# U_SGX_IdPedidoApp y U_hbt_NumPedidoInterno. Solo conteos, en las dos empresas.
+
+NIT = "diagnostico/nit_proveedores"
+OPOR = "diagnostico/opor_campos"
+SQL_NIT = CONSULTAS / "nit_proveedores.sql"
+SQL_OPOR = CONSULTAS / "opor_campos.sql"
+COLUMNAS_NIT = ["seccion", "clave", "cantidad"]
+COLUMNAS_OPOR = ["ordenes", "id_pedido_app_lleno", "id_pedido_app_vacio", "pedido_interno_lleno",
+                 "pedido_interno_vacio"]
+CSV_NIT = [
+    "seccion;clave;cantidad",
+    "tipo_documento;EM|activos|CC;24", "tipo_documento;EM|activos|CE;1", "tipo_documento;EM|todos|CC;29",
+    "tipo_documento;EM|todos|CE;1", "tipo_documento;resto|activos|(vacio);2", "tipo_documento;resto|activos|CE;3",
+    "tipo_documento;resto|activos|NIT;90", "tipo_documento;resto|activos|PA;5",
+    "tipo_documento;resto|todos|(vacio);4", "tipo_documento;resto|todos|CE;3", "tipo_documento;resto|todos|NIT;106",
+    "tipo_documento;resto|todos|PA;7",
+    "patron_nit;EM|activos|solo_digitos;25", "patron_nit;EM|todos|solo_digitos;29", "patron_nit;EM|todos|vacio_o_na;1",
+    "patron_nit;resto|activos|digitos_guion_dv;80", "patron_nit;resto|activos|guion_no_ascii;2",
+    "patron_nit;resto|activos|letras_o_prefijo;6", "patron_nit;resto|activos|otra_puntuacion;3",
+    "patron_nit;resto|activos|solo_digitos;7", "patron_nit;resto|activos|vacio_o_na;2",
+    "patron_nit;resto|todos|digitos_guion_dv;92", "patron_nit;resto|todos|guion_no_ascii;2",
+    "patron_nit;resto|todos|letras_o_prefijo;9", "patron_nit;resto|todos|otra_puntuacion;5",
+    "patron_nit;resto|todos|solo_digitos;8", "patron_nit;resto|todos|vacio_o_na;4",
+    "patron_por_tipo;resto|activos|digitos_guion_dv|NIT;80", "patron_por_tipo;resto|activos|letras_o_prefijo|PA;5",
+    "patron_por_tipo;resto|todos|vacio_o_na|(vacio);4",
+]
+CONTEXTO_NIT = ("OCRD con CardType S; activos: ni validFor = 'N' ni frozenFor = 'Y'; solo conteos, el detalle "
+                "queda en el CSV")
+CONTEXTO_OPOR = "OPOR, todas las órdenes; solo conteos"
+
+
+def _linea_nit(empresa: str) -> str:
+    return (f"NIT de proveedores {empresa} ({CONTEXTO_NIT}): resto: activos=100, todos=120; EM: activos=25, "
+            "todos=30; patrón del NIT de resto activos: vacio_o_na=2, digitos_guion_dv=80, solo_digitos=7, "
+            "guion_no_ascii=2, letras_o_prefijo=6, otra_puntuacion=3; tipo de documento de resto activos: "
+            "(vacio)=2, CE=3, NIT=90, PA=5.")
+
+
+def test_nit_proveedores_y_opor_campos_en_las_dos_empresas_con_csv_resumen_y_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    _, fallos = _correr(e)
+    assert fallos == []
+    for empresa in ("SGX", "SDC"):
+        assert [x.tipo for x in e.hana.de(empresa, parte=NIT)] == ["todo"]
+        assert [x.tipo for x in e.hana.de(empresa, parte=OPOR)] == ["todo"]
+        base = e.csv_dir / "_DIAGNOSTICO" / empresa
+        nit = base / "nit_proveedores" / "2026-10-26_0200.csv"
+        assert nit.read_text(encoding="utf-8-sig").splitlines() == CSV_NIT
+        assert (base / "opor_campos" / "2026-10-26_0200.csv").read_text(encoding="utf-8-sig").splitlines() == [
+            ";".join(COLUMNAS_OPOR), "500;0;500;120;380"]
+        resumen = _resumen(e)
+        f = _fila(resumen, empresa, "nit_proveedores")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "30", "", "")
+        f = _fila(resumen, empresa, "opor_campos")
+        assert (f["conjunto"], f["filas"], f["conteo_sap"], f["error"]) == ("DIAGNOSTICO", "1", "", "")
+    assert _lineas_con(caplog, "NIT de proveedores") == [_linea_nit(empresa) for empresa in ("SGX", "SDC")]
+    assert _lineas_con(caplog, "Campos de órdenes de compra") == [
+        f"Campos de órdenes de compra {empresa} ({CONTEXTO_OPOR}): ordenes=500; U_SGX_IdPedidoApp: lleno=0, "
+        "vacio=500; U_hbt_NumPedidoInterno: lleno=120, vacio=380."
+        for empresa in ("SGX", "SDC")
+    ]
+    revisar_fases(e.linea)
+
+
+def test_nit_proveedores_sin_proveedores_escribe_el_csv_vacio_y_lo_dice(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][NIT] = []
+    _, fallos = _correr(e, ("SDC",))
+    assert fallos == []
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SDC" / "nit_proveedores" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == ["seccion;clave;cantidad"]
+    assert _lineas_con(caplog, "NIT de proveedores") == [f"NIT de proveedores SDC ({CONTEXTO_NIT}): sin proveedores."]
+
+
+@pytest.mark.parametrize("indice, columna, valor", [
+    (0, "cantidad", "no-es-numero"),
+    (0, "seccion", "otra"),
+    (0, "clave", "OTRO|activos|CC"),        # grupo que no es EM ni resto
+    (0, "clave", "EM|inactivos|CC"),        # alcance que no es activos ni todos
+    (0, "clave", "EM"),                     # sin alcance ni tipo
+    (0, "clave", None),
+    (12, "clave", "EM|activos|raro"),       # patrón que no es de PATRONES_NIT
+    (27, "clave", "resto|todos|raro|NIT"),
+])
+def test_nit_proveedores_inesperados_quedan_en_su_parte_y_lo_demas_sigue(escenario, caplog, indice, columna, valor):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SGX"][NIT][indice][columna] = valor
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX nit_proveedores")]
+    resumen = _resumen(e)
+    for parte in ("opor_campos", "pagos_efectuados", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "NIT de proveedores")
+    assert _lineas_con(caplog, "Campos de órdenes de compra SGX (")
+
+
+def test_nit_proveedores_que_falla_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SDC", NIT))
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC nit_proveedores")]
+    assert _fila(_resumen(e), "SDC", "nit_proveedores")["filas"] == ""
+    assert _fila(_resumen(e), "SDC", "opor_campos")["error"] == ""
+    assert not _lineas_con(caplog, "NIT de proveedores")
+
+
+def test_opor_campos_sin_un_campo_se_repite_con_null_y_lo_dice_el_log(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.campos_que_faltan[("SDC", OPOR)] = {"U_SGX_IdPedidoApp"}
+    _, fallos = _correr(e)
+    assert fallos == []
+    # SDC: la consulta tal cual falla y se repite sin el campo; SGX lo tiene y corre una vez.
+    sdc = e.hana.de("SDC", parte=OPOR)
+    assert len(sdc) == 2
+    assert '"U_SGX_IdPedidoApp"' in sdc[0].sql
+    assert '"U_SGX_IdPedidoApp"' not in _sin_comentarios(sdc[1].sql)
+    assert '"U_hbt_NumPedidoInterno"' in _sin_comentarios(sdc[1].sql)
+    assert len(e.hana.de("SGX", parte=OPOR)) == 1
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SDC" / "opor_campos" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [";".join(COLUMNAS_OPOR), "500;;;120;380"]
+    assert _fila(_resumen(e), "SDC", "opor_campos")["error"] == ""
+    assert [t for t in _lineas_con(caplog, "Campos de órdenes de compra") if f"({CONTEXTO_OPOR})" in t] == [
+        f"Campos de órdenes de compra SGX ({CONTEXTO_OPOR}): ordenes=500; U_SGX_IdPedidoApp: lleno=0, vacio=500; "
+        "U_hbt_NumPedidoInterno: lleno=120, vacio=380.",
+        f"Campos de órdenes de compra SDC ({CONTEXTO_OPOR}): ordenes=500; U_SGX_IdPedidoApp: no existe en la "
+        "empresa; U_hbt_NumPedidoInterno: lleno=120, vacio=380.",
+    ]
+    [aviso] = _lineas_con(caplog, "Campos de órdenes de compra SDC: no se pudo leer U_SGX_IdPedidoApp ")
+    assert "invalid column name" in aviso
+    revisar_fases(e.linea)
+
+
+@pytest.mark.parametrize("faltan, consultas_sdc, fila_csv, texto", [
+    ({"U_hbt_NumPedidoInterno"}, 3, "500;0;500;;",
+     "U_SGX_IdPedidoApp: lleno=0, vacio=500; U_hbt_NumPedidoInterno: no existe en la empresa."),
+    ({"U_SGX_IdPedidoApp", "U_hbt_NumPedidoInterno"}, 4, "500;;;;",
+     "U_SGX_IdPedidoApp: no existe en la empresa; U_hbt_NumPedidoInterno: no existe en la empresa."),
+])
+def test_opor_campos_prueba_sin_cada_campo_y_sin_los_dos(escenario, caplog, faltan, consultas_sdc, fila_csv, texto):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.campos_que_faltan[("SDC", OPOR)] = set(faltan)
+    _, fallos = _correr(e, ("SDC",))
+    assert fallos == []
+    assert len(e.hana.de("SDC", parte=OPOR)) == consultas_sdc
+    datos = e.csv_dir / "_DIAGNOSTICO" / "SDC" / "opor_campos" / "2026-10-26_0200.csv"
+    assert datos.read_text(encoding="utf-8-sig").splitlines() == [";".join(COLUMNAS_OPOR), fila_csv]
+    assert _lineas_con(caplog, f"Campos de órdenes de compra SDC ({CONTEXTO_OPOR}): ordenes=500; ") == [
+        f"Campos de órdenes de compra SDC ({CONTEXTO_OPOR}): ordenes=500; {texto}"]
+    [aviso] = _lineas_con(caplog, "Campos de órdenes de compra SDC: no se pudo leer ")
+    assert all(campo in aviso for campo in faltan)
+
+
+def test_opor_campos_que_falla_tambien_sin_los_campos_queda_en_su_parte(escenario, caplog):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.partes_que_fallan.add(("SGX", OPOR))
+    _, fallos = _correr(e, ("SGX",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SGX opor_campos")]
+    # Tal cual, sin cada campo y sin los dos.
+    assert len(e.hana.de("SGX", parte=OPOR)) == 4
+    resumen = _resumen(e)
+    assert _fila(resumen, "SGX", "opor_campos")["filas"] == ""
+    for parte in ("nit_proveedores", "pagos_efectuados", "produccion_fecha_real"):
+        assert _fila(resumen, "SGX", parte)["error"] == ""
+    assert not _lineas_con(caplog, "Campos de órdenes de compra")
+
+
+@pytest.mark.parametrize("columna, valor", [("ordenes", "no-es-numero"), ("pedido_interno_lleno", None)])
+def test_opor_campos_con_un_conteo_que_no_es_numero_queda_en_su_parte(escenario, caplog, columna, valor):
+    caplog.set_level(logging.INFO, logger="bases_sap")
+    e = escenario
+    e.hana.archivo["SDC"][OPOR][0][columna] = valor
+    _, fallos = _correr(e, ("SDC",))
+    assert [(etapa, texto.split(":")[0]) for etapa, texto in fallos] == [("DIAGNOSTICO", "SDC opor_campos")]
+    # Un dato malo no es un campo que falta: no se repite la consulta.
+    assert len(e.hana.de("SDC", parte=OPOR)) == 1
+    assert _fila(_resumen(e), "SDC", "nit_proveedores")["error"] == ""
+    assert not _lineas_con(caplog, "Campos de órdenes de compra")
+
+
+def test_nit_proveedores_solo_trae_conteos_y_clasifica_el_nit_dentro_de_hana():
+    texto = SQL_NIT.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON DATOS REALES" in encabezado
+    for nombre in ("LicTradNum", "U_HBT_TipDoc", "validFor", "frozenFor", "EM", "(vacio)",
+                   *diagnostico.SECCIONES_NIT, *diagnostico.PATRONES_NIT):
+        assert nombre in encabezado, nombre
+    codigo, afuera = _afuera(SQL_NIT)
+    assert _elementos(afuera) == ['X."seccion" AS "seccion"', 'X."clave" AS "clave"',
+                                  'COUNT(X."seccion") AS "cantidad"']
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    assert "?" not in texto and " WITH " not in codigo.upper()
+    # Solo estas columnas de OCRD, y ninguna de nombre, correo o teléfono.
+    assert set(re.findall(r'T0\."(\w+)"', codigo)) == {
+        "CardCode", "CardType", "validFor", "frozenFor", "U_HBT_TipDoc", "LicTradNum"}
+    for prohibida in ('"CardName"', '"CardFName"', '"E_Mail"', '"E_MailL"', '"Phone1"', '"Cellular"',
+                      '"U_HBT_MailRecep_FE"', '"OCPR"', '"OCRB"'):
+        assert prohibida not in codigo, prohibida
+    # CardCode y LicTradNum solo dentro de las expresiones que clasifican (CASE ... WHEN).
+    lineas = _lineas_sql(codigo)
+    assert [x for x in lineas if '"CardCode"' in x] == [
+        "CASE WHEN T0.\"CardCode\" LIKE 'EM%' THEN 'EM' ELSE 'resto' END AS \"grupo\","]
+    nit = [x for x in lineas if '"LicTradNum"' in x]
+    assert len(nit) == 6 and all(x.startswith(("WHEN ", "OR ")) for x in nit), nit
+    assert "T0.\"CardType\" = 'S'" in codigo
+    for valor in ("'EM'", "'resto'", "'todos'", "'activos'", "'(vacio)'",
+                  *(f"'{s}'" for s in diagnostico.SECCIONES_NIT), *(f"'{p}'" for p in diagnostico.PATRONES_NIT)):
+        assert valor in codigo, valor
+
+
+def test_opor_campos_solo_cuenta_y_marca_cada_campo():
+    texto = SQL_OPOR.read_text(encoding="utf-8")
+    encabezado = texto.split("SELECT")[0]
+    assert "VALIDAR CON EL CATÁLOGO" in encabezado
+    for nombre in ("U_SGX_IdPedidoApp", "U_hbt_NumPedidoInterno", "@opor_id_pedido_app", "@opor_pedido_interno"):
+        assert nombre in encabezado, nombre
+    codigo, afuera = _afuera(SQL_OPOR)
+    assert re.findall(r'\bAS\s+"([^"]+)"', afuera) == COLUMNAS_OPOR
+    assert all(x.startswith("COUNT(") for x in _elementos(afuera))
+    assert not re.search(r"SELECT\s+(\w+\s*\.\s*)?\*", codigo)
+    assert "?" not in texto
+    assert set(re.findall(r'T0\."(\w+)"', codigo)) == {"DocEntry", "U_SGX_IdPedidoApp", "U_hbt_NumPedidoInterno"}
+    assert re.search(r'FROM\s+"OPOR"\s+T0\s*$', codigo)
+    # Cada campo solo en sus dos columnas, marcadas con su marca.
+    for campo, marca in diagnostico.CAMPOS_OPOR.items():
+        marcadas = [x for x in texto.splitlines() if re.search(rf"--\s*@{marca}\b", x)]
+        assert len(marcadas) == 2, marca
+        assert [x for x in codigo.splitlines() if campo in x] == [_sin_comentarios(x) for x in marcadas]
+
+
+def test_sql_sin_campo_cambia_las_columnas_marcadas_por_null():
+    texto = SQL_OPOR.read_text(encoding="utf-8")
+    sin_id = diagnostico.sql_sin_campo(texto, "U_SGX_IdPedidoApp", "opor_id_pedido_app")
+    assert "U_SGX_IdPedidoApp" not in _sin_comentarios(sin_id)
+    assert "U_hbt_NumPedidoInterno" in _sin_comentarios(sin_id)
+    for etiqueta in ("id_pedido_app_lleno", "id_pedido_app_vacio"):
+        assert re.search(rf'^\s*NULL\s+AS\s+"{etiqueta}",\s*--\s*@opor_id_pedido_app\b', sin_id, re.M)
+    # Lo demás queda igual.
+    assert [x for x in sin_id.splitlines() if "@opor_id_pedido_app" not in x] == [
+        x for x in texto.splitlines() if "@opor_id_pedido_app" not in x]
+    # Y sql_sin_correo_fe es el mismo cambio con su campo y su marca.
+    correos = SQL_CORREOS.read_text(encoding="utf-8")
+    assert diagnostico.sql_sin_correo_fe(correos) == diagnostico.sql_sin_campo(
+        correos, "U_HBT_MailRecep_FE", "correo_fe")
+
+
+@pytest.mark.parametrize("sql", [
+    'SELECT COUNT(T0."DocEntry") AS "ordenes" FROM "OPOR" T0',
+    # Marcada, pero el campo también sale en otra línea sin la marca.
+    'SELECT\n    COUNT(T0."U_SGX_IdPedidoApp") AS "a",  -- @opor_id_pedido_app\n'
+    '    COUNT(T0."U_SGX_IdPedidoApp") AS "b"\nFROM "OPOR" T0',
+])
+def test_sql_sin_campo_falla_si_el_campo_no_va_solo_en_columnas_marcadas(sql):
+    with pytest.raises(ValueError):
+        diagnostico.sql_sin_campo(sql, "U_SGX_IdPedidoApp", "opor_id_pedido_app")
+
+
+def _regexp(patron: str, valor: str | None) -> bool | None:
+    """LIKE_REGEXPR de HANA en SQLite (X REGEXP Y llama regexp(Y, X)): busca el patrón en el
+    valor, con \\x{HHHH} de PCRE como el carácter Unicode."""
+    if valor is None:
+        return None
+    return re.search(re.sub(r"\\x\{([0-9A-Fa-f]+)\}", lambda m: chr(int(m.group(1), 16)), patron), valor) is not None
+
+
+def _sqlite_nit() -> sqlite3.Connection:
+    """Proveedores inventados: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    con.create_function("regexp", 2, _regexp)
+    con.execute('CREATE TABLE "DUMMY" ("DUMMY" TEXT)')
+    con.execute("INSERT INTO \"DUMMY\" VALUES ('X')")
+    con.execute('CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "validFor" TEXT, "frozenFor" TEXT, '
+                '"LicTradNum" TEXT, "U_HBT_TipDoc" TEXT, "CardName" TEXT)')
+    con.executemany('INSERT INTO "OCRD" VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        # CardCode, CardType, validFor, frozenFor, LicTradNum, U_HBT_TipDoc, CardName
+        ("PN000000001", "S", "Y", "N", "900000001-1", "NIT", "Uno"),          # digitos_guion_dv
+        ("PN000000002", "S", "Y", "N", "900000002", "NIT", "Dos"),            # solo_digitos
+        ("PN000000003", "S", "Y", "N", "900000003\u20104", "NIT", "Tres"),    # guion_no_ascii (U+2010)
+        ("PN000000004", "S", "Y", "N", "900000004\u22125", "CE", "Cuatro"),   # guion_no_ascii (U+2212)
+        ("PN000000005", "S", "Y", "N", "NIT900000005-6", "PA", "Cinco"),      # letras_o_prefijo: letras
+        ("PN000000006", "S", "Y", "N", "900.000.006-7", "NIT", "Seis"),       # letras_o_prefijo: puntos antes del -
+        ("PN000000007", "S", "Y", "N", "900000007 8", None, "Siete"),         # otra_puntuacion; tipo (vacio)
+        ("PN000000008", "S", "Y", "N", "900000008-12", "  ", "Ocho"),         # otra_puntuacion: dos dígitos al final
+        ("PN000000009", "S", "N", "N", " n/a ", "CE", "Nueve"),               # vacio_o_na; inactivo
+        ("PN000000010", "S", "Y", "Y", None, "PA", "Diez"),                   # vacio_o_na; congelado
+        ("PN000000011", "S", None, None, "   ", " CE ", "Once"),              # vacio_o_na; sin marcas: activo
+        ("PN000000012", "S", "Y", "N", "900000012-3 ", "NIT", "Doce"),        # otra_puntuacion: espacio al final
+        ("EM000000001", "S", "Y", "N", "1000000001", "CC", "Empleado uno"),   # EM activo
+        ("EM000000002", "S", "N", "N", "1000000002", "CC", "Empleado dos"),   # EM inactivo
+        ("CN000000001", "C", "Y", "N", "900000099-9", "NIT", "Cliente"),      # cliente: no cuenta
+    ])
+    return con
+
+
+def _correr_nit(con: sqlite3.Connection) -> list[tuple]:
+    return con.execute(SQL_NIT.read_text(encoding="utf-8").replace("LIKE_REGEXPR", "REGEXP")).fetchall()
+
+
+def test_nit_proveedores_en_sqlite_cuenta_cada_patron_tipo_grupo_y_alcance():
+    con = _sqlite_nit()
+    filas = _correr_nit(con)
+    por_seccion: dict[str, list[tuple[str, int]]] = {}
+    for seccion, clave, cantidad in filas:
+        por_seccion.setdefault(seccion, []).append((clave, cantidad))
+    assert list(por_seccion) == ["tipo_documento", "patron_nit", "patron_por_tipo"]
+    assert por_seccion["tipo_documento"] == [
+        ("EM|activos|CC", 1), ("EM|todos|CC", 2),
+        ("resto|activos|(vacio)", 2), ("resto|activos|CE", 2), ("resto|activos|NIT", 5), ("resto|activos|PA", 1),
+        ("resto|todos|(vacio)", 2), ("resto|todos|CE", 3), ("resto|todos|NIT", 5), ("resto|todos|PA", 2),
+    ]
+    assert por_seccion["patron_nit"] == [
+        ("EM|activos|solo_digitos", 1), ("EM|todos|solo_digitos", 2),
+        ("resto|activos|digitos_guion_dv", 1), ("resto|activos|guion_no_ascii", 2),
+        ("resto|activos|letras_o_prefijo", 2), ("resto|activos|otra_puntuacion", 3),
+        ("resto|activos|solo_digitos", 1), ("resto|activos|vacio_o_na", 1),
+        ("resto|todos|digitos_guion_dv", 1), ("resto|todos|guion_no_ascii", 2),
+        ("resto|todos|letras_o_prefijo", 2), ("resto|todos|otra_puntuacion", 3),
+        ("resto|todos|solo_digitos", 1), ("resto|todos|vacio_o_na", 3),
+    ]
+    assert por_seccion["patron_por_tipo"] == [
+        ("EM|activos|solo_digitos|CC", 1), ("EM|todos|solo_digitos|CC", 2),
+        ("resto|activos|digitos_guion_dv|NIT", 1), ("resto|activos|guion_no_ascii|CE", 1),
+        ("resto|activos|guion_no_ascii|NIT", 1), ("resto|activos|letras_o_prefijo|NIT", 1),
+        ("resto|activos|letras_o_prefijo|PA", 1), ("resto|activos|otra_puntuacion|(vacio)", 2),
+        ("resto|activos|otra_puntuacion|NIT", 1), ("resto|activos|solo_digitos|NIT", 1),
+        ("resto|activos|vacio_o_na|CE", 1),
+        ("resto|todos|digitos_guion_dv|NIT", 1), ("resto|todos|guion_no_ascii|CE", 1),
+        ("resto|todos|guion_no_ascii|NIT", 1), ("resto|todos|letras_o_prefijo|NIT", 1),
+        ("resto|todos|letras_o_prefijo|PA", 1), ("resto|todos|otra_puntuacion|(vacio)", 2),
+        ("resto|todos|otra_puntuacion|NIT", 1), ("resto|todos|solo_digitos|NIT", 1),
+        ("resto|todos|vacio_o_na|CE", 2), ("resto|todos|vacio_o_na|PA", 1),
+    ]
+    # Ningún código, nombre ni NIT sale de la consulta.
+    salida = " ".join(str(v) for f in filas for v in f)
+    for codigo, nombre, nit in con.execute('SELECT "CardCode", "CardName", "LicTradNum" FROM "OCRD"'):
+        assert codigo not in salida and nombre not in salida
+        assert not nit or not nit.strip() or nit.strip().upper() == "N/A" or nit not in salida
+    assert not re.search(r"\d{5}", salida)
+
+
+def test_nit_proveedores_en_sqlite_sin_proveedores_no_trae_filas():
+    con = _sqlite_nit()
+    con.execute("DELETE FROM \"OCRD\" WHERE \"CardType\" = 'S'")
+    assert _correr_nit(con) == []
+
+
+def _sqlite_opor(*, con_id: bool = True, con_interno: bool = True) -> sqlite3.Connection:
+    """Órdenes de compra inventadas: ningún valor viene de SAP."""
+    con = sqlite3.connect(":memory:")
+    columnas = ['"DocEntry" INTEGER', '"CardCode" TEXT']
+    if con_id:
+        columnas.append('"U_SGX_IdPedidoApp" INTEGER')
+    if con_interno:
+        columnas.append('"U_hbt_NumPedidoInterno" TEXT')
+    con.execute(f'CREATE TABLE "OPOR" ({", ".join(columnas)})')
+    ordenes = [
+        # DocEntry, CardCode, U_SGX_IdPedidoApp, U_hbt_NumPedidoInterno
+        (1, "PN000000001", 123456, "PI-000001"),  # los dos llenos
+        (2, "PN000000001", 0, ""),                # 0 y texto vacío: vacíos
+        (3, "PN000000002", None, "   "),          # NULL y espacios: vacíos
+        (4, "PN000000002", None, None),
+        (5, "PN000000003", 7, None),
+    ]
+    for orden in ordenes:
+        valores = [orden[0], orden[1]] + ([orden[2]] if con_id else []) + ([orden[3]] if con_interno else [])
+        con.execute(f'INSERT INTO "OPOR" VALUES ({", ".join("?" * len(valores))})', valores)
+    return con
+
+
+def test_opor_campos_en_sqlite_cuenta_llenos_y_vacios():
+    filas = _sqlite_opor().execute(SQL_OPOR.read_text(encoding="utf-8")).fetchall()
+    assert filas == [(5, 2, 3, 1, 4)]
+
+
+def test_opor_campos_en_sqlite_sin_un_campo_o_sin_los_dos_da_null():
+    texto = SQL_OPOR.read_text(encoding="utf-8")
+    sin_id = diagnostico.sql_sin_campo(texto, "U_SGX_IdPedidoApp", "opor_id_pedido_app")
+    assert _sqlite_opor(con_id=False).execute(sin_id).fetchall() == [(5, None, None, 1, 4)]
+    sin_los_dos = diagnostico.sql_sin_campo(sin_id, "U_hbt_NumPedidoInterno", "opor_pedido_interno")
+    assert _sqlite_opor(con_id=False, con_interno=False).execute(sin_los_dos).fetchall() == [
+        (5, None, None, None, None)]
+
+
+def test_opor_campos_en_sqlite_sin_ordenes_da_ceros():
+    con = _sqlite_opor()
+    con.execute('DELETE FROM "OPOR"')
+    assert con.execute(SQL_OPOR.read_text(encoding="utf-8")).fetchall() == [(0, 0, 0, 0, 0)]
