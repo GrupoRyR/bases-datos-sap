@@ -40,8 +40,8 @@ class Resultado:
     filas: dict[str, list[list[Any]]] = field(default_factory=dict)  # ya serializadas
     conteo_sap: dict[str, int] | None = None  # solo en una corrida completa o historico
     extraida_en: str = ""  # hora de Bogotá con zona, al terminar la última consulta
-    # Solo VENTAS y PRODUCCION: primer día de la ventana (AAAA-MM-DD), calculado por HANA
-    # (contrato §10.1 y §12).
+    # Solo VENTAS, PRODUCCION y COMPRAS: primer día de la ventana (AAAA-MM-DD), calculado por
+    # HANA (contrato §10.1, §12 y §16.3).
     # Si la extracción falla, queda el último que dio HANA: con él se abre y se falla la
     # corrida; sin él (la VPN o la conexión fallaron antes) la corrida no se puede abrir.
     ventana_desde: str | None = None
@@ -215,8 +215,8 @@ def _extraer_trabajo(conn: Any, empresa_cfg: EmpresaHana, r: Resultado, ahora: C
 
 
 def _extraer_en_ventana(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
-    """VENTAS y PRODUCCION: la ventana se pide a HANA antes y después de las consultas
-    (contrato §10.1 y §12).
+    """VENTAS, PRODUCCION y COMPRAS: la ventana se pide a HANA antes y después de las
+    consultas (contrato §10.1, §12 y §16.3).
 
     Si cambió (la extracción cruzó la medianoche del servidor HANA), se repite la
     extracción una vez; si vuelve a cambiar, el trabajo falla. El conteo de la
@@ -244,7 +244,8 @@ def _extraer_en_ventana(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> No
 
 
 def _extraer_con_ventana_fija(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
-    """Carga inicial de PRODUCCION e histórico de VENTAS: la ventana es la pedida, no la de HANA.
+    """Cargas iniciales de PRODUCCION y COMPRAS e histórico de VENTAS: la ventana es la pedida,
+    no la de HANA.
 
     Las consultas llevan esa fecha en vez de la expresión de la ventana
     (consultas.sql_desde_fecha) o, en el histórico, el rango hasta ventana_hasta
@@ -275,7 +276,7 @@ def _extraer_partes(conn: Any, empresa_cfg: EmpresaHana, r: Resultado) -> None:
     for nombre, modo in t.partes.items():
         parte = esquema.PARTES[nombre]
         sql = consultas.leer_parte(parte, empresa_cfg)
-        if t.ventana_fija and parte.columna_ventana:
+        if t.ventana_fija and parte.con_ventana:
             sql = _sql_con_ventana_fija(sql, t)
         if parte.conjunto == tesoreria.CONJUNTO:
             filas = _parte_de_tesoreria(conn, esquema_db, r, parte, sql, con_conteo)

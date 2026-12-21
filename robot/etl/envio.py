@@ -83,8 +83,8 @@ def _iniciar(api: ApiCliente, trabajo: Trabajo, extraida_en: str, ventana_desde:
         "extraida_en": extraida_en,
     }
     if trabajo.conjunto in esquema.CONJUNTOS_CON_VENTANA:
-        # Obligatoria en VENTAS y PRODUCCION, y solo la da HANA (contrato §10.1 y §12):
-        # sin ella no se abre.
+        # Obligatoria en VENTAS, PRODUCCION y COMPRAS, y solo la da HANA (contrato §10.1, §12
+        # y §16.3) o la carga inicial: sin ella no se abre.
         if not ventana_desde:
             raise FalloEnvio(
                 "VALIDACION",

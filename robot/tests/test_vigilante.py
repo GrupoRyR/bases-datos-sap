@@ -314,7 +314,7 @@ def test_sin_la_completa_buena_de_hoy_la_corre_una_vez(entorno, correos, previa)
     assert e.vpn.conexiones == 1
     assert sorted((c.conjunto, c.empresa) for c in e.servidor.corridas.values()) == sorted(
         (conjunto, empresa) for empresa in ("SGX", "SDC")
-        for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION")
+        for conjunto in ("MAESTROS", "CARTERA", "VENTAS", "PEDIDOS", "PRODUCCION", "COMPRAS")
         if empresa == "SGX" or conjunto != "PRODUCCION"
     )
     assert all(c.estado == "cerrada" for c in e.servidor.corridas.values())
@@ -328,7 +328,7 @@ def test_dos_vigilantes_seguidos_corren_una_sola_completa(entorno, correos):
     assert _vigilar(e) == 0
     assert _vigilar(e) == 0
     assert e.vpn.conexiones == 1
-    assert len(e.servidor.corridas) == 9
+    assert len(e.servidor.corridas) == 11
 
 
 def test_dentro_de_una_franja_espera_a_que_pase_y_luego_trabaja(entorno, correos):

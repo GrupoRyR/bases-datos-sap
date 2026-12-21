@@ -9,6 +9,7 @@ Estructura (plan §5):
     PEDIDOS\\<SGX|SDC>\\aaaa-mm-dd_hhmm.csv               una por corrida, 90 días
     PRODUCCION\\SGX\\<parte>\\aaaa-mm-dd_hhmm.csv           una por parte y corrida, 90 días
     CUENTAS_POR_PAGAR\\<SGX|SDC>\\aaaa-mm-dd_hhmm_<parte>.csv  una por parte y corrida, 90 días
+    COMPRAS\\<SGX|SDC>\\ordenes_compra\\aaaa-mm-dd_hhmm.csv  una por corrida, 90 días
     <CARPETA>\\<SGX|SDC>\\<TABLA>\\aaaa-mm-dd.csv         foto del archivo, 52 semanas
     <CARPETA>\\<SGX|SDC>\\<TABLA>\\aaaa-mm.csv            registro del archivo, no se borra
     _CATALOGO\\<SGX|SDC>\\<consulta>\\aaaa-mm-dd.csv      foto del catálogo, 52 semanas

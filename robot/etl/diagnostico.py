@@ -358,7 +358,7 @@ class Diagnostico:
                            f"({empresa_cfg.variable_lista_precios}).")
                 continue
             try:
-                if parte.columna_ventana:
+                if parte.con_ventana:
                     self._leer_en_ventana(conn, empresa_cfg, parte, p)
                 else:
                     self._leer_parte(conn, empresa_cfg, parte, p)

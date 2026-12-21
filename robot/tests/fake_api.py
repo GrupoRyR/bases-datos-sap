@@ -40,13 +40,15 @@ PARTES = {
         "produccion_despiece", "produccion_rutas", "produccion_costeo_teorico",
     ),
     "CUENTAS_POR_PAGAR": ("cuentas_por_pagar", "saldos_favor"),
+    "COMPRAS": ("ordenes_compra",),
 }
-# Contrato §14.3: partes todo que pueden cerrar sin filas.
-PUEDEN_LLEGAR_VACIAS = frozenset({"saldos_favor"})
+# Contrato §14.3 y §16.3: partes todo que pueden cerrar sin filas.
+PUEDEN_LLEGAR_VACIAS = frozenset({"saldos_favor", "ordenes_compra"})
 # Contrato §4.1, §6 y §14.3: conjuntos con fecha_corte; en los demás, 422.
 CONJUNTOS_CON_FECHA_CORTE = ("CARTERA", "CUENTAS_POR_PAGAR")
-# Contrato §10.1 y §12: conjuntos con ventana_desde y la columna que filtra cada parte.
-CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION")
+# Contrato §10.1, §12 y §16.3: conjuntos con ventana_desde y la columna que filtra cada parte.
+# ordenes_compra no tiene: una fila con fecha anterior a ventana_desde vale (§16.3).
+CONJUNTOS_CON_VENTANA = ("VENTAS", "PRODUCCION", "COMPRAS")
 COLUMNA_VENTANA = {
     "ventas": "fecha_contabilizacion",
     "produccion_terminado": "fecha", "produccion_carga_planta": "fecha", "produccion_costos": "fecha",
@@ -72,6 +74,7 @@ PARTES_POR_SOLICITUD = {
     ("PEDIDOS", None): {"pedidos"},
     ("PRODUCCION", None): set(PARTES["PRODUCCION"]),
     ("CUENTAS_POR_PAGAR", None): set(PARTES["CUENTAS_POR_PAGAR"]),
+    ("COMPRAS", None): {"ordenes_compra"},
     ("MAESTROS", None): set(PARTES["MAESTROS"]),
     ("MAESTROS", "clientes"): {"clientes", "direcciones", "contactos"},
     ("MAESTROS", "proveedores"): {"proveedores", "direcciones", "contactos"},
@@ -146,7 +149,7 @@ class Corrida:
     lotes: dict[int, Lote] = field(default_factory=dict)
     conteo_sap: dict[str, int] | None = None
     error: str | None = None
-    ventana_desde: str | None = None  # solo VENTAS (contrato §10.1)
+    ventana_desde: str | None = None  # solo VENTAS, PRODUCCION y COMPRAS (contrato §4.1)
     ventana_hasta: str | None = None  # solo una corrida historico (contrato §10.4)
 
     def filas(self, parte: str) -> list[dict[str, Any]]:
@@ -591,14 +594,14 @@ class ApiFalsa:
             raise _rechazo("fecha_corte va solo, y siempre, en CARTERA y CUENTAS_POR_PAGAR.", "fecha_corte")
         if not datos.get("extraida_en"):
             raise _rechazo("extraida_en es obligatorio.", "extraida_en")
-        # Contrato §4.1 y §12: ventana_desde va solo, y siempre, en VENTAS y PRODUCCION. El
-        # robot ni siquiera manda la llave en los demás conjuntos.
+        # Contrato §4.1, §12 y §16.3: ventana_desde va solo, y siempre, en VENTAS, PRODUCCION y
+        # COMPRAS. El robot ni siquiera manda la llave en los demás conjuntos.
         ventana_desde = datos.get("ventana_desde")
         if conjunto in CONJUNTOS_CON_VENTANA:
             if not isinstance(ventana_desde, str) or not _RE_FECHA.fullmatch(ventana_desde):
                 raise _rechazo(f"{conjunto} lleva ventana_desde AAAA-MM-DD.", "ventana_desde")
         elif "ventana_desde" in datos:
-            raise _rechazo("Solo VENTAS y PRODUCCION llevan ventana_desde.", "ventana_desde")
+            raise _rechazo("Solo VENTAS, PRODUCCION y COMPRAS llevan ventana_desde.", "ventana_desde")
         if conjunto == "PRODUCCION" and empresa != "SGX":
             raise _rechazo("PRODUCCION es solo de SGX.", "empresa")
         ventana_hasta = self._ventana_hasta(tipo, datos, ventana_desde)
