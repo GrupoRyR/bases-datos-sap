@@ -691,6 +691,24 @@ def test_preparar_filas_valor_invalido_dice_parte_y_fila():
     assert "marcas" in mensaje and "activo" in mensaje and "fila 3" in mensaje
 
 
+@pytest.mark.parametrize("tipo, valor", [
+    (esquema.ENTERO, "900000001-1"),
+    (esquema.MONTO, "proveedor@example.com"),
+    (esquema.CANTIDAD, "proveedor@example.com"),
+    (esquema.FECHA, "900000001-1"),
+    (esquema.HORA, "900000001-1"),
+    (esquema.BOOL, "proveedor@example.com"),
+])
+def test_valor_invalido_no_cita_el_valor(tipo: str, valor: str):
+    with pytest.raises(ValorInvalido) as error:
+        serializar(valor, tipo, "columna_x")
+    mensaje = str(error.value)
+    assert mensaje.startswith("columna columna_x: se esperaba")
+    assert valor not in mensaje and repr(valor) not in mensaje
+    # The type still helps TI tell a text from a number without the value.
+    assert mensaje.endswith(" (str)")
+
+
 def test_preparar_filas_llave_repetida():
     columnas = ["codigo_socio", "tipo", "nombre", "calle", "barrio", "ciudad",
                 "municipio_codigo", "departamento", "pais", "codigo_postal"]

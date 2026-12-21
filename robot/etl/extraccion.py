@@ -139,7 +139,7 @@ def mensaje_seguro(exc: BaseException) -> str:
         m = _RE_LLAVES.match(str(exc))
         return m.group(1) if m else "Hay llaves repetidas."
     if isinstance(exc, esquema.ValorInvalido):
-        # serializar() termina el mensaje con " (tipo valor)": se quita el valor.
+        # serializar() termina el mensaje con " (tipo)", sin el valor; aquí se quita también el tipo.
         return str(exc).split(" (", 1)[0]
     if isinstance(exc, hana.HanaError):
         return _hana_seguro(str(exc).strip())
