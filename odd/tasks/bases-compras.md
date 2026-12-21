@@ -1,0 +1,66 @@
+# Contract bases-compras: SAP master data and purchase orders for Compras
+
+## Objective
+
+Give the Compras y Proveedores app (office `compras`) read-only SAP data from the central store, with no robot of its own: suppliers, chart of accounts, cost centers, units of measure and purchase orders. Request: hub ticket `buzon/bases-sap/20261218-compras-018.md`, accepted by the user on 2026-12-21 («Sí, acéptalo y estúdialo»). Compras is still in its study stage (no code); it needs this before its phase F1.
+
+## Scope and constraints
+
+- Read only. Nothing is written to SAP. No bank accounts (`OCRB`), no employee data, no real data in tests or in the repo.
+- Companies: SGX and SDC. The robot already reads both companies for MAESTROS, so SDC adds no work.
+- `OACT`, `OPRC` and `OUOM` are archive-only today (plan §5: CSV only, never MySQL). Moving them to MySQL changes the plan and needs the **user's yes** (decision D1).
+- Contract changes (`docs/contrato-robot.md`) are reviewed and approved by the coordinator. The hub contract `bases-compras` is published with the user's yes.
+- New view columns go at the end, in new migrations. The views are stable for consumers.
+- On GoDaddy, MySQL permissions are per database, not per view: a Compras user on `maestros_sap` would also see clients and contacts (personal data, Ley 1581). A per-view `GRANT` exists only on the VPS (decision D2).
+- Deploy order: server first, robot second (contract §4).
+
+## Findings (2026-12-21)
+
+- `v_proveedores` already has `codigo`, `nombre`, `nit` (`LicTradNum` as in SAP), `tipo_documento` (`U_HBT_TipDoc`), `correo` (`OCRD.E_Mail` only) and `activo`. `activo` joins `validFor = 'N'` and `frozenFor = 'Y'` into one flag; there is no separate blocked flag. It also carries the `EM…` employee partners and columns Compras does not need (phones, credit limit).
+- The default contact's email is not in `proveedores`. `robot/queries/tesoreria/beneficiarios.sql` already applies the rule "`E_Mail`, else the default contact's `E_MailL`" (join `OCPR` on `CardCode` and `Name = CntctPrsn`).
+- Archive queries already select the needed columns: `OACT` (`AcctCode`, `AcctName`, `FormatCode`, `Postable`, `Levels`, `FatherNum`, `Frozen`), `OPRC` (`PrcCode`, `PrcName`, `DimCode`, `ValidFrom`, `ValidTo`, `Active`), `OUOM` (`UomEntry`, `UomCode`, `UomName`, `Locked`). They still say "validate with real data".
+- Nothing reads `OPOR` today. `PEDIDOS` is customer orders (`ORDR`).
+- SAP user fields (catalog `_CATALOGO\SGX\campos_usuario\2026-12-20.csv`, metadata only): `OPOR` has 88 user fields. Segurex's own fields use the `SGX_` prefix (44 in all tables); `HBT_` belongs to the localization add-on. `U_SGX_IdPedidoApp` («ID Pedido App», numeric, size 6) and `U_hbt_NumPedidoInterno` («Pedido Interno», alphanumeric 30) already exist on `OPOR` and on every marketing document.
+- No diagnostic counts suppliers by `U_HBT_TipDoc` or checks the `LicTradNum` format.
+
+## Design (proposal)
+
+- **Suppliers:** add `bloqueado` (`frozenFor = 'Y'`) and `correo_contacto` (default contact's `E_MailL`, same rule as TESORERIA) at the end of `proveedores` and `v_proveedores`. `activo` keeps its meaning. A new slim view `v_proveedores_compras` exposes only `empresa`, `codigo`, `nombre`, `nit`, `tipo_documento`, `activo`, `bloqueado`, `correo` (`E_Mail`, else `correo_contacto`), `actualizado_en_sap` and `sincronizado_en`, without `EM…` partners.
+- **Catalogs (MAESTROS, full replacement per company, never deleted, missing rows inactive):**
+  - `cuentas_contables` → `v_cuentas_contables`: `codigo`, `codigo_formato`, `nombre`, `imputable` (`Postable = 'Y'`), `nivel`, `cuenta_padre`, `activo` (`Frozen = 'N'`).
+  - `centros_costo` → `v_centros_costo`: `codigo`, `nombre`, `dimension`, `valido_desde`, `valido_hasta`, `activo`.
+  - `unidades_medida` → `v_unidades_medida`: `entry`, `codigo`, `nombre`, `activo` (`Locked = 'N'`).
+  - Requested on demand with the existing `catalogos` scope.
+- **Purchase orders:** new dataset `COMPRAS` on the `cartera` connection (supplier side, next to CUENTAS_POR_PAGAR; no new database), part `ordenes_compra` → `v_ordenes_compra`: `doc_entry`, `doc_num`, `fecha`, `codigo_proveedor`, `estado` (`DocStatus`), `cancelada`, `referencia_app` (user field, `null` until it exists), `actualizado_en_sap`. Window by `UpdateDate` (exact window agreed with Datos y API), nightly and on demand.
+- **Access:** views in every environment; Compras' user `compras_ro` with `GRANT SELECT` per view on the VPS. No Compras user on GoDaddy unless the user decides otherwise (D2).
+- **Schedule:** the 02:00 run plus on-demand requests (`POST /api/v1/solicitudes`, app key created by the user, outside the blocked slots).
+
+## Decisions
+
+- D1 (user): move `OACT`, `OPRC` and `OUOM` from archive-only to MySQL (plan §5). Pending.
+- D2 (user): Compras' read access only on the VPS with per-view `GRANT` (recommended), or a database-wide user on GoDaddy before that. Pending.
+- D3 (user and Compras): purchase-order reference field. Reuse `U_SGX_IdPedidoApp` if it is unused on `OPOR` and 6 digits are enough, or create `U_SGX_<Name>` (alphanumeric). A SAP superuser creates it in Customization Tools › User-Defined Fields; Bases SAP never writes to SAP. Pending.
+- D4 (user): app key for Compras' on-demand requests. Pending, not needed before F1.
+
+## Tasks
+
+- [ ] BC-01 Diagnostic `nit_proveedores`: counts only, per company, by `U_HBT_TipDoc` and by `LicTradNum` pattern (ASCII hyphen with one check digit, digits only, non-ASCII dash, letters or prefix, empty or `N/A`), plus usage of `U_SGX_IdPedidoApp` and `U_hbt_NumPedidoInterno` on `OPOR` (filled or empty). Then the coordinator runs `--diagnostico` and answers Compras and the Gestor (P9). Route: Robot (delegated writer). Needs no decision.
+- [ ] BC-02 Contract `docs/contrato-robot.md`: supplier columns (§5), catalog parts, dataset `COMPRAS` (§1, §7.1, new §16). Plan §5 and dataset table after D1. Route: coordinator (docs).
+- [ ] BC-03 Server: migrations, `Part`/`Dataset`, apply and close rules, views, requests, Panel labels, schema tests. Route: Datos y API (delegated writer), then Panel labels.
+- [ ] BC-04 Robot: supplier columns, three catalog queries (validated with `--catalogo`), `OPOR` query, schema, nightly and request wiring, fakes and tests. Route: Robot (delegated writer).
+- [ ] BC-05 Hub contract `bases-compras` 0.1.0 (draft → published with the user's yes) and `contract_notice` to Compras. Route: coordinator.
+- [ ] BC-06 Access: `compras_ro` and per-view `GRANT` on the VPS when Bases moves. Route: coordinator with Integración, after D2.
+
+## Acceptance
+
+- Each view returns the documented columns for SGX and SDC, verified with fakes and with a read-only comparison against SAP after deploy.
+- No bank, employee or password data in any new query or view.
+- Compras acknowledges contract `bases-compras` with `ok`.
+
+## Checks
+
+- `composer lint`, `composer test`, robot `pytest`, CI green, and the deploy QA of `.github/workflows/deploy.yml`.
+
+## Progress
+
+- 2026-12-21: ticket 018 accepted; study done; this plan written. Waiting for D1 to D3 from the user. BC-01 can start now.
