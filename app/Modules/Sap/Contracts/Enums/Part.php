@@ -7,8 +7,9 @@ use App\Modules\Sap\Domain\Columns\PartColumns;
 
 /**
  * A logical table inside a dataset (docs/contrato-robot.md, sections 1, 5,
- * 6, 10, 11, 12 and 14). The value is the contract name, which is also the MySQL table;
- * apps read it through the view v_<value>.
+ * 6, 10, 11, 12, 14 and 16). The value is the contract name, which is also the MySQL table;
+ * apps read it through the view v_<value>. The order is the contract's
+ * (section 1): the MAESTROS totals list their parts in it (section 13.2).
  */
 enum Part: string
 {
@@ -24,6 +25,10 @@ enum Part: string
     case CustomerGroups = 'grupos_clientes';
     case PaymentTerms = 'condiciones_pago';
     case Municipalities = 'municipios';
+    // The MAESTROS catalogs of Compras (contract section 16.1).
+    case LedgerAccounts = 'cuentas_contables';
+    case CostCenters = 'centros_costo';
+    case UnitsOfMeasure = 'unidades_medida';
     case Receivables = 'cartera';
     case Sales = 'ventas';
     case Orders = 'pedidos';

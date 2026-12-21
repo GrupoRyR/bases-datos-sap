@@ -132,5 +132,7 @@ it('accepts the scopes of each dataset as the contract lists them', function () 
     expect(RequestScope::forDataset(Dataset::Cartera))->toBe([])
         ->and(RequestScope::forDataset(Dataset::Maestros))->toBe(RequestScope::cases())
         ->and(array_map(fn ($part) => $part->value, RequestScope::Customers->parts()))->toBe(['clientes', 'direcciones', 'contactos'])
-        ->and(array_map(fn ($part) => $part->value, RequestScope::Catalogs->parts()))->toBe(['grupos_clientes', 'condiciones_pago', 'municipios']);
+        ->and(array_map(fn ($part) => $part->value, RequestScope::Catalogs->parts()))->toBe([
+            'grupos_clientes', 'condiciones_pago', 'municipios', 'cuentas_contables', 'centros_costo', 'unidades_medida',
+        ]);
 });

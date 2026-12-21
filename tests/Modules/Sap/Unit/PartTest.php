@@ -7,7 +7,7 @@ use App\Modules\Sap\Domain\Columns\Column;
 use App\Modules\Sap\Domain\Columns\ColumnType;
 
 /*
-| The parts and columns of docs/contrato-robot.md (sections 1, 5, 6, 10, 11, 12 and 14).
+| The parts and columns of docs/contrato-robot.md (sections 1, 5, 6, 10, 11, 12, 14 and 16.1).
 | Any change here is a change of the contract: ask the user first.
 */
 
@@ -25,6 +25,7 @@ it('groups every part in exactly one dataset', function () {
         Part::Customers, Part::Suppliers, Part::Addresses, Part::Contacts, Part::Items,
         Part::ItemGroups, Part::Brands, Part::Prices, Part::SalesPeople,
         Part::CustomerGroups, Part::PaymentTerms, Part::Municipalities,
+        Part::LedgerAccounts, Part::CostCenters, Part::UnitsOfMeasure,
     ])->and(Part::forDataset(Dataset::Cartera))->toBe([Part::Receivables])
         ->and(Part::forDataset(Dataset::Ventas))->toBe([Part::Sales])
         ->and(Part::forDataset(Dataset::Pedidos))->toBe([Part::Orders])
@@ -64,7 +65,8 @@ it('replaces by date only the movement parts with a window', function () {
 it('uses the contract names for parts, tables and views', function () {
     expect(array_map(fn (Part $part): string => $part->value, Part::cases()))->toBe([
         'clientes', 'proveedores', 'direcciones', 'contactos', 'articulos', 'grupos_articulos',
-        'marcas', 'precios', 'vendedores', 'grupos_clientes', 'condiciones_pago', 'municipios', 'cartera', 'ventas',
+        'marcas', 'precios', 'vendedores', 'grupos_clientes', 'condiciones_pago', 'municipios',
+        'cuentas_contables', 'centros_costo', 'unidades_medida', 'cartera', 'ventas',
         'pedidos', 'produccion_terminado', 'produccion_carga_planta', 'produccion_costos', 'produccion_despiece',
         'produccion_rutas', 'produccion_costeo_teorico', 'cuentas_por_pagar', 'saldos_favor',
     ])->and(Part::Customers->table())->toBe('clientes')
@@ -74,7 +76,10 @@ it('uses the contract names for parts, tables and views', function () {
         ->and(Part::Orders->view())->toBe('v_pedidos')
         ->and(Part::ProductionCosts->view())->toBe('v_produccion_costos')
         ->and(Part::AccountsPayable->view())->toBe('v_cuentas_por_pagar')
-        ->and(Part::SupplierCredits->view())->toBe('v_saldos_favor');
+        ->and(Part::SupplierCredits->view())->toBe('v_saldos_favor')
+        ->and(Part::LedgerAccounts->view())->toBe('v_cuentas_contables')
+        ->and(Part::CostCenters->view())->toBe('v_centros_costo')
+        ->and(Part::UnitsOfMeasure->view())->toBe('v_unidades_medida');
 });
 
 it('keys each part as the contract says', function (Part $part, array $key) {
@@ -92,6 +97,10 @@ it('keys each part as the contract says', function (Part $part, array $key) {
     [Part::CustomerGroups, ['codigo']],
     [Part::PaymentTerms, ['codigo']],
     [Part::Municipalities, ['codigo']],
+    // The Compras catalogs (contract section 16.1).
+    [Part::LedgerAccounts, ['codigo']],
+    [Part::CostCenters, ['codigo']],
+    [Part::UnitsOfMeasure, ['codigo']],
     // CARTERA has no natural key: every close replaces the whole company.
     [Part::Receivables, []],
     [Part::Sales, ['tipo_objeto', 'doc_entry', 'linea']],
@@ -137,6 +146,9 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
     'precios' => [Part::Prices, ['articulo_codigo', 'lista_codigo', 'lista_nombre', 'precio', 'moneda', 'activo']],
     'vendedores' => [Part::SalesPeople, ['codigo', 'nombre', 'correo', 'celular', 'activo']],
     'condiciones_pago' => [Part::PaymentTerms, ['codigo', 'nombre', 'dias_extra', 'meses_extra', 'activo']],
+    'cuentas_contables' => [Part::LedgerAccounts, ['codigo', 'nombre', 'codigo_formato', 'imputable', 'nivel', 'cuenta_padre', 'activo']],
+    'centros_costo' => [Part::CostCenters, ['codigo', 'nombre', 'dimension', 'valido_desde', 'valido_hasta', 'activo']],
+    'unidades_medida' => [Part::UnitsOfMeasure, ['codigo', 'nombre', 'numero_interno', 'activo']],
     'cartera' => [Part::Receivables, [
         'codigo_sn', 'slp_code', 'email_asesor', 'nombre_sn', 'nit', 'grupo', 'municipio', 'cuenta_visible',
         'tipo_doc', 'documento', 'documento_base', 'referencia_1', 'no_referencia', 'asesor', 'total_plazos',
@@ -202,6 +214,9 @@ it('marks the key columns and the bold columns of the contract as required', fun
         ->and($required(Part::Addresses))->toBe(['codigo_socio', 'tipo', 'nombre'])
         ->and($required(Part::Contacts))->toBe(['contacto_id', 'codigo_socio', 'nombre', 'activo'])
         ->and($required(Part::Prices))->toBe(['articulo_codigo', 'lista_codigo', 'lista_nombre', 'activo'])
+        ->and($required(Part::LedgerAccounts))->toBe(['codigo', 'nombre', 'imputable', 'activo'])
+        ->and($required(Part::CostCenters))->toBe(['codigo', 'nombre', 'activo'])
+        ->and($required(Part::UnitsOfMeasure))->toBe(['codigo', 'nombre', 'numero_interno', 'activo'])
         ->and($required(Part::Receivables))->toBe(['codigo_sn', 'documento', 'fecha_vencimiento', 'dias', 'saldo'])
         ->and($required(Part::Sales))->toBe([
             'tipo_objeto', 'doc_entry', 'numero_documento', 'linea', 'clase_documento', 'estado_documento',
@@ -248,6 +263,30 @@ it('types the columns as the contract says', function () {
         ->and(Part::Contacts->columns()['contacto_id']->type)->toBe(ColumnType::Integer)
         ->and(Part::SalesPeople->columns()['codigo']->min)->toBe(0);
 });
+
+it('types the Compras catalogs as contract section 5.2 says', function (Part $part, array $types) {
+    expect(array_map(fn (Column $column): ColumnType => $column->type, $part->columns()))->toBe($types)
+        ->and($part->columns()['codigo']->length)->toBe(50)
+        ->and($part->dataset())->toBe(Dataset::Maestros)
+        ->and($part->tracksSapUpdates())->toBeFalse()
+        ->and($part->mayArriveEmpty())->toBeFalse()
+        ->and($part->windowColumn())->toBeNull()
+        ->and(array_filter($part->columns(), fn (Column $column): bool => $column->min !== null || $column->omittable))->toBe([]);
+})->with([
+    'cuentas_contables' => [Part::LedgerAccounts, [
+        'codigo' => ColumnType::Text, 'nombre' => ColumnType::Text, 'codigo_formato' => ColumnType::Text,
+        'imputable' => ColumnType::Boolean, 'nivel' => ColumnType::Integer, 'cuenta_padre' => ColumnType::Text,
+        'activo' => ColumnType::Boolean,
+    ]],
+    'centros_costo' => [Part::CostCenters, [
+        'codigo' => ColumnType::Text, 'nombre' => ColumnType::Text, 'dimension' => ColumnType::Integer,
+        'valido_desde' => ColumnType::Date, 'valido_hasta' => ColumnType::Date, 'activo' => ColumnType::Boolean,
+    ]],
+    'unidades_medida' => [Part::UnitsOfMeasure, [
+        'codigo' => ColumnType::Text, 'nombre' => ColumnType::Text, 'numero_interno' => ColumnType::Integer,
+        'activo' => ColumnType::Boolean,
+    ]],
+]);
 
 it('types the VENTAS columns as contract section 10 says', function () {
     $types = array_map(fn (Column $column): ColumnType => $column->type, Part::Sales->columns());
