@@ -40,7 +40,23 @@ SELECT
     T0."CntctPrsn"                                  AS "contacto_principal",
     -- Tipo de documento de la localización colombiana (UDF, NVARCHAR(50)); el
     -- número va en "nit". Dato personal de personas naturales: nunca va al log.
-    T0."U_HBT_TipDoc"                               AS "tipo_documento"
+    T0."U_HBT_TipDoc"                               AS "tipo_documento",
+    -- Contrato §16.2, al final y solo en proveedores (clientes no las lleva). bloqueado es
+    -- frozenFor = 'Y'; activo no cambia.
+    CASE WHEN T0."frozenFor" = 'Y' THEN 'Y' ELSE 'N' END AS "bloqueado",
+    -- El E_MailL del contacto por defecto (OCPR con el mismo CardCode y Name = CntctPrsn),
+    -- el mismo cruce de tesoreria/beneficiarios.sql, pero tal como llega de SAP: sin partir
+    -- por ; o , ni validar. Dato personal: nunca va al log.
+    C.CORREO                                        AS "correo_contacto"
 FROM "OCRD" T0
+-- Dos contactos con el mismo nombre duplicarían al proveedor: la subconsulta deja una fila por
+-- CardCode y Name, con el menor E_MailL no vacío (NULL si no hay ninguno). El alias CORREO va
+-- sin comillas para no confundirse con las columnas del contrato.
+LEFT JOIN (
+    SELECT P."CardCode", P."Name",
+           MIN(CASE WHEN LENGTH(TRIM(P."E_MailL")) > 0 THEN P."E_MailL" END) AS CORREO
+    FROM "OCPR" P
+    GROUP BY P."CardCode", P."Name"
+) C ON C."CardCode" = T0."CardCode" AND C."Name" = T0."CntctPrsn"
 WHERE T0."CardType" = 'S'
 ORDER BY T0."CardCode"

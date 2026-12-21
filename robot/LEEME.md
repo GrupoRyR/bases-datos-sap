@@ -77,6 +77,7 @@ Con lo que dejan en `_CATALOGO` y `_DIAGNOSTICO`, revisa lo que las consultas ma
 - [ ] `@HBT_MUNICIPIO` existe en Derivados y trae los municipios.
 - [ ] `CRD1.County` guarda el código del municipio.
 - [ ] `activo`: que `validFor = 'N'` o `frozenFor = 'Y'` marque de verdad a los socios y artículos inactivos.
+- [ ] Los catálogos de Compras (contrato §16.1, marcados `VALIDAR CON EL CATÁLOGO`): que las columnas de `queries\maestros\cuentas_contables.sql` (`OACT`), `centros_costo.sql` (`OPRC`) y `unidades_medida.sql` (`OUOM`) estén en `_CATALOGO\<empresa>\columnas` de las dos empresas con esos nombres.
 - [ ] La cartera de Derivados (cuentas 13050501 y 13051005) da las mismas cifras que el informe de cartera de SAP. Segurex usa 13050505, 13050510 y 13051005 (suma 3.629.899.418,80 en el informe de cartera por edades de SAP). La consulta es una sola (`queries\cartera\cartera.sql`) y el robot se queda con las cuentas de cada empresa.
 - [x] Las ventas de cada empresa (`_DIAGNOSTICO\<empresa>\ventas`) contra el informe de ventas de SAP, por mes de `fecha_contabilizacion`, y lo que la consulta marca como `VALIDAR CON DATOS REALES` (el campo `U_SGX_IdPedidoApp` en Segurex, el pedido, el costo y el precio de lista). El resumen muestra el `ventana_desde` que dio HANA. Comprobado por el coordinador el 2026-12-09: VENTAS es igual al «Análisis de ventas» de SAP al centavo en los 15 meses de 09/2025 a 11/2026, en las dos empresas.
 - [ ] Los pedidos de cada empresa (`_DIAGNOSTICO\<empresa>\pedidos`) contra el informe estándar de pedidos de cliente pendientes de SAP, sacado a la misma hora: líneas, pedidos y valor pendiente (`total_pendiente`), con los pedidos en otra moneda aparte. Y lo que la consulta marca como `VALIDAR CON DATOS REALES`: `U_SGX_IdPedidoApp` en `ORDR` y `U_GSP_FAMILIA` en `OITM` de Segurex, `LineTotal` y `GrssProfit` en pesos en un pedido en otra moneda, y `unitMsr` lleno en las dos empresas.
@@ -227,7 +228,7 @@ Corre en tres momentos:
 
 - **Solo lee.** En SAP solo corre `SELECT` (las mismas consultas de `robot\queries` que la nocturna y el histórico); nunca escribe en SAP, no abre ninguna corrida en la app y no escribe CSV. Lo único que guarda la app es el resultado de la comparación, que nunca se aplica a los datos.
 - **Qué compara**, con los valores tal como el robot los envía (el mismo signo de las notas crédito, los mismos redondeos por línea y el texto vacío como vacío):
-  - MAESTROS: por cada una de las doce partes, las filas activas que envía la nocturna (en direcciones, todas). Si la empresa no tiene lista de precios pública, `precios` va en 0, como la nocturna, que no la envía.
+  - MAESTROS: por cada una de las quince partes (también los catálogos de Compras), las filas activas que envía la nocturna (en direcciones, todas), sin sumas ni nulos. Si la empresa no tiene lista de precios pública, `precios` va en 0, como la nocturna, que no la envía.
   - CARTERA: la cartera actual, filas y suma de `saldo`.
   - VENTAS: de enero de 2025 a **ayer** (fecha de Bogotá), mes por mes: líneas, suma de `total` y de `cantidad`, y cuántas líneas tienen `kilos` y `codigo_envio` vacíos. Hasta ayer, y no hasta hoy, porque la app tiene lo que cargó la corrida de las 02:00: las ventas que SAP contabiliza durante el día saldrían como diferencias falsas. El mismo rango va a la consulta de SAP, a `/totales` y a `/comparaciones`.
   - CUENTAS_POR_PAGAR (contrato §14.5): un grupo por parte y cuenta, `cxp-<cuenta>` y `sf-<cuenta>` (por ejemplo `cxp-22050505`), con filas, suma de `saldo` y cuántas filas tienen `fecha_vencimiento` vacía. Va salvo que `BASES_SAP_CUENTAS_POR_PAGAR=false`, y siempre con `--conjunto CUENTAS_POR_PAGAR`.
@@ -260,6 +261,21 @@ Cada corrida de PEDIDOS (la nocturna o una solicitud) trae todas las líneas abi
 - `linea_articulo` es el grupo de artículos (`OITB`); `familia` es `U_GSP_FAMILIA`, solo en Segurex. En VENTAS, en cambio, `familia` es el grupo de artículos.
 - Nunca se envía vacía: si una empresa llega con 0 pedidos abiertos, la corrida falla y los pedidos anteriores se quedan.
 - La nocturna manda `conteo_sap.pedidos`, el `COUNT(*)` de la misma consulta en la misma conexión.
+
+## Compras
+
+Datos para la app de Compras y Proveedores (contrato §16), de las dos empresas:
+
+- **Catálogos de MAESTROS** (§16.1), siempre en modo `todo`, en la nocturna y en la solicitud `MAESTROS` | `catalogos` (que trae también `grupos_clientes`, `condiciones_pago` y `municipios`). Como los demás catálogos, nunca se borran filas: las que no llegan quedan inactivas.
+
+  | Parte | Origen | Columnas | `activo` |
+  |---|---|---|---|
+  | `cuentas_contables` | `OACT` (`queries\maestros\cuentas_contables.sql`) | `codigo` (`AcctCode`, texto), `nombre`, `codigo_formato` (`FormatCode`), `imputable` (`Postable = 'Y'`), `nivel` (`Levels`), `cuenta_padre` (`FatherNum`), `activo` | `Frozen = 'N'` |
+  | `centros_costo` | `OPRC` (`queries\maestros\centros_costo.sql`) | `codigo` (`PrcCode`, texto), `nombre`, `dimension` (`DimCode`), `valido_desde`, `valido_hasta`, `activo` | `Active = 'Y'` |
+  | `unidades_medida` | `OUOM` (`queries\maestros\unidades_medida.sql`) | `codigo` (`UomCode`, texto), `nombre`, `numero_interno` (`UomEntry`), `activo` | `Locked = 'N'` |
+
+  Nunca saldos ni movimientos de `OACT`. Siguen también en las fotos de cada domingo (`CONTABILIDAD` e `INVENTARIO`). En `--comparar` cuentan como las demás partes de MAESTROS: las filas activas, sin sumas ni nulos. Las tres consultas marcan sus columnas como `VALIDAR CON EL CATÁLOGO`: antes de la primera nocturna con ellas, el coordinador las confirma con `--catalogo`.
+- **Proveedores** (§16.2): `proveedores` lleva al final, después de `tipo_documento`, `bloqueado` (`frozenFor = 'Y'`; `activo` no cambia) y `correo_contacto`, el `E_MailL` del contacto por defecto (`OCPR` con el mismo `CardCode` y `Name` igual a `CntctPrsn`; si hay varios contactos con ese nombre, el menor correo no vacío), tal como llega de SAP: sin partir ni validar. `clientes` no las lleva. Ni el robot ni la app escriben correos en el log.
 
 ## Producción
 
@@ -466,7 +482,7 @@ Todo queda en `BASES_SAP_CSV_DIR` (UTF-8 con BOM, separador `;`):
 
 Cada CSV se escribe primero en un temporal que luego se renombra, así que nunca queda un archivo a medias. Un temporal con menos de un día no se toca, porque otra ejecución podría estar escribiéndolo. El log solo dice cuántos temporales se borraron.
 
-Las categorías del archivo (`AUDITORIA`, `CONTABILIDAD`, `USUARIOS_Y_PERMISOS`, `CONFIGURACION`, …) solo van a esta carpeta: nunca se envían a la app.
+Las categorías del archivo (`AUDITORIA`, `CONTABILIDAD`, `USUARIOS_Y_PERMISOS`, `CONFIGURACION`, …) solo van a esta carpeta: nunca se envían a la app. La única excepción son `OACT`, `OPRC` y `OUOM`, que además van a MAESTROS con sus propias consultas (ver «Compras»).
 
 Las tablas `@HBT_*` de `CONFIGURACION` se leen columna por columna y el robot salta las que parecen guardar credenciales, es decir, las que tienen `PASS`, `PWD`, `CLAVE`, `CONTRASE`, `TOKEN` o `SECRET` en el nombre, y las que tienen `KEY`, `APIKEY` o `PIN` como una parte entera del nombre (`U_PIN`, `U_API_KEY`, no `U_SHIPPING` ni `U_KEYWORD`). Cada columna saltada queda en el log.
 

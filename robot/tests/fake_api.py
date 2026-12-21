@@ -30,7 +30,7 @@ PARTES = {
     "MAESTROS": (
         "clientes", "proveedores", "direcciones", "contactos", "articulos",
         "grupos_articulos", "marcas", "precios", "vendedores", "grupos_clientes",
-        "condiciones_pago", "municipios",
+        "condiciones_pago", "municipios", "cuentas_contables", "centros_costo", "unidades_medida",
     ),
     "CARTERA": ("cartera",),
     "VENTAS": ("ventas",),
@@ -78,8 +78,14 @@ PARTES_POR_SOLICITUD = {
     ("MAESTROS", "articulos"): {"articulos", "grupos_articulos", "marcas"},
     ("MAESTROS", "precios"): {"precios"},
     ("MAESTROS", "vendedores"): {"vendedores"},
-    ("MAESTROS", "catalogos"): {"grupos_clientes", "condiciones_pago", "municipios"},
+    ("MAESTROS", "catalogos"): {
+        "grupos_clientes", "condiciones_pago", "municipios",
+        "cuentas_contables", "centros_costo", "unidades_medida",
+    },
 }
+# Contrato §4.1 y §16: excepción de transición, la completa de MAESTROS de las dos empresas puede
+# omitir los catálogos de Compras (un robot viejo no los envía).
+CATALOGOS_DE_TRANSICION = frozenset({"cuentas_contables", "centros_costo", "unidades_medida"})
 
 
 
@@ -561,8 +567,10 @@ class ApiFalsa:
                 raise _rechazo(f"Parte o modo inválido: {parte}.", f"partes.{parte}")
         # Contrato §4.1: Derivados no tiene lista de precios pública y puede omitir precios.
         omitibles = {"precios"} if (empresa, conjunto) == ("SDC", "MAESTROS") else set()
+        de_transicion = CATALOGOS_DE_TRANSICION if conjunto == "MAESTROS" else frozenset()
         if tipo in ("completa", *TIPOS_CON_RANGO) and (
-            not set(PARTES[conjunto]) - omitibles <= set(partes) or set(partes.values()) != {"todo"}
+            not set(PARTES[conjunto]) - omitibles - de_transicion <= set(partes)
+            or set(partes.values()) != {"todo"}
         ):
             raise _rechazo("Una corrida completa lleva todas las partes en modo todo.", "partes")
         if not isinstance(solicitudes, list):

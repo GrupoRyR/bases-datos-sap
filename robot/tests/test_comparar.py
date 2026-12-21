@@ -31,6 +31,7 @@ MAESTROS_ACTIVOS = {
     "clientes": 2, "proveedores": 1, "direcciones": 10, "contactos": 5, "articulos": 2,
     "grupos_articulos": 2, "marcas": 2, "precios": 2, "vendedores": 2, "grupos_clientes": 2,
     "condiciones_pago": 2, "municipios": 2,
+    "cuentas_contables": 2, "centros_costo": 2, "unidades_medida": 2,
 }
 
 
@@ -126,6 +127,24 @@ def test_maestros_un_grupo_por_parte_con_las_filas_activas(escenario):
     assert all(sumas == {} and nulos == {} for _, sumas, nulos in sap.values())
     # Precios keeps only the public list (2 of the 3 rows), as the full run sends it.
     assert sap["precios"][0] == 2
+
+
+def test_catalogos_de_compras_cuentan_solo_las_filas_activas(escenario):
+    # Contract §13.2 and §16.1: one key per catalog with its active rows, no sums or nulls.
+    e = escenario
+    e.hana.datos["SGX"]["cuentas_contables"] = [
+        fila("cuentas_contables", 1, codigo="1105050101"),
+        fila("cuentas_contables", 2, codigo="1105050102", activo="N"),  # frozen account
+        fila("cuentas_contables", 3, codigo="1105050103"),
+    ]
+    e.hana.datos["SGX"]["centros_costo"] = [fila("centros_costo", 1, activo="N")]
+    e.hana.datos["SGX"]["unidades_medida"] = [fila("unidades_medida", i) for i in (1, 2, 3, 4)]
+    comparaciones, fallos = _leer(e, ["SGX"])
+    assert fallos == []
+    sap = _sap(comparaciones, "MAESTROS", "SGX")
+    assert {p: sap[p] for p in ("cuentas_contables", "centros_costo", "unidades_medida")} == {
+        "cuentas_contables": (2, {}, {}), "centros_costo": (0, {}, {}), "unidades_medida": (4, {}, {}),
+    }
 
 
 def test_maestros_sin_lista_de_precios_da_precios_en_cero(escenario):
@@ -273,7 +292,7 @@ def test_mas_de_500_diferencias_envia_las_primeras_500(entorno, correos):
     fallos = comparar.comparar_con_api(e.cliente, [c], e.ahora)
     [enviada] = _comparaciones(e)
     assert enviada["cuadra"] is False and len(enviada["diferencias"]) == 500
-    assert len(c.diferencias) == 612  # the 600 only in SAP and the 12 parts only in MySQL
+    assert len(c.diferencias) == 615  # the 600 only in SAP and the 15 parts only in MySQL
     assert [etapa for etapa, _ in fallos] == ["COMPARAR"]
 
 
