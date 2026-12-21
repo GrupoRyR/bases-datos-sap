@@ -174,8 +174,51 @@ it('reads the Compras catalogs through their views without internal columns', fu
         ->and($unit['codigo'])->toBe('KG');
 });
 
+it('keeps one unit of measure per company and numero_interno, whatever its code', function () {
+    $units = DB::connection('maestros')->table('unidades_medida');
+    $unit = fn (string $company, string $code, int $entry): array => [...inventedRow(Part::UnitsOfMeasure, $company, $code), 'numero_interno' => $entry];
+
+    $units->insert([$unit('SDC', 'KG', 111), $unit('SDC', 'Kg', 261), $unit('SDC', 'KG', 262), $unit('SGX', 'KG', 111)]);
+
+    $unique = collect(Schema::connection('maestros')->getIndexes('unidades_medida'))
+        ->filter(fn (array $index): bool => $index['unique'] && ! $index['primary'])
+        ->map(fn (array $index): array => $index['columns'])
+        ->values()->all();
+
+    expect($units->count())->toBe(4)
+        ->and($unique)->toBe([['empresa', 'numero_interno']])
+        ->and(fn () => $units->insert($unit('SDC', 'UN', 111)))->toThrow(QueryException::class);
+});
+
+it('rolls the unidades_medida key back to the code and brings numero_interno again', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000028_key_unidades_medida_by_numero_interno.php');
+    $schema = Schema::connection('maestros');
+    $unique = fn (): array => collect($schema->getIndexes('unidades_medida'))
+        ->filter(fn (array $index): bool => $index['unique'] && ! $index['primary'])
+        ->map(fn (array $index): array => $index['columns'])
+        ->values()->all();
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $before = $unique();
+    $view = $schema->getColumnListing('v_unidades_medida');
+
+    DB::usingConnection('maestros', fn () => $migration->down());
+
+    expect($unique())->toBe([['empresa', 'codigo']]);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('maestros', fn () => $migration->up());
+
+    expect($unique())->toBe($before)
+        ->and($before)->toBe([['empresa', 'numero_interno']])
+        ->and($schema->getColumnListing('v_unidades_medida'))->toBe($view);
+});
+
 it('rolls the Compras catalog tables and views back and brings them up again', function () {
     $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000025_create_compras_catalog_tables.php');
+    // The newer key of unidades_medida (000028) goes first and comes back last.
+    $unitsKey = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000028_key_unidades_medida_by_numero_interno.php');
     $schema = Schema::connection('maestros');
     $names = ['cuentas_contables', 'centros_costo', 'unidades_medida', 'v_cuentas_contables', 'v_centros_costo', 'v_unidades_medida'];
 
@@ -183,13 +226,19 @@ it('rolls the Compras catalog tables and views back and brings them up again', f
     // so it runs here and not inside usingConnection.
     $before = array_map(fn (string $name): array => $schema->getColumnListing($name), $names);
 
-    DB::usingConnection('maestros', fn () => $migration->down());
+    DB::usingConnection('maestros', function () use ($migration, $unitsKey) {
+        $unitsKey->down();
+        $migration->down();
+    });
 
     expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->each->toBe([])
         ->and($schema->getColumnListing('municipios'))->not->toBe([]);
 
     // Leave the schema as the migrations left it: DDL commits on MySQL.
-    DB::usingConnection('maestros', fn () => $migration->up());
+    DB::usingConnection('maestros', function () use ($migration, $unitsKey) {
+        $migration->up();
+        $unitsKey->up();
+    });
 
     expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->toBe($before);
 });
