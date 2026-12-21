@@ -218,6 +218,21 @@ def test_valor_invalido_falla_sin_mostrar_el_valor(escenario):
     assert "SECRETO-SAP" not in r.error
 
 
+def test_valor_invalido_no_llega_al_log(escenario, caplog):
+    # robot.log keeps the part, row, column and reason, never the value: it can be an
+    # e-mail, a NIT or a document number.
+    e = escenario
+    e.hana.datos["SGX"]["clientes"][1]["grupo_codigo"] = "proveedor@example.com"
+    with caplog.at_level(logging.DEBUG, logger="bases_sap"):
+        [r] = _extraer(e, [trabajos_completos(["SGX"], HOY, [])[0]])
+    assert r.etapa == "VALIDACION"
+    [registro] = [x for x in caplog.records if x.levelno == logging.ERROR]
+    mensaje = registro.getMessage()
+    assert "clientes" in mensaje and "fila 2" in mensaje and "grupo_codigo" in mensaje
+    assert "se esperaba un entero" in mensaje
+    assert "proveedor@example.com" not in caplog.text
+
+
 def test_precios_trae_solo_la_lista_configurada_de_la_empresa(escenario):
     e = escenario
     e.cfg.hana.empresas["SDC"] = replace(e.cfg.hana.empresas["SDC"], lista_precios=2)

@@ -310,7 +310,7 @@ class _ValorQueFalla:
 @pytest.mark.parametrize("columna, valor, clase", [
     ("documento", _ValorQueFalla(), "ValueError"),
     ("correo_socio", _ValorQueFalla(), "ValueError"),
-    ("activo", f"quizas {SECRETO}", "ValorInvalido"),  # esquema.ValorInvalido quotes the value
+    ("activo", f"quizas {SECRETO}", "ValorInvalido"),  # the barrier holds even if a message quoted the value
 ])
 def test_la_barrera_no_deja_salir_ningun_valor(escenario, caplog, columna, valor, clase):
     e = escenario

@@ -606,8 +606,10 @@ def indices(columnas_hana: Sequence[str], columnas: Iterable[Columna]) -> list[i
 
 
 def _invalido(columna: str, valor: Any, que: str) -> ValorInvalido:
+    """The error names the column, the reason and the value's type, never the value: the
+    message reaches robot.log, and a value can be an e-mail, a NIT or a document number."""
     donde = f"columna {columna}: " if columna else ""
-    return ValorInvalido(f"{donde}{que} ({type(valor).__name__} {valor!r:.60})")
+    return ValorInvalido(f"{donde}{que} ({type(valor).__name__})")
 
 
 def _decimal(valor: Any, columna: str, que: str) -> Decimal:
