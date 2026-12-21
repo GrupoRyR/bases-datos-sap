@@ -127,6 +127,12 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
         'ciudad', 'limite_credito', 'socio_vinculado', 'activo', 'actualizado_en_sap', 'creado_en_sap',
         'contacto_principal', 'tipo_documento',
     ]],
+    'proveedores' => [Part::Suppliers, [
+        'codigo', 'nombre', 'nombre_extranjero', 'nit', 'grupo_codigo', 'vendedor_codigo',
+        'condicion_pago_codigo', 'lista_precios_codigo', 'telefono', 'telefono_2', 'celular', 'correo',
+        'ciudad', 'limite_credito', 'socio_vinculado', 'activo', 'actualizado_en_sap', 'creado_en_sap',
+        'contacto_principal', 'tipo_documento', 'bloqueado', 'correo_contacto',
+    ]],
     'direcciones' => [Part::Addresses, [
         'codigo_socio', 'tipo', 'nombre', 'calle', 'barrio', 'ciudad', 'municipio_codigo',
         'departamento', 'pais', 'codigo_postal',
@@ -199,8 +205,25 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
     'saldos_favor' => [Part::SupplierCredits, CXP_COLUMNS],
 ]);
 
-it('gives the suppliers the same columns as the customers', function () {
-    expect(Part::Suppliers->columns())->toEqual(Part::Customers->columns());
+it('gives the suppliers the columns of the customers plus bloqueado and correo_contacto at the end', function () {
+    $suppliers = Part::Suppliers->columns();
+
+    expect(array_slice($suppliers, 0, count(Part::Customers->columns())))->toEqual(Part::Customers->columns())
+        ->and(array_slice(array_keys($suppliers), -2))->toBe(['bloqueado', 'correo_contacto'])
+        ->and(Part::Customers->columns())->not->toHaveKeys(['bloqueado', 'correo_contacto']);
+});
+
+it('types bloqueado and correo_contacto of the suppliers as contract section 16.2 says', function () {
+    $columns = Part::Suppliers->columns();
+
+    expect($columns['bloqueado']->type)->toBe(ColumnType::Boolean)
+        ->and($columns['bloqueado']->required)->toBeFalse()
+        ->and($columns['bloqueado']->omittable)->toBeTrue()
+        ->and($columns['correo_contacto']->type)->toBe(ColumnType::Text)
+        ->and($columns['correo_contacto']->length)->toBe(255)
+        ->and($columns['correo_contacto']->required)->toBeFalse()
+        ->and($columns['correo_contacto']->omittable)->toBeTrue()
+        ->and($columns['correo_contacto']->values)->toBeNull();
 });
 
 it('gives saldos_favor the same columns as cuentas_por_pagar', function () {
@@ -211,6 +234,7 @@ it('marks the key columns and the bold columns of the contract as required', fun
     $required = fn (Part $part): array => array_keys(array_filter($part->columns(), fn (Column $column): bool => $column->required));
 
     expect($required(Part::Customers))->toBe(['codigo', 'nombre', 'activo', 'actualizado_en_sap'])
+        ->and($required(Part::Suppliers))->toBe(['codigo', 'nombre', 'activo', 'actualizado_en_sap'])
         ->and($required(Part::Addresses))->toBe(['codigo_socio', 'tipo', 'nombre'])
         ->and($required(Part::Contacts))->toBe(['contacto_id', 'codigo_socio', 'nombre', 'activo'])
         ->and($required(Part::Prices))->toBe(['articulo_codigo', 'lista_codigo', 'lista_nombre', 'activo'])
