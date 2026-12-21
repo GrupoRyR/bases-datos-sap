@@ -34,9 +34,11 @@ SOCIO = [
     "correo", "ciudad", "limite_credito", "socio_vinculado", "activo",
     "actualizado_en_sap", "creado_en_sap", "contacto_principal", "tipo_documento",
 ]
+# Contrato §16.2: proveedores lleva además, al final, bloqueado y correo_contacto; clientes no.
+PROVEEDORES = [*SOCIO, "bloqueado", "correo_contacto"]
 COLUMNAS = {
     "clientes": SOCIO,
-    "proveedores": SOCIO,
+    "proveedores": PROVEEDORES,
     "direcciones": [
         "codigo_socio", "tipo", "nombre", "calle", "barrio", "ciudad", "municipio_codigo",
         "departamento", "pais", "codigo_postal",
@@ -57,6 +59,12 @@ COLUMNAS = {
     "grupos_clientes": ["codigo", "nombre", "activo"],
     "condiciones_pago": ["codigo", "nombre", "dias_extra", "meses_extra", "activo"],
     "municipios": ["codigo", "nombre", "activo"],
+    # Contrato §5.2 y §16.1: los tres catálogos de Compras, en su orden.
+    "cuentas_contables": [
+        "codigo", "nombre", "codigo_formato", "imputable", "nivel", "cuenta_padre", "activo",
+    ],
+    "centros_costo": ["codigo", "nombre", "dimension", "valido_desde", "valido_hasta", "activo"],
+    "unidades_medida": ["codigo", "nombre", "numero_interno", "activo"],
     "cartera": [
         "codigo_sn", "slp_code", "email_asesor", "nombre_sn", "nit", "grupo", "municipio",
         "cuenta_visible", "tipo_doc", "documento", "documento_base", "referencia_1",
@@ -102,6 +110,9 @@ REQUERIDAS = {
     "grupos_clientes": {"codigo", "nombre", "activo"},
     "condiciones_pago": {"codigo", "nombre", "activo"},
     "municipios": {"codigo", "nombre", "activo"},
+    "cuentas_contables": {"codigo", "nombre", "imputable", "activo"},
+    "centros_costo": {"codigo", "nombre", "activo"},
+    "unidades_medida": {"codigo", "nombre", "numero_interno", "activo"},
     "cartera": {"codigo_sn", "documento", "fecha_vencimiento", "dias", "saldo"},
     "ventas": {
         "tipo_objeto", "doc_entry", "numero_documento", "linea", "clase_documento",
@@ -144,6 +155,9 @@ LLAVES = {
     "grupos_clientes": ("codigo",),
     "condiciones_pago": ("codigo",),
     "municipios": ("codigo",),
+    "cuentas_contables": ("codigo",),
+    "centros_costo": ("codigo",),
+    "unidades_medida": ("codigo",),
     "cartera": (),
     "ventas": ("tipo_objeto", "doc_entry", "linea"),
     "pedidos": ("doc_entry", "linea"),
@@ -160,6 +174,7 @@ MODOS = {
     "direcciones": "socio", "contactos": "socio",
     "grupos_articulos": "todo", "marcas": "todo", "precios": "todo", "vendedores": "todo",
     "grupos_clientes": "todo", "condiciones_pago": "todo", "municipios": "todo",
+    "cuentas_contables": "todo", "centros_costo": "todo", "unidades_medida": "todo",
     "cartera": "todo", "ventas": "todo", "pedidos": "todo",
     **{p: "todo" for p in PRODUCCION},
 }
@@ -257,7 +272,9 @@ def test_tipos_de_maestros():
     assert socio["actualizado_en_sap"] == HORA
     assert socio["creado_en_sap"] == FECHA
     assert socio["codigo"] == TEXTO and socio["socio_vinculado"] == TEXTO
-    assert _tipos("proveedores") == socio
+    proveedor = _tipos("proveedores")
+    assert {n: t for n, t in proveedor.items() if n in socio} == socio
+    assert (proveedor["bloqueado"], proveedor["correo_contacto"]) == (BOOL, TEXTO)
 
     articulo = _tipos("articulos")
     assert articulo["grupo_codigo"] == ENTERO and articulo["marca_codigo"] == ENTERO
@@ -277,6 +294,21 @@ def test_tipos_de_maestros():
     assert _tipos("condiciones_pago")["dias_extra"] == ENTERO
     assert _tipos("condiciones_pago")["meses_extra"] == ENTERO
     assert set(_tipos("direcciones").values()) == {TEXTO}
+
+
+def test_tipos_de_los_catalogos_de_compras():
+    # Contrato §5.2: los códigos son texto en los tres; numero_interno (UomEntry), entero.
+    assert _tipos("cuentas_contables") == {
+        "codigo": TEXTO, "nombre": TEXTO, "codigo_formato": TEXTO, "imputable": BOOL,
+        "nivel": ENTERO, "cuenta_padre": TEXTO, "activo": BOOL,
+    }
+    assert _tipos("centros_costo") == {
+        "codigo": TEXTO, "nombre": TEXTO, "dimension": ENTERO, "valido_desde": FECHA,
+        "valido_hasta": FECHA, "activo": BOOL,
+    }
+    assert _tipos("unidades_medida") == {
+        "codigo": TEXTO, "nombre": TEXTO, "numero_interno": ENTERO, "activo": BOOL,
+    }
 
 
 def test_tipos_de_cartera():
@@ -400,7 +432,10 @@ def test_partes_por_solicitud_segun_contrato_7_1():
         ("MAESTROS", "articulos"): ("articulos", "grupos_articulos", "marcas"),
         ("MAESTROS", "precios"): ("precios",),
         ("MAESTROS", "vendedores"): ("vendedores",),
-        ("MAESTROS", "catalogos"): ("grupos_clientes", "condiciones_pago", "municipios"),
+        ("MAESTROS", "catalogos"): (
+            "grupos_clientes", "condiciones_pago", "municipios",
+            "cuentas_contables", "centros_costo", "unidades_medida",
+        ),
     }
 
 

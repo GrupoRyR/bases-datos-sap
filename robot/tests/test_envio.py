@@ -108,7 +108,11 @@ def test_completa_escribe_los_csv_y_la_foto_de_cartera(escenario):
     assert filas[0] == esquema.PARTES["clientes"].nombres
     assert filas[0][-2:] == ["contacto_principal", "tipo_documento"]
     proveedores = _leer_csv(raiz / "MAESTROS" / "SGX" / "proveedores" / "2026-10-26_0200.csv")
-    assert proveedores[0][-1] == "tipo_documento"
+    # Contrato §16.2: proveedores lleva al final bloqueado y correo_contacto; clientes no.
+    assert proveedores[0][-3:] == ["tipo_documento", "bloqueado", "correo_contacto"]
+    for parte in ("cuentas_contables", "centros_costo", "unidades_medida"):
+        catalogo = _leer_csv(raiz / "MAESTROS" / "SGX" / parte / "2026-10-26_0200.csv")
+        assert catalogo[0] == esquema.PARTES[parte].nombres and len(catalogo) == 3
     contactos = _leer_csv(raiz / "MAESTROS" / "SGX" / "contactos" / "2026-10-26_0200.csv")
     assert contactos[0][-1] == "telefono_2"
     assert len(filas) == 4
@@ -279,7 +283,7 @@ def test_lotes_faltantes_se_reenvian_y_se_cierra(escenario):
     [r] = _resultados(e, [trabajos_completos(["SGX"], HOY, [])[0]])
     assert _enviar(e, [r]) == []
     lotes = e.servidor.peticiones_a("lote")
-    assert len(lotes) == 12 + 2
+    assert len(lotes) == 15 + 2  # one batch per MAESTROS part and the two resent
     reenviados = lotes[-2:]
     assert [p.datos["batch"] for p in reenviados] == [2, 3]
     assert [p.status for p in reenviados] == [200, 200]  # mismo cuerpo: duplicado

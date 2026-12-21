@@ -1,8 +1,8 @@
 """Partes del contrato, sus columnas y la conversión de valores (docs/contrato-robot.md).
 
 Este archivo replica §5 (MAESTROS), §6 (CARTERA), §10 (VENTAS), §11 (PEDIDOS),
-§12 (PRODUCCION), §14 (CUENTAS_POR_PAGAR), §15 (TESORERIA) y §7.1 (qué trae cada
-solicitud) del contrato. El contrato manda: si cambia, se cambia aquí también.
+§12 (PRODUCCION), §14 (CUENTAS_POR_PAGAR), §15 (TESORERIA), §16 (Compras) y §7.1 (qué
+trae cada solicitud) del contrato. El contrato manda: si cambia, se cambia aquí también.
 
 - En MAESTROS, PEDIDOS y PRODUCCION los alias del SQL ya son los nombres del contrato
   (`hana == nombre`).
@@ -102,6 +102,15 @@ _SOCIO = (
     _m("tipo_documento"),  # U_HBT_TipDoc, al final (§5.2)
 )
 
+# Contrato §16.2: proveedores lleva además, al final, bloqueado (frozenFor = 'Y') y el correo del
+# contacto por defecto tal como llega de SAP. clientes no las lleva. correo_contacto es un dato
+# personal: nunca va al log.
+_PROVEEDORES = (
+    *_SOCIO,
+    _m("bloqueado", BOOL),
+    _m("correo_contacto"),
+)
+
 _DIRECCIONES = (
     _m("codigo_socio", requerida=True),
     _m("tipo", requerida=True),
@@ -154,6 +163,22 @@ def _catalogo(tipo_codigo: str = ENTERO, *extra: Columna) -> tuple[Columna, ...]
         _m("activo", BOOL, requerida=True),
     )
 
+
+# Catálogos de Compras (contrato §5.2 y §16.1). Los códigos son texto en los tres.
+_CUENTAS_CONTABLES = _catalogo(
+    TEXTO,
+    _m("codigo_formato"),
+    _m("imputable", BOOL, requerida=True),
+    _m("nivel", ENTERO),
+    _m("cuenta_padre"),
+)
+_CENTROS_COSTO = _catalogo(
+    TEXTO,
+    _m("dimension", ENTERO),
+    _m("valido_desde", FECHA),
+    _m("valido_hasta", FECHA),
+)
+_UNIDADES_MEDIDA = _catalogo(TEXTO, _m("numero_interno", ENTERO, requerida=True))
 
 _PRECIOS = (
     _m("articulo_codigo", requerida=True),
@@ -483,7 +508,7 @@ PARTES: dict[str, Parte] = {
     parte.nombre: parte
     for parte in (
         _maestro("clientes", _SOCIO, modo="cambios", incremental=True),
-        _maestro("proveedores", _SOCIO, modo="cambios", incremental=True),
+        _maestro("proveedores", _PROVEEDORES, modo="cambios", incremental=True),
         _maestro("direcciones", _DIRECCIONES, ("codigo_socio", "tipo", "nombre"), "socio"),
         _maestro("contactos", _CONTACTOS, ("contacto_id",), "socio"),
         _maestro("articulos", _ARTICULOS, modo="cambios", incremental=True),
@@ -495,6 +520,11 @@ PARTES: dict[str, Parte] = {
         _maestro("condiciones_pago", _catalogo(
             ENTERO, _m("dias_extra", ENTERO), _m("meses_extra", ENTERO))),
         _maestro("municipios", _catalogo(TEXTO)),
+        # Para la app de Compras (contrato §16.1): siempre en modo todo, en la nocturna y en la
+        # solicitud de catalogos.
+        _maestro("cuentas_contables", _CUENTAS_CONTABLES),
+        _maestro("centros_costo", _CENTROS_COSTO),
+        _maestro("unidades_medida", _UNIDADES_MEDIDA),
         Parte("cartera", "CARTERA", "cartera/cartera.sql", _CARTERA, (), "todo", False),
         Parte("ventas", "VENTAS", "ventas/ventas.sql", _VENTAS,
               ("tipo_objeto", "doc_entry", "linea"), "todo", False, "fecha_contabilizacion"),
@@ -562,7 +592,10 @@ PARTES_POR_SOLICITUD: dict[tuple[str, str | None], tuple[str, ...]] = {
     ("MAESTROS", "articulos"): ("articulos", "grupos_articulos", "marcas"),
     ("MAESTROS", "precios"): ("precios",),
     ("MAESTROS", "vendedores"): ("vendedores",),
-    ("MAESTROS", "catalogos"): ("grupos_clientes", "condiciones_pago", "municipios"),
+    ("MAESTROS", "catalogos"): (
+        "grupos_clientes", "condiciones_pago", "municipios",
+        "cuentas_contables", "centros_costo", "unidades_medida",
+    ),
 }
 
 

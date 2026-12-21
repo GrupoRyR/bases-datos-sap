@@ -10,9 +10,10 @@ Los totales de SAP salen de las mismas consultas y la misma conversión del env�
 (extraccion.extraer_resultados y esquema.serializar), así que el signo de las notas crédito,
 los kilos nulos de Segurex, el redondeo por línea y el texto vacío como null son los mismos
 que guardó la app:
-- MAESTROS: un grupo por parte (las doce, en el orden de §1) con las filas que la completa
-  envía con `activo = true`; en una parte sin columna `activo` (direcciones), todas. Una
-  empresa sin lista de precios pública no envía precios: su grupo va en 0.
+- MAESTROS: un grupo por parte (las quince, en el orden de §1, también los catálogos de Compras
+  de §16.1) con las filas que la completa envía con `activo = true`; en una parte sin columna
+  `activo` (direcciones), todas. Una empresa sin lista de precios pública no envía precios: su
+  grupo va en 0.
 - CARTERA: un grupo `actual` con las filas de la cartera y la suma de `saldo`.
 - VENTAS: de 2025-01-01 a ayer (fecha de Bogotá), mes por mes con el filtro del histórico
   (consultas.sql_rango); un grupo por mes con líneas: filas, `sumas.total`, `sumas.cantidad`,

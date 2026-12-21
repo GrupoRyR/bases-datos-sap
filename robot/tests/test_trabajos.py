@@ -55,6 +55,31 @@ def test_solicitud_de_pedidos_es_una_corrida_de_pedidos_de_su_empresa():
     )
 
 
+CATALOGOS_COMPRAS = ("cuentas_contables", "centros_costo", "unidades_medida")
+
+
+@pytest.mark.parametrize("empresa", ["SGX", "SDC"])
+def test_solicitud_de_catalogos_trae_tambien_los_de_compras_en_modo_todo(empresa: str):
+    # Contrato §7.1 y §16.1: MAESTROS | catalogos trae los seis catálogos.
+    [t] = trabajos_de_solicitudes([_sol(30, empresa=empresa, parte="catalogos")], HOY)
+    assert t == Trabajo(
+        empresa=empresa, conjunto="MAESTROS", tipo="solicitud",
+        partes={p: "todo" for p in ("grupos_clientes", "condiciones_pago", "municipios", *CATALOGOS_COMPRAS)},
+        desde={}, solicitudes=[30], fecha_corte=None,
+    )
+
+
+def test_la_completa_de_maestros_de_las_dos_empresas_lleva_los_catalogos_de_compras():
+    # Contrato §16.1: van en la nocturna, en modo todo, después de municipios (orden de §1).
+    maestros = [t for t in trabajos_completos(["SGX", "SDC"], HOY, [], frozenset({"SDC"}))
+                if t.conjunto == "MAESTROS"]
+    assert [t.empresa for t in maestros] == ["SGX", "SDC"]
+    for t in maestros:
+        partes = list(t.partes)
+        assert partes[partes.index("municipios") + 1:] == list(CATALOGOS_COMPRAS)
+        assert {t.partes[p] for p in CATALOGOS_COMPRAS} == {"todo"}
+
+
 def test_solicitud_de_produccion_trae_las_seis_partes_de_segurex():
     # Contrato §7.1 y §12: PRODUCCION | null | las seis partes, solo de SGX.
     [t] = trabajos_de_solicitudes([_sol(17, conjunto="PRODUCCION")], HOY)

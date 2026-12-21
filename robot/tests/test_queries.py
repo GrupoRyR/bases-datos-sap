@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import sqlite3
 from datetime import date, timedelta
@@ -79,7 +80,9 @@ def test_alias_de_maestros_son_las_columnas_del_contrato(ruta: Path):
 
 @pytest.mark.parametrize("parte, nuevas", [
     ("clientes", [('T0."CntctPrsn"', "contacto_principal"), ('T0."U_HBT_TipDoc"', "tipo_documento")]),
-    ("proveedores", [('T0."CntctPrsn"', "contacto_principal"), ('T0."U_HBT_TipDoc"', "tipo_documento")]),
+    ("proveedores", [('T0."CntctPrsn"', "contacto_principal"), ('T0."U_HBT_TipDoc"', "tipo_documento"),
+                     ("""CASE WHEN T0."frozenFor" = 'Y' THEN 'Y' ELSE 'N' END""", "bloqueado"),
+                     ("C.CORREO", "correo_contacto")]),
     ("contactos", [('T0."Tel2"', "telefono_2")]),
 ])
 def test_columnas_nuevas_de_maestros_van_al_final(parte, nuevas):
@@ -107,6 +110,139 @@ def test_precios_trae_todas_las_listas_y_no_filtra_por_nombre():
     sql = _sin_comentarios(_texto(QUERIES / "maestros" / "precios.sql"))
     assert "WHERE" not in sql.upper()
     assert "ListName" in sql  # solo como columna lista_nombre
+
+
+# --- Compras (contrato §16.1 y §16.2): catálogos y columnas nuevas de proveedores ---------
+
+VALIDAR_CATALOGO = "VALIDAR CON EL CATÁLOGO"
+# Tabla y columnas de SAP que lee cada catálogo de Compras: solo las de §5.2, nunca saldos.
+CATALOGOS_COMPRAS = {
+    "cuentas_contables": ("OACT", {"AcctCode", "AcctName", "FormatCode", "Postable", "Levels",
+                                   "FatherNum", "Frozen"}),
+    "centros_costo": ("OPRC", {"PrcCode", "PrcName", "DimCode", "ValidFrom", "ValidTo", "Active"}),
+    "unidades_medida": ("OUOM", {"UomCode", "UomName", "UomEntry", "Locked"}),
+}
+
+
+def test_proveedores_lleva_bloqueado_y_correo_contacto_al_final_y_clientes_no():
+    # Contrato §5.2 y §16.2: después de tipo_documento, en ese orden; clientes no las lleva.
+    proveedores = _alias(_texto(QUERIES / "maestros" / "proveedores.sql"))
+    assert proveedores[-3:] == ["tipo_documento", "bloqueado", "correo_contacto"]
+    clientes = _alias(_texto(QUERIES / "maestros" / "clientes.sql"))
+    assert clientes[-1] == "tipo_documento"
+    assert not {"bloqueado", "correo_contacto"} & set(clientes)
+    assert "OCPR" not in _sin_comentarios(_texto(QUERIES / "maestros" / "clientes.sql"))
+
+
+@pytest.mark.parametrize("parte", list(CATALOGOS_COMPRAS))
+def test_catalogos_de_compras_leen_solo_las_columnas_del_contrato(parte: str):
+    tabla, columnas = CATALOGOS_COMPRAS[parte]
+    sql = _texto(QUERIES / "maestros" / f"{parte}.sql")
+    assert set(_columnas(sql)) == columnas
+    assert re.findall(r'FROM\s+"(\w+)"', _sin_comentarios(sql)) == [tabla]
+    assert "WITH" not in _sin_comentarios(sql).upper().split()
+    # Las columnas sin confirmar las valida el coordinador con --catalogo (contrato §16.1).
+    assert VALIDAR_CATALOGO in sql
+
+
+def _sqlite_con_socios() -> sqlite3.Connection:
+    """OCRD y OCPR en SQLite, con las funciones de HANA que usa la consulta de socios."""
+    con = sqlite3.connect(":memory:")
+    con.create_function("ADD_SECONDS", 2, lambda momento, segundos: momento)
+    con.create_function("FLOOR", 1, math.floor)
+    con.create_function("MOD", 2, lambda a, b: a % b)
+    con.executescript("""
+        CREATE TABLE "OCRD" ("CardCode" TEXT, "CardType" TEXT, "CardName" TEXT, "CardFName" TEXT,
+            "LicTradNum" TEXT, "GroupCode" INT, "SlpCode" INT, "GroupNum" INT, "ListNum" INT,
+            "Phone1" TEXT, "Phone2" TEXT, "Cellular" TEXT, "E_Mail" TEXT, "City" TEXT,
+            "CreditLine" REAL, "ConnBP" TEXT, "validFor" TEXT, "frozenFor" TEXT, "UpdateDate" TEXT,
+            "UpdateTS" INT, "CreateDate" TEXT, "CntctPrsn" TEXT, "U_HBT_TipDoc" TEXT);
+        CREATE TABLE "OCPR" ("CardCode" TEXT, "Name" TEXT, "E_MailL" TEXT);
+    """)
+    # (CardCode, CardType, validFor, frozenFor, CntctPrsn); valores inventados.
+    socios = [
+        ("PN000000001", "S", "Y", "Y", "Ana"),         # congelado: bloqueado e inactivo
+        ("PN000000002", "S", "N", "N", "Sin correo"),  # inactivo, no bloqueado
+        ("PN000000003", "S", "Y", "N", None),          # sin contacto por defecto
+        ("PN000000004", "S", "Y", None, "Varios"),     # frozenFor vacío: no bloqueado
+        ("CN000000005", "C", "Y", "Y", "Ana"),         # cliente: no sale
+    ]
+    for codigo, tipo, valido, congelado, contacto in socios:
+        con.execute(
+            'INSERT INTO "OCRD" ("CardCode", "CardType", "CardName", "validFor", "frozenFor", '
+            '"UpdateDate", "UpdateTS", "CreateDate", "CntctPrsn") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (codigo, tipo, f"Socio {codigo}", valido, congelado, "2026-10-20", 93015, "2026-01-02", contacto),
+        )
+    contactos = [
+        ("PN000000001", "Ana", "  "),                     # vacío: no cuenta
+        ("PN000000001", "Ana", "zeta@example.com"),
+        ("PN000000001", "Ana", "proveedor@example.com"),  # el menor de los no vacíos
+        ("PN000000001", "Luis", "otro@example.com"),      # no es el contacto por defecto
+        ("PN000000002", "Sin correo", ""),
+        ("PN000000002", "Sin correo", None),
+        ("PN000000003", "Ana", "nadie@example.com"),
+        ("PN000000004", "Varios", "uno@example.com; dos@example.com"),
+        ("CN000000005", "Ana", "cliente@example.com"),
+    ]
+    con.executemany('INSERT INTO "OCPR" VALUES (?, ?, ?)', contactos)
+    return con
+
+
+def _en_sqlite(con: sqlite3.Connection, sql: str) -> list[dict]:
+    # SQLite no tiene TIMESTAMP: con ese CAST un texto de fecha queda en su número inicial.
+    cursor = con.execute(sql.replace(" AS TIMESTAMP)", " AS TEXT)"))
+    nombres = [d[0] for d in cursor.description]
+    return [dict(zip(nombres, fila)) for fila in cursor.fetchall()]
+
+
+def test_proveedores_en_sqlite_trae_bloqueado_y_el_correo_del_contacto_por_defecto():
+    filas = _en_sqlite(_sqlite_con_socios(), _texto(QUERIES / "maestros" / "proveedores.sql"))
+    # Una fila por proveedor: los contactos repetidos con el mismo nombre no la duplican.
+    assert [(f["codigo"], f["activo"], f["bloqueado"], f["correo_contacto"]) for f in filas] == [
+        ("PN000000001", "N", "Y", "proveedor@example.com"),
+        ("PN000000002", "N", "N", None),
+        ("PN000000003", "Y", "N", None),
+        # Tal como llega de SAP: sin partir ni validar (contrato §16.2).
+        ("PN000000004", "Y", "N", "uno@example.com; dos@example.com"),
+    ]
+
+
+def test_clientes_en_sqlite_sigue_igual_sin_las_columnas_de_compras():
+    filas = _en_sqlite(_sqlite_con_socios(), _texto(QUERIES / "maestros" / "clientes.sql"))
+    assert [f["codigo"] for f in filas] == ["CN000000005"]
+    assert list(filas[0])[-2:] == ["contacto_principal", "tipo_documento"]
+
+
+def test_catalogos_de_compras_en_sqlite_calculan_imputable_y_activo():
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE "OACT" ("AcctCode" TEXT, "AcctName" TEXT, "FormatCode" TEXT, "Postable" TEXT,
+            "Levels" INT, "FatherNum" TEXT, "Frozen" TEXT);
+        CREATE TABLE "OPRC" ("PrcCode" TEXT, "PrcName" TEXT, "DimCode" INT, "ValidFrom" TEXT,
+            "ValidTo" TEXT, "Active" TEXT);
+        CREATE TABLE "OUOM" ("UomEntry" INT, "UomCode" TEXT, "UomName" TEXT, "Locked" TEXT);
+        INSERT INTO "OACT" VALUES ('1', 'Activo', '1', 'N', 1, NULL, 'N');
+        INSERT INTO "OACT" VALUES ('1105050101', 'Caja general', '110505-01', 'Y', 5, '11050501', 'N');
+        INSERT INTO "OACT" VALUES ('1105050102', 'Caja menor', '110505-02', 'Y', 5, '11050501', 'Y');
+        INSERT INTO "OPRC" VALUES ('CC01', 'Planta', 1, '2026-01-01', NULL, 'Y');
+        INSERT INTO "OPRC" VALUES ('CC02', 'Bodega', 2, '2025-01-01', '2025-12-31', 'N');
+        INSERT INTO "OUOM" VALUES (7, 'CAJA', 'Caja x 12', 'N');
+        INSERT INTO "OUOM" VALUES (8, 'ROLLO', 'Rollo', 'Y');
+    """)
+    cuentas = _en_sqlite(con, _texto(QUERIES / "maestros" / "cuentas_contables.sql"))
+    assert [(c["codigo"], c["imputable"], c["nivel"], c["cuenta_padre"], c["activo"]) for c in cuentas] == [
+        ("1", "N", 1, None, "Y"),
+        ("1105050101", "Y", 5, "11050501", "Y"),
+        ("1105050102", "Y", 5, "11050501", "N"),
+    ]
+    centros = _en_sqlite(con, _texto(QUERIES / "maestros" / "centros_costo.sql"))
+    assert [(c["codigo"], c["dimension"], c["valido_hasta"], c["activo"]) for c in centros] == [
+        ("CC01", 1, None, "Y"), ("CC02", 2, "2025-12-31", "N"),
+    ]
+    unidades = _en_sqlite(con, _texto(QUERIES / "maestros" / "unidades_medida.sql"))
+    assert [(u["codigo"], u["numero_interno"], u["activo"]) for u in unidades] == [
+        ("CAJA", 7, "Y"), ("ROLLO", 8, "N"),
+    ]
 
 
 CARTERA = QUERIES / "cartera" / "cartera.sql"
