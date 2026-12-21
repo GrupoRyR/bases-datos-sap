@@ -47,7 +47,10 @@ enum RequestScope: string
             self::Items => [Part::Items, Part::ItemGroups, Part::Brands],
             self::Prices => [Part::Prices],
             self::SalesPeople => [Part::SalesPeople],
-            self::Catalogs => [Part::CustomerGroups, Part::PaymentTerms, Part::Municipalities],
+            self::Catalogs => [
+                Part::CustomerGroups, Part::PaymentTerms, Part::Municipalities,
+                Part::LedgerAccounts, Part::CostCenters, Part::UnitsOfMeasure,
+            ],
         };
     }
 }

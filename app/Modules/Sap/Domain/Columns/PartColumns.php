@@ -6,7 +6,7 @@ use App\Modules\Sap\Contracts\Enums\Part;
 
 /**
  * The columns of each part, exactly as docs/contrato-robot.md lists them
- * (sections 5.2, 6, 10, 11.2, 12.2 and 14.2), with the SAP source in the comments. Changing this
+ * (sections 5.2, 6, 10, 11.2, 12.2, 14.2 and 16.1), with the SAP source in the comments. Changing this
  * list changes the contract: the user approves it first.
  */
 final class PartColumns
@@ -148,6 +148,30 @@ final class PartColumns
                 Column::text('codigo', 50, required: true),         // @HBT_MUNICIPIO.Code
                 Column::text('nombre', required: true),             // Name
                 Column::boolean('activo', required: true),
+            ],
+            // The Compras catalogs (section 16.1): never balances nor movements of OACT.
+            Part::LedgerAccounts => [
+                Column::text('codigo', 50, required: true),         // OACT.AcctCode
+                Column::text('nombre', required: true),             // AcctName
+                Column::text('codigo_formato'),                     // FormatCode
+                Column::boolean('imputable', required: true),       // Postable = Y: a detail account, not a title
+                Column::integer('nivel'),                           // Levels
+                Column::text('cuenta_padre', 50),                   // FatherNum: the parent's AcctCode, null on level 1
+                Column::boolean('activo', required: true),          // Frozen = N
+            ],
+            Part::CostCenters => [
+                Column::text('codigo', 50, required: true),         // OPRC.PrcCode
+                Column::text('nombre', required: true),             // PrcName
+                Column::integer('dimension'),                       // DimCode
+                Column::date('valido_desde'),                       // ValidFrom
+                Column::date('valido_hasta'),                       // ValidTo
+                Column::boolean('activo', required: true),          // Active = Y
+            ],
+            Part::UnitsOfMeasure => [
+                Column::text('codigo', 50, required: true),         // OUOM.UomCode
+                Column::text('nombre', required: true),             // UomName
+                Column::integer('numero_interno', required: true),  // UomEntry: what OITM and document lines use
+                Column::boolean('activo', required: true),          // Locked = N
             ],
             Part::Receivables => self::receivables(),
             Part::Sales => self::sales(),

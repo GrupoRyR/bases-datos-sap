@@ -31,6 +31,9 @@ return [
         'grupos_clientes' => 'Grupos de clientes',
         'condiciones_pago' => 'Condiciones de pago',
         'municipios' => 'Municipios',
+        'cuentas_contables' => 'Cuentas contables',
+        'centros_costo' => 'Centros de costo',
+        'unidades_medida' => 'Unidades de medida',
         'cartera' => 'Cartera',
         'cuentas_por_pagar' => 'Cuentas por pagar',
         'saldos_favor' => 'Saldos a favor',
@@ -51,7 +54,7 @@ return [
         'articulos' => 'Artículos (con grupos y marcas)',
         'precios' => 'Precios',
         'vendedores' => 'Vendedores',
-        'catalogos' => 'Catálogos (grupos de clientes, condiciones de pago y municipios)',
+        'catalogos' => 'Catálogos (grupos de clientes, condiciones de pago, municipios, cuentas contables, centros de costo y unidades de medida)',
     ],
 
     'estados_solicitud' => [

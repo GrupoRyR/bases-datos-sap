@@ -189,11 +189,19 @@ final class StartRun
      * Parts a company may leave out of a full run (docs/contrato-robot.md, section 4.1).
      * Leaving one out changes nothing for it: no rows are inactivated.
      *
+     * - Derivados has no public price list, so it may leave out the prices.
+     * - Transition exception (sections 4.1 and 16): both companies may leave
+     *   out the Compras catalogs, since the robot updates after the server.
+     *   Drop it once every robot sends them.
+     *
      * @return list<Part>
      */
     private function omittable(?Company $company): array
     {
-        return $company === Company::Sdc ? [Part::Prices] : [];
+        return [
+            ...($company === Company::Sdc ? [Part::Prices] : []),
+            Part::LedgerAccounts, Part::CostCenters, Part::UnitsOfMeasure,
+        ];
     }
 
     /**

@@ -10,8 +10,11 @@ use Illuminate\Support\Facades\Schema;
 | The tables and v_* views of MAESTROS (maestros_sap), CARTERA and
 | CUENTAS_POR_PAGAR (cartera_sap), VENTAS, PEDIDOS and PRODUCCION (all in
 | ventas_sap): docs/plan-bases-sap.md, section 4, docs/arquitectura.md,
-| section 4, and docs/contrato-robot.md, sections 11, 12 and 14.
+| section 4, and docs/contrato-robot.md, sections 11, 12, 14 and 16.1.
 */
+
+/** The MAESTROS catalogs of Compras, whose views leave out actualizado_en_sap (contract section 16.1). */
+const COMPRAS_CATALOGS = [Part::LedgerAccounts, Part::CostCenters, Part::UnitsOfMeasure];
 
 /** @return list<string> */
 function sortedColumns(string $connection, string $table): array
@@ -33,7 +36,7 @@ function expectedViewColumns(Part $part): array
     $columns = ['empresa', ...array_keys($part->columns()), 'sincronizado_en'];
 
     if ($part->dataset() === Dataset::Maestros) {
-        $columns = [...$columns, 'activo', 'actualizado_en_sap'];
+        $columns = [...$columns, 'activo', ...(in_array($part, COMPRAS_CATALOGS, true) ? [] : ['actualizado_en_sap'])];
     }
 
     if (in_array($part, [Part::Receivables, Part::AccountsPayable], true)) {
@@ -132,6 +135,63 @@ it('reads a master row through its view', function () {
         ->and($row['empresa'])->toBe('SGX')
         ->and((bool) $row['activo'])->toBeTrue()
         ->and($row)->not->toHaveKeys(['id', 'corrida_id']);
+});
+
+it('lists the columns of the Compras catalog views in contract order, sincronizado_en last', function (Part $part) {
+    expect(Schema::connection('maestros')->getColumnListing($part->view()))
+        ->toBe(['empresa', ...array_keys($part->columns()), 'sincronizado_en']);
+})->with(COMPRAS_CATALOGS);
+
+it('reads the Compras catalogs through their views without internal columns', function () {
+    $maestros = DB::connection('maestros');
+    $maestros->table('cuentas_contables')->insert([
+        ...inventedRow(Part::LedgerAccounts, 'SGX', '11050501'),
+        'nombre' => 'Caja general', 'codigo_formato' => '1-1-05-05-01', 'imputable' => true, 'nivel' => 5,
+        'cuenta_padre' => '110505', 'corrida_id' => 42,
+    ]);
+    $maestros->table('centros_costo')->insert([
+        ...inventedRow(Part::CostCenters, 'SDC', 'ADM01'),
+        'dimension' => 1, 'valido_desde' => '2026-01-01', 'valido_hasta' => null, 'activo' => false,
+    ]);
+    $maestros->table('unidades_medida')->insert([...inventedRow(Part::UnitsOfMeasure, 'SGX', 'KG'), 'numero_interno' => 3]);
+
+    $account = (array) $maestros->table('v_cuentas_contables')->sole();
+    $center = (array) $maestros->table('v_centros_costo')->sole();
+    $unit = (array) $maestros->table('v_unidades_medida')->sole();
+
+    expect($account['codigo'])->toBe('11050501')
+        ->and($account['codigo_formato'])->toBe('1-1-05-05-01')
+        ->and((bool) $account['imputable'])->toBeTrue()
+        ->and((int) $account['nivel'])->toBe(5)
+        ->and($account['cuenta_padre'])->toBe('110505')
+        ->and($account)->not->toHaveKeys(['id', 'corrida_id', 'actualizado_en_sap'])
+        ->and($center['empresa'])->toBe('SDC')
+        ->and((int) $center['dimension'])->toBe(1)
+        ->and($center['valido_desde'])->toStartWith('2026-01-01')
+        ->and($center['valido_hasta'])->toBeNull()
+        ->and((bool) $center['activo'])->toBeFalse()
+        ->and((int) $unit['numero_interno'])->toBe(3)
+        ->and($unit['codigo'])->toBe('KG');
+});
+
+it('rolls the Compras catalog tables and views back and brings them up again', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000025_create_compras_catalog_tables.php');
+    $schema = Schema::connection('maestros');
+    $names = ['cuentas_contables', 'centros_costo', 'unidades_medida', 'v_cuentas_contables', 'v_centros_costo', 'v_unidades_medida'];
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $before = array_map(fn (string $name): array => $schema->getColumnListing($name), $names);
+
+    DB::usingConnection('maestros', fn () => $migration->down());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->each->toBe([])
+        ->and($schema->getColumnListing('municipios'))->not->toBe([]);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('maestros', fn () => $migration->up());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->toBe($before);
 });
 
 it('keeps many receivable lines of the same document, since CARTERA has no natural key', function () {
