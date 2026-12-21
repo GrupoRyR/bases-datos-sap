@@ -129,6 +129,34 @@ it('stores the Compras catalogs of a run and inactivates what stopped coming, le
         ->and((int) DB::connection('maestros')->table('unidades_medida')->where('codigo', 'KG')->value('numero_interno'))->toBe(3);
 });
 
+it('keys unidades_medida by numero_interno: KG and Kg stay apart, a renamed code updates its row and an absent one goes inactive', function () {
+    $stored = fn (string $company, string $code, int $entry) => storedCatalogRow(Part::UnitsOfMeasure, $company, $code, ['numero_interno' => $entry]);
+    $stored('SDC', 'KGS', 111);
+    $stored('SDC', 'UN', 50);
+    $stored('SGX', 'UN', 50);
+
+    $rows = ['unidades_medida' => [
+        RobotClient::row(Part::UnitsOfMeasure, ['codigo' => 'KG', 'nombre' => 'Kilogramo', 'numero_interno' => 111]),
+        RobotClient::row(Part::UnitsOfMeasure, ['codigo' => 'Kg', 'nombre' => 'Kilogramo de empaque', 'numero_interno' => 261]),
+    ]];
+
+    $run = sendCatalogRun($this, 'solicitud', 'SDC', $rows);
+
+    RobotClient::post($this, "/api/robot/v1/corridas/{$run}/cerrar", catalogCloseBody($rows))->assertOk();
+
+    $units = DB::connection('maestros')->table('unidades_medida')->orderBy('empresa')->orderBy('numero_interno')->get()
+        ->map(fn (object $row): array => [$row->empresa, (int) $row->numero_interno, $row->codigo, $row->nombre, (bool) $row->activo])
+        ->all();
+
+    expect(Run::find($run)->estado)->toBe(RunState::Closed)
+        ->and($units)->toBe([
+            ['SDC', 50, 'UN', 'Viejo UN', false],
+            ['SDC', 111, 'KG', 'Kilogramo', true],
+            ['SDC', 261, 'Kg', 'Kilogramo de empaque', true],
+            ['SGX', 50, 'UN', 'Viejo UN', true],
+        ]);
+});
+
 it('fails the run instead of emptying a Compras catalog that came with no rows', function () {
     storedCatalogRow(Part::UnitsOfMeasure, 'SGX', 'KG');
 

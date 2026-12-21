@@ -90,7 +90,9 @@ enum Part: string
      * of materials and routings wait for SAP to confirm theirs (section 12.2).
      * A CUENTAS_POR_PAGAR row is a journal line: its entry and line
      * (section 14.2), unique per company and part. A purchase order is its
-     * header's doc_entry (section 16.3).
+     * header's doc_entry (section 16.3). A unit of measure is its UomEntry
+     * (numero_interno, section 5.1): SAP's own key, since two UomCode may
+     * differ only in case (KG and Kg).
      *
      * @return list<string>
      */
@@ -107,6 +109,7 @@ enum Part: string
             self::PlantLoad, self::ProductionCosts, self::BillOfMaterials, self::Routings => [],
             self::AccountsPayable, self::SupplierCredits => ['trans_id', 'no_plazo'],
             self::PurchaseOrders => ['doc_entry'],
+            self::UnitsOfMeasure => ['numero_interno'],
             default => ['codigo'],
         };
     }

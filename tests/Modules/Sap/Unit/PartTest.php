@@ -110,7 +110,8 @@ it('keys each part as the contract says', function (Part $part, array $key) {
     // The Compras catalogs (contract section 16.1).
     [Part::LedgerAccounts, ['codigo']],
     [Part::CostCenters, ['codigo']],
-    [Part::UnitsOfMeasure, ['codigo']],
+    // UomEntry, SAP's own key: two UomCode may differ only in case (KG and Kg).
+    [Part::UnitsOfMeasure, ['numero_interno']],
     // CARTERA has no natural key: every close replaces the whole company.
     [Part::Receivables, []],
     [Part::Sales, ['tipo_objeto', 'doc_entry', 'linea']],
