@@ -42,7 +42,7 @@ se aplica el envoltorio de los registros de archivo.py:
 - `X."<col>" < ?`                     -> filas con col < hasta.
 
 Una columna marcada (`-- @marca`) que el robot cambia por `NULL AS "<etiqueta>"`
-(diagnostico.sql_sin_correo_fe) se reconoce con la línea del archivo de vuelta, y esa etiqueta
+(diagnostico.sql_sin_campo, como sql_sin_correo_fe) se reconoce con la línea del archivo de vuelta, y esa etiqueta
 sale en None. `HanaFalsa.campos_que_faltan[(empresa, clave)]` simula campos que no existen en
 la empresa: una consulta que los nombra falla como en HANA (invalid column name).
 
@@ -280,6 +280,37 @@ def datos_archivo(empresa: str) -> dict[str, list[dict]]:
                 ("muestra", "a_cuenta|1201|2026-10-20|S|N", 1, None),
                 ("muestra", "con_facturas|1205|2026-10-25|S|Y", 1, None),
             )
+        ],
+        # NIT de los proveedores (tarea BC-01 de bases-compras): conteos inventados por grupo, alcance,
+        # tipo de documento y patrón del NIT. Ningún código, nombre ni NIT.
+        "diagnostico/nit_proveedores": [
+            {"seccion": s, "clave": c, "cantidad": n} for s, c, n in (
+                ("tipo_documento", "EM|activos|CC", 24), ("tipo_documento", "EM|activos|CE", 1),
+                ("tipo_documento", "EM|todos|CC", 29), ("tipo_documento", "EM|todos|CE", 1),
+                ("tipo_documento", "resto|activos|(vacio)", 2), ("tipo_documento", "resto|activos|CE", 3),
+                ("tipo_documento", "resto|activos|NIT", 90), ("tipo_documento", "resto|activos|PA", 5),
+                ("tipo_documento", "resto|todos|(vacio)", 4), ("tipo_documento", "resto|todos|CE", 3),
+                ("tipo_documento", "resto|todos|NIT", 106), ("tipo_documento", "resto|todos|PA", 7),
+                ("patron_nit", "EM|activos|solo_digitos", 25), ("patron_nit", "EM|todos|solo_digitos", 29),
+                ("patron_nit", "EM|todos|vacio_o_na", 1),
+                ("patron_nit", "resto|activos|digitos_guion_dv", 80),
+                ("patron_nit", "resto|activos|guion_no_ascii", 2),
+                ("patron_nit", "resto|activos|letras_o_prefijo", 4),
+                ("patron_nit", "resto|activos|otra_puntuacion", 3), ("patron_nit", "resto|activos|puntos_miles", 2),
+                ("patron_nit", "resto|activos|solo_digitos", 7), ("patron_nit", "resto|activos|vacio_o_na", 2),
+                ("patron_nit", "resto|todos|digitos_guion_dv", 92), ("patron_nit", "resto|todos|guion_no_ascii", 2),
+                ("patron_nit", "resto|todos|letras_o_prefijo", 6), ("patron_nit", "resto|todos|otra_puntuacion", 5),
+                ("patron_nit", "resto|todos|puntos_miles", 3),
+                ("patron_nit", "resto|todos|solo_digitos", 8), ("patron_nit", "resto|todos|vacio_o_na", 4),
+                ("patron_por_tipo", "resto|activos|digitos_guion_dv|NIT", 80),
+                ("patron_por_tipo", "resto|activos|letras_o_prefijo|PA", 5),
+                ("patron_por_tipo", "resto|todos|vacio_o_na|(vacio)", 4),
+            )
+        ],
+        # Campos de las órdenes de compra (OPOR): una fila de conteos inventados.
+        "diagnostico/opor_campos": [
+            dict(zip(("ordenes", "id_pedido_app_lleno", "id_pedido_app_vacio", "pedido_interno_lleno",
+                      "pedido_interno_vacio"), (500, 0, 500, 120, 380)))
         ],
         # Ventas frente a contabilidad: Crédito - Débito por mes y cuenta de ingreso, inventados.
         "diagnostico/ventas_vs_contabilidad": [

@@ -42,7 +42,7 @@ The binding text is `docs/contrato-robot.md` 1.2, §16 (plus the §4.1, §4.2, �
 
 ## Tasks
 
-- [ ] BC-01 Diagnostic `nit_proveedores`: counts only, per company, by `U_HBT_TipDoc` and by `LicTradNum` pattern (ASCII hyphen with one check digit, digits only, non-ASCII dash, letters or prefix, empty or `N/A`), plus usage of `U_SGX_IdPedidoApp` and `U_hbt_NumPedidoInterno` on `OPOR` (filled or empty). Then the coordinator runs `--diagnostico` and answers Compras and the Gestor (P9). Route: Robot (delegated writer). Needs no decision.
+- [ ] BC-01 Diagnostic `nit_proveedores`: counts only, per company, by `U_HBT_TipDoc` and by `LicTradNum` pattern (ASCII hyphen with one check digit, digits only, non-ASCII dash, letters or prefix, empty or `N/A`), plus usage of `U_SGX_IdPedidoApp` and `U_hbt_NumPedidoInterno` on `OPOR` (filled or empty). Then the coordinator runs `--diagnostico` and answers Compras and the Gestor (P9). Route: Robot (delegated writer). Needs no decision. Built on branch `feat/robot-diagnostico-nit-proveedores` (parts `nit_proveedores` and `opor_campos`); PR pending review.
 - [x] BC-02 Contract `docs/contrato-robot.md`: supplier columns (§5), catalog parts, dataset `COMPRAS` (§1, §7.1, new §16). Plan §5 and dataset table after D1. Route: coordinator (docs).
 - [ ] BC-03 Server: migrations, `Part`/`Dataset`, apply and close rules, views, requests, Panel labels, schema tests. Route: Datos y API (delegated writer), then Panel labels.
 - [ ] BC-04 Robot: supplier columns, three catalog queries (validated with `--catalogo`), `OPOR` query, schema, nightly and request wiring, fakes and tests. Route: Robot (delegated writer).
@@ -65,3 +65,4 @@ The binding text is `docs/contrato-robot.md` 1.2, §16 (plus the §4.1, §4.2, �
 - 2026-12-21: D1 decided (yes); plan §5 updated. Waiting for D2 and D3.
 - 2026-12-21: D2 decided (GoDaddy now). COMPRAS moved to the `maestros` connection. BC-02 done: contract 1.2 §16, §1, §5, §7.1 and plan dataset row (PR #155).
 - 2026-12-21: independent review of the contract (8 findings) applied: transition exception for the new MAESTROS parts, §4 rules for COMPRAS, totals, upsert instead of window delete, catalog types, raw emails.
+- 2026-12-21: BC-01 built: `--diagnostico` parts `nit_proveedores` (suppliers by `U_HBT_TipDoc` and `LicTradNum` pattern, EM or rest, active or all) and `opor_campos` (`OPOR` field usage, retried with `NULL` for a field missing in one company); counts only, robot `pytest` green. PR pending review; then the coordinator runs `--diagnostico`.

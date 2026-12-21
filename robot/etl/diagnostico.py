@@ -43,7 +43,13 @@ de Tesorería 20261214-tesoreria-013 (orden 20261214-bases-sap-053) cuenta y sum
 efectuados no cancelados de los últimos DIAS_PAGOS días (OVPM y sus líneas VPM2): por DocType, si
 los de proveedor se cruzan con facturas o quedan a cuenta, por medio de pago y por cuenta de mayor
 de la transferencia, con una muestra de hasta 3 pagos por caso y DocType (número y fecha del
-pago, nada del tercero) (pagos_efectuados); en el log, solo conteos. En Segurex (la
+pago, nada del tercero) (pagos_efectuados); en el log, solo conteos. Para Compras y la app
+contable (tarea BC-01 de bases-compras) cuenta los proveedores (OCRD con CardType S) por grupo (EM o
+resto) y alcance (activos o todos): por U_HBT_TipDoc, por patrón del NIT (LicTradNum, clasificado
+dentro de HANA) y por los dos cruzados (nit_proveedores), y cuántas órdenes de compra (OPOR) tienen
+llenos U_SGX_IdPedidoApp y U_hbt_NumPedidoInterno (opor_campos; si un campo no existe en la empresa,
+la consulta se repite con NULL en sus columnas y el log lo dice); solo conteos, ningún código,
+nombre ni NIT. En Segurex (la
 empresa de PRODUCCION) cuenta además cómo se fechan las entradas de producto terminado de los
 últimos 30 días
 (produccion_fechas: DocDate igual a CreateDate, un día antes u otra diferencia) y, sobre
@@ -84,6 +90,14 @@ se repite la consulta, basta con volver a correr el diagnóstico.
         alcance;proveedores;con_correo;con_correo_valido;con_varios;solo_contacto;con_correo_fe;
         sin_ninguno
     _DIAGNOSTICO\\<EMPRESA>\\pagos_efectuados\\aaaa-mm-dd_hhmm.csv    seccion;clave;pagos;total
+    _DIAGNOSTICO\\<EMPRESA>\\nit_proveedores\\aaaa-mm-dd_hhmm.csv     seccion;clave;cantidad
+        tipo_documento   <grupo>|<alcance>|<U_HBT_TipDoc o (vacio)>
+        patron_nit       <grupo>|<alcance>|<patrón de PATRONES_NIT>
+        patron_por_tipo  <grupo>|<alcance>|<patrón>|<U_HBT_TipDoc o (vacio)>
+        (grupo EM o resto; alcance activos o todos)
+    _DIAGNOSTICO\\<EMPRESA>\\opor_campos\\aaaa-mm-dd_hhmm.csv
+        ordenes;id_pedido_app_lleno;id_pedido_app_vacio;pedido_interno_lleno;pedido_interno_vacio
+        (las dos de un campo que no existe en la empresa, vacías)
     _DIAGNOSTICO\\SDC\\entregas_series\\aaaa-mm-dd_hhmm.csv         serie;nombre_serie;entregas;entregas_d1
     _DIAGNOSTICO\\SDC\\entregas_repetidas\\aaaa-mm-dd_hhmm.csv      alcance;numeros_repetidos
     _DIAGNOSTICO\\SGX\\produccion_fechas\\aaaa-mm-dd_hhmm.csv      relacion;documentos
@@ -171,7 +185,6 @@ ALCANCES_CORREOS = ("todos", "activos")
 # va marcada (-- @correo_fe) para que sql_sin_correo_fe la cambie por NULL.
 CAMPO_CORREO_FE = "U_HBT_MailRecep_FE"
 COLUMNA_CORREO_FE = "con_correo_fe"
-_RE_CORREO_FE = re.compile(r'^([ \t]*)(?!--)\S[^\n]*?([ \t]+AS[ \t]+"[^"]+")(?=[^\n]*--[ \t]*@correo_fe\b)', re.M)
 PAGOS_EFECTUADOS = "pagos_efectuados"
 CONSULTA_PAGOS_EFECTUADOS = "diagnostico/pagos_efectuados.sql"
 # Ventana de pagos_efectuados.sql (ADD_DAYS(CURRENT_DATE, -182)), para el texto del log.
@@ -181,6 +194,24 @@ DIAS_PAGOS = 182
 SECCIONES_PAGOS = ("doc_type", "cruce", "medio", "cuenta_transferencia", "muestra")
 CASOS_CRUCE = ("con_facturas", "solo_otras_lineas", "a_cuenta", "mixto")
 MEDIOS_PAGO = ("transferencia", "efectivo", "cheque", "tarjeta")
+NIT_PROVEEDORES = "nit_proveedores"
+CONSULTA_NIT_PROVEEDORES = "diagnostico/nit_proveedores.sql"
+# Secciones, grupos, alcances y patrones del NIT de nit_proveedores.sql, en el orden del log; un
+# patrón sin proveedores va en 0.
+SECCIONES_NIT = ("tipo_documento", "patron_nit", "patron_por_tipo")
+GRUPOS_NIT = ("resto", "EM")
+ALCANCES_NIT = ("activos", "todos")
+PATRONES_NIT = ("vacio_o_na", "digitos_guion_dv", "solo_digitos", "guion_no_ascii", "puntos_miles",
+                "letras_o_prefijo", "otra_puntuacion")
+OPOR_CAMPOS = "opor_campos"
+CONSULTA_OPOR_CAMPOS = "diagnostico/opor_campos.sql"
+# Campos de usuario de OPOR que pueden no existir en una empresa -> su marca (-- @marca) en las dos
+# columnas que los nombran, en el orden del log; sql_sin_campo las cambia por NULL.
+CAMPOS_OPOR = {"U_SGX_IdPedidoApp": "opor_id_pedido_app", "U_hbt_NumPedidoInterno": "opor_pedido_interno"}
+COLUMNAS_CAMPOS_OPOR = {
+    "U_SGX_IdPedidoApp": ("id_pedido_app_lleno", "id_pedido_app_vacio"),
+    "U_hbt_NumPedidoInterno": ("pedido_interno_lleno", "pedido_interno_vacio"),
+}
 PRODUCCION_FECHAS = "produccion_fechas"
 CONSULTA_FECHAS = "diagnostico/produccion_fechas.sql"
 # Casos de produccion_fechas.sql, en el orden del log; uno sin documentos va en 0.
@@ -208,13 +239,22 @@ def sql_d1(sql: str) -> str:
     return sql
 
 
-def sql_sin_correo_fe(sql: str) -> str:
-    """La consulta con NULL en lugar de cada columna marcada -- @correo_fe. Falla si no trae la
-    marca o si CAMPO_CORREO_FE sigue en el código: así la repetición nunca lo vuelve a pedir."""
-    sql, marcadas = _RE_CORREO_FE.subn(r"\1NULL\2", sql)
-    if not marcadas or CAMPO_CORREO_FE in re.sub(r"--[^\n]*", "", sql):
-        raise ValueError(f"La consulta no trae {CAMPO_CORREO_FE} solo en columnas marcadas -- @correo_fe.")
+def sql_sin_campo(sql: str, campo: str, marca: str) -> str:
+    """La consulta con NULL en lugar de cada columna marcada -- @<marca> (la expresión de la línea,
+    hasta su AS "<etiqueta>"). Falla si no trae la marca o si el campo sigue en el código: así la
+    repetición nunca lo vuelve a pedir."""
+    patron = re.compile(
+        r'^([ \t]*)(?!--)\S[^\n]*?([ \t]+AS[ \t]+"[^"]+")(?=[^\n]*--[ \t]*@' + re.escape(marca) + r'\b)', re.M
+    )
+    sql, marcadas = patron.subn(r"\1NULL\2", sql)
+    if not marcadas or campo in re.sub(r"--[^\n]*", "", sql):
+        raise ValueError(f"La consulta no trae {campo} solo en columnas marcadas -- @{marca}.")
     return sql
+
+
+def sql_sin_correo_fe(sql: str) -> str:
+    """La consulta con NULL en lugar de cada columna marcada -- @correo_fe (sql_sin_campo)."""
+    return sql_sin_campo(sql, CAMPO_CORREO_FE, "correo_fe")
 
 
 @dataclass
@@ -289,6 +329,13 @@ class Diagnostico:
     sin_correo_fe: dict[str, str] = field(default_factory=dict)
     # Empresa -> sección -> clave -> pagos de pagos_efectuados (si salió bien).
     pagos_efectuados: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> sección -> clave -> proveedores de nit_proveedores (si salió bien).
+    nit_proveedores: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+    # Empresa -> columna -> conteo de opor_campos (None en las de un campo que no existe) (si salió bien).
+    opor_campos: dict[str, dict[str, int | None]] = field(default_factory=dict)
+    # Empresa -> (campos de CAMPOS_OPOR que no se pudieron leer, error de la consulta tal cual), si se
+    # repitió sin ellos. Texto completo del driver, como en _fallo: solo va al log local.
+    opor_sin_campos: dict[str, tuple[tuple[str, ...], str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.carpeta = self.carpeta or Carpeta(self.cfg.csv_dir)
@@ -337,6 +384,8 @@ class Diagnostico:
         self._leer_unidades_d1(conn, empresa, esquema_db)
         self._leer_correos_proveedores(conn, empresa, esquema_db)
         self._leer_pagos_efectuados(conn, empresa, esquema_db)
+        self._leer_nit_proveedores(conn, empresa, esquema_db)
+        self._leer_opor_campos(conn, empresa, esquema_db)
         if empresa in EMPRESAS_ENTREGAS:
             self._leer_entregas(conn, empresa, esquema_db)
         if esquema.es_de_la_empresa("PRODUCCION", empresa):
@@ -524,6 +573,69 @@ class Diagnostico:
 
         self._leer_conteos(conn, empresa, esquema_db, PAGOS_EFECTUADOS, CONSULTA_PAGOS_EFECTUADOS, conteos)
 
+    def _leer_nit_proveedores(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántos proveedores hay por U_HBT_TipDoc y por patrón del NIT, por grupo y alcance (tarea
+        BC-01 de bases-compras). Una sección, un grupo, un alcance o un patrón que no son los de aquí,
+        o una cantidad que no es número, dejan la parte en error."""
+
+        def conteos(columnas: list[str], datos: list[tuple]) -> None:
+            seccion, clave, cantidad = (columnas.index(c) for c in ("seccion", "clave", "cantidad"))
+            por_seccion: dict[str, dict[str, int]] = {s: {} for s in SECCIONES_NIT}
+            for f in datos:
+                s, k = str(f[seccion]), texto_crudo(f[clave])
+                if s not in por_seccion:
+                    raise ValueError(f"{NIT_PROVEEDORES} trae una sección que no es de SECCIONES_NIT.")
+                partes = k.split("|", 3 if s == "patron_por_tipo" else 2)
+                if (len(partes) != (4 if s == "patron_por_tipo" else 3) or partes[0] not in GRUPOS_NIT
+                        or partes[1] not in ALCANCES_NIT or (s != "tipo_documento" and partes[2] not in PATRONES_NIT)):
+                    raise ValueError(f"{NIT_PROVEEDORES} trae una clave que no es <grupo>|<alcance>|... ({s}).")
+                por_seccion[s][k] = int(f[cantidad])
+            self.nit_proveedores[empresa] = por_seccion
+
+        self._leer_conteos(conn, empresa, esquema_db, NIT_PROVEEDORES, CONSULTA_NIT_PROVEEDORES, conteos)
+
+    def _leer_opor_campos(self, conn: Any, empresa: str, esquema_db: str) -> None:
+        """Cuántas órdenes de compra tienen llenos los campos de CAMPOS_OPOR (tarea BC-01 de
+        bases-compras). Si la consulta falla tal cual, se repite con NULL en lugar de cada campo y
+        después de los dos (sql_sin_campo): la primera que sale dice qué campos no existen en la
+        empresa, y el log lo dice. Si falla también así, el error de la parte es el de la consulta
+        tal cual."""
+        p = ParteDiagnostico(empresa, "DIAGNOSTICO", OPOR_CAMPOS)
+        self.partes.append(p)
+        etiqueta = f"{empresa} {OPOR_CAMPOS}"
+        try:
+            sql = consultas.leer(CONSULTA_OPOR_CAMPOS, esquema_db)
+            # Sin cada campo y sin todos; se arman antes, así una marca que falta no se confunde
+            # con un campo que no existe.
+            intentos: list[tuple[tuple[str, ...], str]] = []
+            for sin_campos in [(c,) for c in CAMPOS_OPOR] + [tuple(CAMPOS_OPOR)]:
+                sin = sql
+                for campo in sin_campos:
+                    sin = sql_sin_campo(sin, campo, CAMPOS_OPOR[campo])
+                intentos.append((sin_campos, sin))
+            faltan: tuple[str, ...] = ()
+            try:
+                columnas, datos = hana.ejecutar(conn, sql, etiqueta, esquema_db)
+            except Exception as exc:
+                for faltan, sin in intentos:
+                    try:
+                        columnas, datos = hana.ejecutar(conn, sin, f"{etiqueta} sin {', '.join(faltan)}", esquema_db)
+                        break
+                    except Exception:
+                        continue
+                else:
+                    raise exc
+                self.opor_sin_campos[empresa] = (faltan, str(exc))
+            p.columnas, p.filas = columnas, [[texto_crudo(v) for v in f] for f in datos]
+            [fila] = datos
+            nulas = {c for campo in faltan for c in COLUMNAS_CAMPOS_OPOR[campo]}
+            self.opor_campos[empresa] = {
+                c: None if c in nulas and v is None else int(v) for c, v in zip(columnas, fila)
+            }
+        except Exception as exc:
+            self.opor_sin_campos.pop(empresa, None)
+            self._fallo(p, exc)
+
     def _leer_ventas_vs_contabilidad(self, conn: Any, empresa: str, esquema_db: str) -> None:
         """VENTAS neta frente al libro mayor, por mes y cuenta de ingreso (orden
         20261204-bases-sap-037, punto A.5). Solo sumas; ningún socio ni documento."""
@@ -709,6 +821,8 @@ class Diagnostico:
             self._mostrar_unidades_d1(empresa)
             self._mostrar_correos_proveedores(empresa)
             self._mostrar_pagos_efectuados(empresa)
+            self._mostrar_nit_proveedores(empresa)
+            self._mostrar_opor_campos(empresa)
         for empresa, conteos in self.fechas_produccion.items():
             log.info(
                 "Fechas de producción %s (entradas de producto terminado creadas en los últimos 30 días): %s.",
@@ -845,6 +959,59 @@ class Diagnostico:
             ", ".join(f"{c}={cruce.get(c, 0)}" for c in CASOS_CRUCE),
             ", ".join(f"{m}={medio.get(m, 0)}" for m in MEDIOS_PAGO),
             len(secciones["cuenta_transferencia"]), len(secciones["muestra"]),
+        )
+
+    def _mostrar_nit_proveedores(self, empresa: str) -> None:
+        """Totales por grupo y alcance, y los patrones y tipos de los activos sin EM: solo conteos;
+        el detalle por tipo, patrón y su cruce queda en el CSV."""
+        secciones = self.nit_proveedores.get(empresa)
+        if secciones is None:
+            return
+        contexto = ("OCRD con CardType S; activos: ni validFor = 'N' ni frozenFor = 'Y'; solo conteos, el detalle "
+                    "queda en el CSV")
+        patrones = secciones["patron_nit"]
+        if not patrones:
+            log.info("NIT de proveedores %s (%s): sin proveedores.", empresa, contexto)
+            return
+
+        def de(seccion: str, grupo: str, alcance: str) -> dict[str, int]:
+            inicio = f"{grupo}|{alcance}|"
+            return {k[len(inicio):]: n for k, n in secciones[seccion].items() if k.startswith(inicio)}
+
+        totales = "; ".join(
+            f"{g}: " + ", ".join(f"{a}={sum(de('patron_nit', g, a).values())}" for a in ALCANCES_NIT)
+            for g in GRUPOS_NIT
+        )
+        resto_activos = de("patron_nit", "resto", "activos")
+        log.info(
+            "NIT de proveedores %s (%s): %s; patrón del NIT de resto activos: %s; tipo de documento de resto "
+            "activos: %s.", empresa, contexto, totales,
+            ", ".join(f"{p}={resto_activos.get(p, 0)}" for p in PATRONES_NIT),
+            ", ".join(f"{t}={n}" for t, n in de("tipo_documento", "resto", "activos").items()) or "ninguno",
+        )
+
+    def _mostrar_opor_campos(self, empresa: str) -> None:
+        """Los conteos de OPOR; si un campo no se pudo leer, lo dice en su lugar y un aviso trae el
+        error de HANA, que va al log local como en _fallo."""
+        conteos = self.opor_campos.get(empresa)
+        if conteos is None:
+            return
+        faltan, error = self.opor_sin_campos.get(empresa, ((), ""))
+        if faltan:
+            log.warning(
+                "Campos de órdenes de compra %s: no se pudo leer %s (¿no existe en la empresa?); la consulta se "
+                "repitió con NULL en su lugar y sus columnas salen vacías en el CSV. Error de la consulta tal "
+                "cual: %s", empresa, " ni ".join(faltan), error,
+            )
+        campos = []
+        for campo, (lleno, vacio) in COLUMNAS_CAMPOS_OPOR.items():
+            if campo in faltan:
+                campos.append(f"{campo}: no existe en la empresa")
+            else:
+                campos.append(f"{campo}: lleno={conteos[lleno]}, vacio={conteos[vacio]}")
+        log.info(
+            "Campos de órdenes de compra %s (OPOR, todas las órdenes; solo conteos): ordenes=%d; %s.",
+            empresa, conteos["ordenes"], "; ".join(campos),
         )
 
     @staticmethod
