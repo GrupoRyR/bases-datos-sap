@@ -7,7 +7,7 @@ use App\Modules\Sap\Domain\Columns\Column;
 use App\Modules\Sap\Domain\Columns\ColumnType;
 
 /*
-| The parts and columns of docs/contrato-robot.md (sections 1, 5, 6, 10, 11, 12, 14 and 16.1).
+| The parts and columns of docs/contrato-robot.md (sections 1, 5, 6, 10, 11, 12, 14, 16.1 and 16.3).
 | Any change here is a change of the contract: ask the user first.
 */
 
@@ -33,18 +33,26 @@ it('groups every part in exactly one dataset', function () {
             Part::ProductionFinished, Part::PlantLoad, Part::ProductionCosts,
             Part::BillOfMaterials, Part::Routings, Part::StandardCosts,
         ])
-        ->and(Part::forDataset(Dataset::CuentasPorPagar))->toBe([Part::AccountsPayable, Part::SupplierCredits]);
+        ->and(Part::forDataset(Dataset::CuentasPorPagar))->toBe([Part::AccountsPayable, Part::SupplierCredits])
+        ->and(Part::forDataset(Dataset::Compras))->toBe([Part::PurchaseOrders]);
 });
 
-it('keeps each dataset on its connection, PEDIDOS and PRODUCCION next to VENTAS and CUENTAS_POR_PAGAR next to CARTERA', function () {
-    expect(array_map(fn (Dataset $dataset): string => $dataset->connection(), Dataset::cases()))
-        ->toBe(['maestros', 'cartera', 'ventas', 'ventas', 'ventas', 'cartera']);
+it('keeps each dataset on its connection, PEDIDOS and PRODUCCION next to VENTAS, CUENTAS_POR_PAGAR next to CARTERA and COMPRAS next to MAESTROS', function () {
+    expect(array_map(fn (Dataset $dataset): string => $dataset->value, Dataset::cases()))
+        ->toBe(['MAESTROS', 'CARTERA', 'VENTAS', 'PEDIDOS', 'PRODUCCION', 'CUENTAS_POR_PAGAR', 'COMPRAS'])
+        ->and(array_map(fn (Dataset $dataset): string => $dataset->connection(), Dataset::cases()))
+        ->toBe(['maestros', 'cartera', 'ventas', 'ventas', 'ventas', 'cartera', 'maestros']);
+});
+
+it('gives a cut-off date only to CARTERA and CUENTAS_POR_PAGAR', function () {
+    expect(array_values(array_filter(Dataset::cases(), fn (Dataset $dataset): bool => $dataset->hasCutOff())))
+        ->toBe([Dataset::Cartera, Dataset::CuentasPorPagar]);
 });
 
 it('keeps PRODUCCION for SGX only and every other dataset for both companies', function () {
     expect(Dataset::Produccion->companies())->toBe([Company::Sgx]);
 
-    foreach ([Dataset::Maestros, Dataset::Cartera, Dataset::Ventas, Dataset::Pedidos, Dataset::CuentasPorPagar] as $dataset) {
+    foreach ([Dataset::Maestros, Dataset::Cartera, Dataset::Ventas, Dataset::Pedidos, Dataset::CuentasPorPagar, Dataset::Compras] as $dataset) {
         expect($dataset->companies())->toBe([Company::Sgx, Company::Sdc]);
     }
 });
@@ -68,7 +76,7 @@ it('uses the contract names for parts, tables and views', function () {
         'marcas', 'precios', 'vendedores', 'grupos_clientes', 'condiciones_pago', 'municipios',
         'cuentas_contables', 'centros_costo', 'unidades_medida', 'cartera', 'ventas',
         'pedidos', 'produccion_terminado', 'produccion_carga_planta', 'produccion_costos', 'produccion_despiece',
-        'produccion_rutas', 'produccion_costeo_teorico', 'cuentas_por_pagar', 'saldos_favor',
+        'produccion_rutas', 'produccion_costeo_teorico', 'cuentas_por_pagar', 'saldos_favor', 'ordenes_compra',
     ])->and(Part::Customers->table())->toBe('clientes')
         ->and(Part::Customers->view())->toBe('v_clientes')
         ->and(Part::Receivables->view())->toBe('v_cartera')
@@ -79,7 +87,9 @@ it('uses the contract names for parts, tables and views', function () {
         ->and(Part::SupplierCredits->view())->toBe('v_saldos_favor')
         ->and(Part::LedgerAccounts->view())->toBe('v_cuentas_contables')
         ->and(Part::CostCenters->view())->toBe('v_centros_costo')
-        ->and(Part::UnitsOfMeasure->view())->toBe('v_unidades_medida');
+        ->and(Part::UnitsOfMeasure->view())->toBe('v_unidades_medida')
+        ->and(Part::PurchaseOrders->table())->toBe('ordenes_compra')
+        ->and(Part::PurchaseOrders->view())->toBe('v_ordenes_compra');
 });
 
 it('keys each part as the contract says', function (Part $part, array $key) {
@@ -116,6 +126,8 @@ it('keys each part as the contract says', function (Part $part, array $key) {
     // A journal line: its entry and line, unique per company and part (contract section 14.2).
     [Part::AccountsPayable, ['trans_id', 'no_plazo']],
     [Part::SupplierCredits, ['trans_id', 'no_plazo']],
+    // One purchase order header, unique per company (contract section 16.3).
+    [Part::PurchaseOrders, ['doc_entry']],
 ]);
 
 it('lists exactly the columns of the contract', function (Part $part, array $columns) {
@@ -203,6 +215,9 @@ it('lists exactly the columns of the contract', function (Part $part, array $col
     ]],
     'cuentas_por_pagar' => [Part::AccountsPayable, CXP_COLUMNS],
     'saldos_favor' => [Part::SupplierCredits, CXP_COLUMNS],
+    'ordenes_compra' => [Part::PurchaseOrders, [
+        'doc_entry', 'numero_documento', 'fecha', 'codigo_proveedor', 'estado', 'cancelada', 'referencia_app', 'actualizado_en_sap',
+    ]],
 ]);
 
 it('gives the suppliers the columns of the customers plus bloqueado and correo_contacto at the end', function () {
@@ -264,7 +279,10 @@ it('marks the key columns and the bold columns of the contract as required', fun
         ->and($required(Part::BillOfMaterials))->toBe(['padre', 'hijo', 'cantidad'])
         ->and($required(Part::Routings))->toBe(['codigo_articulo', 'operacion'])
         ->and($required(Part::StandardCosts))->toBe(['codigo_articulo', 'familia', 'posiciones', 'cantidad'])
-        ->and($required(Part::AccountsPayable))->toBe(['codigo_sn', 'cuenta', 'no_plazo', 'fecha_contabilizacion', 'saldo', 'por_pagar', 'trans_id']);
+        ->and($required(Part::AccountsPayable))->toBe(['codigo_sn', 'cuenta', 'no_plazo', 'fecha_contabilizacion', 'saldo', 'por_pagar', 'trans_id'])
+        ->and($required(Part::PurchaseOrders))->toBe([
+            'doc_entry', 'numero_documento', 'fecha', 'codigo_proveedor', 'estado', 'cancelada', 'actualizado_en_sap',
+        ]);
 
     foreach (Part::cases() as $part) {
         foreach ($part->key() as $key) {
@@ -377,10 +395,27 @@ it('types the CUENTAS_POR_PAGAR columns as contract section 14.2 says', function
         ->and(array_filter(Part::AccountsPayable->columns(), fn (Column $column): bool => $column->min !== null || $column->omittable))->toBe([]);
 });
 
-it('lets only saldos_favor arrive empty in a full part', function () {
+it('lets only saldos_favor and ordenes_compra arrive empty in a full part', function () {
     $mayBeEmpty = array_values(array_filter(Part::cases(), fn (Part $part): bool => $part->mayArriveEmpty()));
 
-    expect($mayBeEmpty)->toBe([Part::SupplierCredits]);
+    expect($mayBeEmpty)->toBe([Part::SupplierCredits, Part::PurchaseOrders]);
+});
+
+it('types the ordenes_compra columns as contract section 16.3 says', function () {
+    $columns = Part::PurchaseOrders->columns();
+
+    expect(array_map(fn (Column $column): ColumnType => $column->type, $columns))->toBe([
+        'doc_entry' => ColumnType::Integer, 'numero_documento' => ColumnType::Integer, 'fecha' => ColumnType::Date,
+        'codigo_proveedor' => ColumnType::Text, 'estado' => ColumnType::Text, 'cancelada' => ColumnType::Boolean,
+        'referencia_app' => ColumnType::Text, 'actualizado_en_sap' => ColumnType::DateTime,
+    ])
+        ->and($columns['codigo_proveedor']->length)->toBe(50)
+        ->and($columns['referencia_app']->length)->toBe(50)
+        ->and($columns['estado']->values)->toBe(['abierto', 'cerrado'])
+        ->and(Part::PurchaseOrders->dataset())->toBe(Dataset::Compras)
+        // A row older than ventana_desde may come by its UpdateDate: no window refuses it.
+        ->and(Part::PurchaseOrders->windowColumn())->toBeNull()
+        ->and(array_filter($columns, fn (Column $column): bool => $column->min !== null || $column->omittable))->toBe([]);
 });
 
 it('accepts only the five cost concepts of the contract, written exactly', function () {

@@ -16,6 +16,7 @@ return [
         'PEDIDOS' => 'Pedidos',
         'PRODUCCION' => 'Producción',
         'CUENTAS_POR_PAGAR' => 'Cuentas por pagar',
+        'COMPRAS' => 'Compras',
     ],
 
     'partes' => [
@@ -45,6 +46,7 @@ return [
         'produccion_despiece' => 'Despiece',
         'produccion_rutas' => 'Rutas',
         'produccion_costeo_teorico' => 'Costeo teórico',
+        'ordenes_compra' => 'Órdenes de compra',
     ],
 
     // What a request asks for (RequestScope); the parts it brings go in parentheses.

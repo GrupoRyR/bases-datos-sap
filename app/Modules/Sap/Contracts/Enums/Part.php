@@ -40,6 +40,8 @@ enum Part: string
     case StandardCosts = 'produccion_costeo_teorico';
     case AccountsPayable = 'cuentas_por_pagar';
     case SupplierCredits = 'saldos_favor';
+    // COMPRAS (contract section 16.3).
+    case PurchaseOrders = 'ordenes_compra';
 
     /**
      * The parts of a dataset, in contract order.
@@ -60,6 +62,7 @@ enum Part: string
             self::ProductionFinished, self::PlantLoad, self::ProductionCosts,
             self::BillOfMaterials, self::Routings, self::StandardCosts => Dataset::Produccion,
             self::AccountsPayable, self::SupplierCredits => Dataset::CuentasPorPagar,
+            self::PurchaseOrders => Dataset::Compras,
             default => Dataset::Maestros,
         };
     }
@@ -86,7 +89,8 @@ enum Part: string
      * have one; plant reports and cost facts repeat legitimately, and the bill
      * of materials and routings wait for SAP to confirm theirs (section 12.2).
      * A CUENTAS_POR_PAGAR row is a journal line: its entry and line
-     * (section 14.2), unique per company and part.
+     * (section 14.2), unique per company and part. A purchase order is its
+     * header's doc_entry (section 16.3).
      *
      * @return list<string>
      */
@@ -102,6 +106,7 @@ enum Part: string
             self::StandardCosts => ['codigo_articulo'],
             self::PlantLoad, self::ProductionCosts, self::BillOfMaterials, self::Routings => [],
             self::AccountsPayable, self::SupplierCredits => ['trans_id', 'no_plazo'],
+            self::PurchaseOrders => ['doc_entry'],
             default => ['codigo'],
         };
     }
@@ -126,11 +131,12 @@ enum Part: string
      * section 4.3): an empty read of SAP never empties a table, except
      * saldos_favor, which is legitimately empty when no supplier has a
      * balance in the company's favour (section 14.3). It then empties that
-     * part of the company.
+     * part of the company. ordenes_compra may too: a window without new or
+     * changed orders is possible, and its close changes nothing (section 16.3).
      */
     public function mayArriveEmpty(): bool
     {
-        return $this === self::SupplierCredits;
+        return in_array($this, [self::SupplierCredits, self::PurchaseOrders], true);
     }
 
     /**
@@ -146,9 +152,11 @@ enum Part: string
     /**
      * Whether the part carries actualizado_en_sap, so a request can bring
      * only what changed since the newest one in MySQL (contract section 5.1).
+     * Only MAESTROS comes in changes: ordenes_compra carries the time too,
+     * but always comes in mode todo inside its window (section 16.3).
      */
     public function tracksSapUpdates(): bool
     {
-        return isset($this->columns()['actualizado_en_sap']);
+        return $this->dataset() === Dataset::Maestros && isset($this->columns()['actualizado_en_sap']);
     }
 }
