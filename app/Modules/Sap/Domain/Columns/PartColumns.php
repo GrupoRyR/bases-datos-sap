@@ -6,7 +6,7 @@ use App\Modules\Sap\Contracts\Enums\Part;
 
 /**
  * The columns of each part, exactly as docs/contrato-robot.md lists them
- * (sections 5.2, 6, 10, 11.2, 12.2 and 14.2), with the SAP source in the comments. Changing this
+ * (sections 5.2, 6, 10, 11.2, 12.2, 14.2, 16.1 and 16.3), with the SAP source in the comments. Changing this
  * list changes the contract: the user approves it first.
  */
 final class PartColumns
@@ -77,7 +77,16 @@ final class PartColumns
     private static function build(Part $part): array
     {
         $columns = match ($part) {
-            Part::Customers, Part::Suppliers => self::businessPartners(),
+            Part::Customers => self::businessPartners(),
+            Part::Suppliers => [
+                ...self::businessPartners(),
+                // Section 16.2, after tipo_documento and only for suppliers. Both
+                // omittable until the robot sends them (section 4.2).
+                Column::boolean('bloqueado', omittable: true),      // frozenFor = Y; activo does not change
+                // E_MailL of the default contact (OCPR with Name = CntctPrsn), as SAP
+                // has it: never split nor validated, so it may hold several addresses.
+                Column::text('correo_contacto', omittable: true),
+            ],
             Part::Addresses => [
                 Column::text('codigo_socio', 50, required: true),   // CRD1.CardCode
                 Column::text('tipo', 1, required: true),            // AdresType: B billing, S shipping
@@ -149,10 +158,46 @@ final class PartColumns
                 Column::text('nombre', required: true),             // Name
                 Column::boolean('activo', required: true),
             ],
+            // The Compras catalogs (section 16.1): never balances nor movements of OACT.
+            Part::LedgerAccounts => [
+                Column::text('codigo', 50, required: true),         // OACT.AcctCode
+                Column::text('nombre', required: true),             // AcctName
+                Column::text('codigo_formato'),                     // FormatCode
+                Column::boolean('imputable', required: true),       // Postable = Y: a detail account, not a title
+                Column::integer('nivel'),                           // Levels
+                Column::text('cuenta_padre', 50),                   // FatherNum: the parent's AcctCode, null on level 1
+                Column::boolean('activo', required: true),          // Frozen = N
+            ],
+            Part::CostCenters => [
+                Column::text('codigo', 50, required: true),         // OPRC.PrcCode
+                Column::text('nombre', required: true),             // PrcName
+                Column::integer('dimension'),                       // DimCode
+                Column::date('valido_desde'),                       // ValidFrom
+                Column::date('valido_hasta'),                       // ValidTo
+                Column::boolean('activo', required: true),          // Active = Y
+            ],
+            Part::UnitsOfMeasure => [
+                Column::text('codigo', 50, required: true),         // OUOM.UomCode
+                Column::text('nombre', required: true),             // UomName
+                Column::integer('numero_interno', required: true),  // UomEntry: what OITM and document lines use
+                Column::boolean('activo', required: true),          // Locked = N
+            ],
             Part::Receivables => self::receivables(),
             Part::Sales => self::sales(),
             Part::Orders => self::orders(),
             Part::AccountsPayable, Part::SupplierCredits => self::payables(),
+            // Only the header of OPOR (section 16.3).
+            Part::PurchaseOrders => [
+                Column::integer('doc_entry', required: true),                                // DocEntry
+                Column::integer('numero_documento', required: true),                         // DocNum
+                Column::date('fecha', required: true),                                       // DocDate
+                Column::text('codigo_proveedor', 50, required: true),                        // CardCode
+                Column::text('estado', 10, required: true, values: ['abierto', 'cerrado']), // DocStatus O or C
+                Column::boolean('cancelada', required: true),                                // CANCELED <> N
+                // The UDF with the Compras app's number; null until it exists in SAP.
+                Column::text('referencia_app', 50),
+                Column::dateTime('actualizado_en_sap', required: true),                     // UpdateDate + UpdateTS
+            ],
             Part::ProductionFinished => [
                 Column::integer('doc_entry', required: true),          // OIGN.DocEntry
                 Column::integer('numero_documento', required: true),   // OIGN.DocNum

@@ -38,8 +38,8 @@ it('labels every run type of the robot contract', function () {
 
 it('falls back to the raw value of an unknown company, dataset, part or run', function () {
     expect(Labels::company('XYZ'))->toBe('XYZ')
-        ->and(Labels::dataset('COMPRAS'))->toBe('COMPRAS')
-        ->and(Labels::part('compras'))->toBe('compras')
+        ->and(Labels::dataset('DESCONOCIDO'))->toBe('DESCONOCIDO')
+        ->and(Labels::part('desconocido'))->toBe('desconocido')
         ->and(Labels::runType('manual'))->toBe('manual')
         ->and(Labels::runState('pausada'))->toBe('pausada')
         ->and(Labels::scope('pedidos'))->toBe('pedidos')

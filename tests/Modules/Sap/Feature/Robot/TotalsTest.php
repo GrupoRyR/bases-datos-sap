@@ -67,10 +67,11 @@ function totalsPayable(string $table, string $account, string $balance, ?string 
     ]);
 }
 
-function totalsMaster(string $table, string $code, bool $active = true, string $company = 'SGX'): void
+/** @param  array<string, mixed>  $extra  Other required columns of the part. */
+function totalsMaster(string $table, string $code, bool $active = true, string $company = 'SGX', array $extra = []): void
 {
     DB::connection('maestros')->table($table)->insert([
-        'empresa' => $company, 'codigo' => $code, 'nombre' => "Fila {$code}", 'activo' => $active, 'sincronizado_en' => now(),
+        'empresa' => $company, 'codigo' => $code, 'nombre' => "Fila {$code}", 'activo' => $active, 'sincronizado_en' => now(), ...$extra,
     ]);
 }
 
@@ -177,6 +178,23 @@ it('counts the active MAESTROS rows of the company per part, every part in order
         ->and($response->getContent())->toContain('{"clave":"proveedores","filas":0,"sumas":{},"nulos":{}}');
 });
 
+it('counts the active rows of the Compras catalogs in MAESTROS, with no sums or nulls', function () {
+    totalsMaster('cuentas_contables', '11050501', extra: ['imputable' => true]);
+    totalsMaster('cuentas_contables', '1105', extra: ['imputable' => false]);
+    totalsMaster('cuentas_contables', '2205', active: false, extra: ['imputable' => true]);
+    totalsMaster('cuentas_contables', '11050501', company: 'SDC', extra: ['imputable' => true]);
+    totalsMaster('unidades_medida', 'KG', extra: ['numero_interno' => 3]);
+
+    $response = totals($this, ['conjunto' => 'MAESTROS', 'empresa' => 'SGX'])->assertOk();
+    $groups = array_column($response->json('grupos'), null, 'clave');
+
+    expect(array_slice(array_keys($groups), 12))->toBe(['cuentas_contables', 'centros_costo', 'unidades_medida'])
+        ->and(array_column($groups, 'filas', 'clave'))->toMatchArray(['cuentas_contables' => 2, 'centros_costo' => 0, 'unidades_medida' => 1])
+        ->and($response->getContent())
+        ->toContain('{"clave":"cuentas_contables","filas":2,"sumas":{},"nulos":{}}')
+        ->toContain('{"clave":"centros_costo","filas":0,"sumas":{},"nulos":{}}');
+});
+
 it('groups CUENTAS_POR_PAGAR by part and account, cxp before sf, accounts ascending', function () {
     totalsPayable('cuentas_por_pagar', '22100505', '-500.25');
     totalsPayable('cuentas_por_pagar', '22050505', '-1000.10', null);
@@ -234,7 +252,8 @@ it('refuses what the contract does not allow with 422', function (array $body, s
         ->assertJsonPath('message', 'La consulta no cumple el contrato.')
         ->assertJsonStructure(['errors' => [$field]]);
 })->with([
-    'unknown dataset' => [['conjunto' => 'COMPRAS', 'empresa' => 'SGX'], 'conjunto'],
+    'unknown dataset' => [['conjunto' => 'INVENTARIO', 'empresa' => 'SGX'], 'conjunto'],
+    'COMPRAS' => [['conjunto' => 'COMPRAS', 'empresa' => 'SGX'], 'conjunto'],
     'no dataset' => [['empresa' => 'SGX'], 'conjunto'],
     'PEDIDOS' => [['conjunto' => 'PEDIDOS', 'empresa' => 'SGX'], 'conjunto'],
     'PRODUCCION' => [['conjunto' => 'PRODUCCION', 'empresa' => 'SGX'], 'conjunto'],

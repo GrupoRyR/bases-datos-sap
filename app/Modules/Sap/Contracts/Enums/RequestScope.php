@@ -5,7 +5,7 @@ namespace App\Modules\Sap\Contracts\Enums;
 /**
  * The part of MAESTROS a request can ask for (docs/contrato-robot.md,
  * section 7.1). A request without scope asks for the whole dataset; CARTERA,
- * VENTAS, PEDIDOS, PRODUCCION and CUENTAS_POR_PAGAR are always asked whole.
+ * VENTAS, PEDIDOS, PRODUCCION, CUENTAS_POR_PAGAR and COMPRAS are always asked whole.
  */
 enum RequestScope: string
 {
@@ -47,7 +47,10 @@ enum RequestScope: string
             self::Items => [Part::Items, Part::ItemGroups, Part::Brands],
             self::Prices => [Part::Prices],
             self::SalesPeople => [Part::SalesPeople],
-            self::Catalogs => [Part::CustomerGroups, Part::PaymentTerms, Part::Municipalities],
+            self::Catalogs => [
+                Part::CustomerGroups, Part::PaymentTerms, Part::Municipalities,
+                Part::LedgerAccounts, Part::CostCenters, Part::UnitsOfMeasure,
+            ],
         };
     }
 }

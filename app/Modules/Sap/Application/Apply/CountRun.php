@@ -88,12 +88,14 @@ final class CountRun
      * rows count, but a part with a window (VENTAS and the PRODUCCION
      * movement) counts the rows of the run's window, up to the end of a
      * historical range, which is what the SAP count covers (contract
-     * sections 10.2, 10.4 and 12.3).
+     * sections 10.2, 10.4 and 12.3). COMPRAS never deletes, so it counts the
+     * rows this close wrote (section 16.3).
      */
     private function activeRows(Run $run, Part $part): int
     {
         return DB::connection($part->dataset()->connection())->table($part->table())
             ->where('empresa', $run->empresa->value)
+            ->when($part->dataset() === Dataset::Compras, fn ($query) => $query->where('corrida_id', $run->id))
             ->when($part->dataset() === Dataset::Maestros, fn ($query) => $query->where('activo', true))
             ->when($part->windowColumn() !== null, fn ($query) => $query->where((string) $part->windowColumn(), '>=', $run->ventana_desde?->toDateString()))
             ->when($part->windowColumn() !== null && $run->ventana_hasta !== null, fn ($query) => $query->where((string) $part->windowColumn(), '<=', $run->ventana_hasta?->toDateString()))

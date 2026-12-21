@@ -45,8 +45,12 @@ function allMaestrosInFull(): array
     return array_fill_keys([
         'clientes', 'proveedores', 'direcciones', 'contactos', 'articulos', 'grupos_articulos', 'marcas',
         'precios', 'vendedores', 'grupos_clientes', 'condiciones_pago', 'municipios',
+        'cuentas_contables', 'centros_costo', 'unidades_medida',
     ], 'todo');
 }
+
+/** The Compras catalogs a full MAESTROS run may still leave out while the robot catches up (contract sections 4.1 and 16). */
+const COMPRAS_CATALOG_PARTS = ['cuentas_contables', 'centros_costo', 'unidades_medida'];
 
 it('opens a run and answers when it closes for lack of batches', function () {
     $response = RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun())->assertCreated();
@@ -82,8 +86,34 @@ it('lets Derivados leave the prices out of its full run, since it has no public 
         'empresa' => 'SDC', 'tipo' => 'completa', 'partes' => Arr::except(allMaestrosInFull(), 'precios'),
     ]))->assertCreated();
 
-    expect(Run::sole()->partes)->not->toHaveKey('precios')->toHaveCount(11);
+    expect(Run::sole()->partes)->not->toHaveKey('precios')->toHaveCount(14);
 });
+
+it('lets the full MAESTROS run of either company leave out the Compras catalogs while the robot catches up', function (string $company, array $without) {
+    RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun([
+        'empresa' => $company, 'tipo' => 'completa', 'partes' => Arr::except(allMaestrosInFull(), $without),
+    ]))->assertCreated();
+
+    expect(array_keys(Run::sole()->partes))->toEqualCanonicalizing(array_keys(Arr::except(allMaestrosInFull(), $without)));
+})->with([
+    'Segurex without the three' => ['SGX', COMPRAS_CATALOG_PARTS],
+    'Derivados without the three' => ['SDC', COMPRAS_CATALOG_PARTS],
+    'Derivados without the three and the prices' => ['SDC', [...COMPRAS_CATALOG_PARTS, 'precios']],
+    'Segurex without one of them' => ['SGX', ['centros_costo']],
+]);
+
+it('opens the full MAESTROS run that already brings the Compras catalogs', function () {
+    RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun(['tipo' => 'completa', 'partes' => allMaestrosInFull()]))
+        ->assertCreated();
+
+    expect(Run::sole()->partes)->toHaveCount(15)->toMatchArray(array_fill_keys(COMPRAS_CATALOG_PARTS, 'todo'));
+});
+
+it('refuses the Compras catalogs in changes, since they always come whole', function (string $part) {
+    RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun(['partes' => [$part => 'cambios']]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrorFor("partes.{$part}");
+})->with(COMPRAS_CATALOG_PARTS);
 
 /** @return array<string, string> The parts a whole MAESTROS request of Derivados brings when it has no prices. */
 function maestrosWithoutPrices(): array
@@ -122,6 +152,30 @@ it('still needs the prices in the run for a request of just the prices of Deriva
     ]))->assertCreated();
 });
 
+it('serves a whole MAESTROS request without the Compras catalogs while the robot catches up', function () {
+    $request = takeMaestrosRequest($this, Company::Sgx, null);
+    $parts = ['clientes' => 'cambios', 'proveedores' => 'cambios', 'direcciones' => 'cambios', 'contactos' => 'cambios', 'articulos' => 'cambios']
+        + Arr::except(allMaestrosInFull(), ['clientes', 'proveedores', 'direcciones', 'contactos', 'articulos', ...COMPRAS_CATALOG_PARTS]);
+
+    RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun(['partes' => $parts, 'solicitudes' => [$request]]))
+        ->assertCreated();
+
+    expect(UpdateRequest::find($request)->run_id)->toBe(Run::sole()->id);
+});
+
+it('needs the six catalogs in the run for a request of the catalogs', function () {
+    $request = takeMaestrosRequest($this, Company::Sgx, RequestScope::Catalogs);
+    $catalogs = array_fill_keys(['grupos_clientes', 'condiciones_pago', 'municipios'], 'todo');
+
+    RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun(['partes' => $catalogs, 'solicitudes' => [$request]]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrorFor('solicitudes');
+
+    RobotClient::post($this, '/api/robot/v1/corridas', maestrosRequestRun([
+        'partes' => $catalogs + array_fill_keys(COMPRAS_CATALOG_PARTS, 'todo'), 'solicitudes' => [$request],
+    ]))->assertCreated();
+});
+
 it('still needs the prices in the run for a whole MAESTROS request of Segurex', function () {
     $request = takeMaestrosRequest($this, Company::Sgx, null);
 
@@ -137,7 +191,7 @@ it('rejects what the contract does not allow with 422', function (array $overrid
 
     expect(Run::count())->toBe(0);
 })->with([
-    'unknown dataset' => [['conjunto' => 'COMPRAS'], 'conjunto'],
+    'unknown dataset' => [['conjunto' => 'INVENTARIO'], 'conjunto'],
     'unknown company' => [['empresa' => 'XYZ'], 'empresa'],
     'unknown type' => [['tipo' => 'parcial'], 'tipo'],
     'archive-only table' => [['partes' => ['auditoria' => 'todo']], 'partes.auditoria'],

@@ -127,11 +127,12 @@ it('tells when each part of a dataset was last applied', function () {
         ->and($response->json('partes.clientes.actualizado_en'))->toBe('2026-10-26T09:30:00-05:00')
         ->and($response->json('partes.direcciones.actualizado_en'))->toBe('2026-10-26T08:00:00-05:00')
         ->and($response->json('partes.articulos.actualizado_en'))->toBeNull()
-        ->and($response->json('partes'))->toHaveCount(12);
+        ->and($response->json('partes.cuentas_contables.actualizado_en'))->toBeNull()
+        ->and($response->json('partes'))->toHaveCount(15);
 });
 
 it('validates the status query', function () {
-    $this->getJson('/api/v1/estado?empresa=SGX&conjunto=COMPRAS', bearer($this->key))
+    $this->getJson('/api/v1/estado?empresa=SGX&conjunto=INVENTARIO', bearer($this->key))
         ->assertUnprocessable()
         ->assertJsonValidationErrorFor('conjunto');
 });

@@ -16,6 +16,7 @@ return [
         'PEDIDOS' => 'Pedidos',
         'PRODUCCION' => 'Producción',
         'CUENTAS_POR_PAGAR' => 'Cuentas por pagar',
+        'COMPRAS' => 'Compras',
     ],
 
     'partes' => [
@@ -31,6 +32,9 @@ return [
         'grupos_clientes' => 'Grupos de clientes',
         'condiciones_pago' => 'Condiciones de pago',
         'municipios' => 'Municipios',
+        'cuentas_contables' => 'Cuentas contables',
+        'centros_costo' => 'Centros de costo',
+        'unidades_medida' => 'Unidades de medida',
         'cartera' => 'Cartera',
         'cuentas_por_pagar' => 'Cuentas por pagar',
         'saldos_favor' => 'Saldos a favor',
@@ -42,6 +46,7 @@ return [
         'produccion_despiece' => 'Despiece',
         'produccion_rutas' => 'Rutas',
         'produccion_costeo_teorico' => 'Costeo teórico',
+        'ordenes_compra' => 'Órdenes de compra',
     ],
 
     // What a request asks for (RequestScope); the parts it brings go in parentheses.
@@ -51,7 +56,7 @@ return [
         'articulos' => 'Artículos (con grupos y marcas)',
         'precios' => 'Precios',
         'vendedores' => 'Vendedores',
-        'catalogos' => 'Catálogos (grupos de clientes, condiciones de pago y municipios)',
+        'catalogos' => 'Catálogos (grupos de clientes, condiciones de pago, municipios, cuentas contables, centros de costo y unidades de medida)',
     ],
 
     'estados_solicitud' => [

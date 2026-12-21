@@ -164,7 +164,7 @@ it('only lets the transition columns be left out', function () {
 
     expect(array_filter($omittable))->toBe([
         'clientes' => ['contacto_principal', 'tipo_documento'],
-        'proveedores' => ['contacto_principal', 'tipo_documento'],
+        'proveedores' => ['contacto_principal', 'tipo_documento', 'bloqueado', 'correo_contacto'],
         'contactos' => ['telefono_2'],
         'ventas' => ['ganancia_bruta', 'kilos', 'codigo_envio', 'familia_gsp', 'entrega', 'unidad_medida'],
     ]);
@@ -195,7 +195,31 @@ it('lets a partner header leave out contacto_principal or tipo_documento and a c
     'contactos' => [Part::Contacts, 'telefono_2'],
     'clientes tipo_documento' => [Part::Customers, 'tipo_documento'],
     'proveedores tipo_documento' => [Part::Suppliers, 'tipo_documento'],
+    'proveedores correo_contacto' => [Part::Suppliers, 'correo_contacto'],
 ]);
+
+it('lets a supplier header leave out bloqueado, which then reads as null', function () {
+    $body = RobotClient::batch(1, Part::Suppliers, [RobotClient::row(Part::Suppliers, ['bloqueado' => true])]);
+    $position = array_search('bloqueado', $body['columns'], true);
+    $values = $body['rows'][0];
+    unset($values[$position]);
+
+    $without = BatchRows::check(Part::Suppliers, array_values(array_diff($body['columns'], ['bloqueado'])), [array_values($values)]);
+    $with = BatchRows::check(Part::Suppliers, $body['columns'], $body['rows']);
+
+    expect($without['errors'])->toBe([])
+        ->and(array_combine(array_keys(Part::Suppliers->columns()), $without['rows'][0])['bloqueado'])->toBeNull()
+        ->and($with['errors'])->toBe([])
+        ->and(array_combine(array_keys(Part::Suppliers->columns()), $with['rows'][0])['bloqueado'])->toBeTrue();
+});
+
+it('refuses bloqueado and correo_contacto in a customer header, since only suppliers carry them', function (string $column) {
+    $body = RobotClient::batch(1, Part::Customers, [RobotClient::row(Part::Customers)]);
+
+    $result = BatchRows::check(Part::Customers, [...$body['columns'], $column], [[...$body['rows'][0], null]]);
+
+    expect($result['errors'])->not->toBe([]);
+})->with(['bloqueado', 'correo_contacto']);
 
 it('cuts the document type of a partner to 50 characters, as OCRD.U_HBT_TipDoc', function (Part $part) {
     $body = RobotClient::batch(1, $part, [RobotClient::row($part, ['tipo_documento' => str_repeat('C', 51)])]);

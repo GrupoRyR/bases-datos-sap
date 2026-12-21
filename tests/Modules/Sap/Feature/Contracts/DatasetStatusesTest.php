@@ -32,9 +32,10 @@ it('lists every company and dataset in enum order, PRODUCCION only for SGX', fun
 
     expect(array_map(fn (DatasetStatusData $status): string => $status->company->value.' '.$status->dataset->value, $statuses))
         ->toBe([
-            'SGX MAESTROS', 'SGX CARTERA', 'SGX VENTAS', 'SGX PEDIDOS', 'SGX PRODUCCION', 'SGX CUENTAS_POR_PAGAR',
-            'SDC MAESTROS', 'SDC CARTERA', 'SDC VENTAS', 'SDC PEDIDOS', 'SDC CUENTAS_POR_PAGAR',
+            'SGX MAESTROS', 'SGX CARTERA', 'SGX VENTAS', 'SGX PEDIDOS', 'SGX PRODUCCION', 'SGX CUENTAS_POR_PAGAR', 'SGX COMPRAS',
+            'SDC MAESTROS', 'SDC CARTERA', 'SDC VENTAS', 'SDC PEDIDOS', 'SDC CUENTAS_POR_PAGAR', 'SDC COMPRAS',
         ])
+        ->and($statuses[6]->rows)->toBe(['ordenes_compra' => 0])
         ->and($statuses[0]->lastAppliedAt)->toBeNull()
         ->and($statuses[0]->lastRun)->toBeNull()
         ->and($statuses[0]->rows)->toHaveCount(count(Part::forDataset(Dataset::Maestros)))
@@ -117,6 +118,12 @@ it('counts the active master rows and every receivable, sales and order line of 
         'empresa' => 'SDC', 'codigo_sn' => 'PN1', 'cuenta' => '22050550', 'no_plazo' => $line, 'trans_id' => 77,
         'fecha_contabilizacion' => '2026-10-20', 'saldo' => '5.00', 'por_pagar' => '-5.00', 'sincronizado_en' => $synced,
     ], [0, 1]));
+    // Purchase orders have no flag either: every order of the company counts.
+    DB::connection('maestros')->table('ordenes_compra')->insert(array_map(fn (int $entry): array => [
+        'empresa' => 'SDC', 'doc_entry' => $entry, 'numero_documento' => $entry, 'fecha' => '2026-10-20',
+        'codigo_proveedor' => 'PN1', 'estado' => 'cerrado', 'cancelada' => $entry === 2,
+        'actualizado_en_sap' => '2026-10-21 08:00:00', 'sincronizado_en' => $synced,
+    ], [1, 2]));
 
     $statuses = app(DatasetStatuses::class)->all();
 
@@ -127,9 +134,11 @@ it('counts the active master rows and every receivable, sales and order line of 
         ->and($statuses[3]->rows)->toBe(['pedidos' => 3])
         ->and($statuses[4]->rows['produccion_despiece'])->toBe(0)
         ->and($statuses[5]->rows)->toBe(['cuentas_por_pagar' => 0, 'saldos_favor' => 0])
-        ->and($statuses[6]->rows['clientes'])->toBe(1)
-        ->and($statuses[7]->rows)->toBe(['cartera' => 0])
-        ->and($statuses[8]->rows)->toBe(['ventas' => 2])
-        ->and($statuses[9]->rows)->toBe(['pedidos' => 0])
-        ->and($statuses[10]->rows)->toBe(['cuentas_por_pagar' => 0, 'saldos_favor' => 2]);
+        ->and($statuses[6]->rows)->toBe(['ordenes_compra' => 0])
+        ->and($statuses[7]->rows['clientes'])->toBe(1)
+        ->and($statuses[8]->rows)->toBe(['cartera' => 0])
+        ->and($statuses[9]->rows)->toBe(['ventas' => 2])
+        ->and($statuses[10]->rows)->toBe(['pedidos' => 0])
+        ->and($statuses[11]->rows)->toBe(['cuentas_por_pagar' => 0, 'saldos_favor' => 2])
+        ->and($statuses[12]->rows)->toBe(['ordenes_compra' => 2]);
 });

@@ -4,6 +4,7 @@ namespace App\Modules\Sap\Application\Runs;
 
 use App\Modules\Sap\Application\Apply\ApplyCartera;
 use App\Modules\Sap\Application\Apply\ApplyComplemento;
+use App\Modules\Sap\Application\Apply\ApplyCompras;
 use App\Modules\Sap\Application\Apply\ApplyCuentasPorPagar;
 use App\Modules\Sap\Application\Apply\ApplyMaestros;
 use App\Modules\Sap\Application\Apply\ApplyPedidos;
@@ -39,6 +40,7 @@ final class CloseRun
         private readonly ApplyProduccion $produccion,
         private readonly ApplyComplemento $complemento,
         private readonly ApplyCuentasPorPagar $payables,
+        private readonly ApplyCompras $compras,
         private readonly CountRun $counts,
     ) {}
 
@@ -97,6 +99,7 @@ final class CloseRun
                 Dataset::Pedidos => $this->pedidos->apply($run, $appliedAt),
                 Dataset::Produccion => $this->produccion->apply($run, $appliedAt),
                 Dataset::CuentasPorPagar => $this->payables->apply($run, $appliedAt),
+                Dataset::Compras => $this->compras->apply($run, $appliedAt),
             });
 
             $run->finish(RunState::Closed, null, [
@@ -263,7 +266,7 @@ final class CloseRun
     /**
      * An empty read of SAP never empties a table: a part in "todo" with no
      * rows fails the run (422) and the previous data stays. Only a part that
-     * may legitimately be empty (Part::mayArriveEmpty(), saldos_favor) is
+     * may legitimately be empty (Part::mayArriveEmpty(): saldos_favor and ordenes_compra) is
      * applied with no rows.
      *
      * @param  list<string>  $empty

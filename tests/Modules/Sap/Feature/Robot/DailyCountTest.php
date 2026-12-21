@@ -57,7 +57,7 @@ it('compares SAP, received and active MySQL rows per part and answers it', funct
     $response = closeFullMaestros($this);
 
     expect($response['conteo']['clientes'])->toBe(['sap' => 2, 'recibidas' => 2, 'activas_recibidas' => 2, 'activas_mysql' => 2, 'cuadra' => true])
-        ->and($response['conteo'])->toHaveCount(12)
+        ->and($response['conteo'])->toHaveCount(15)
         ->and(collect($response['conteo'])->every(fn (array $count): bool => $count['cuadra']))->toBeTrue();
 });
 
@@ -113,7 +113,7 @@ it('keeps the result of the day for the panel, one row per company and part', fu
 
     $brands = DB::table('daily_counts')->where('parte', 'marcas')->sole();
 
-    expect(DB::table('daily_counts')->count())->toBe(12)
+    expect(DB::table('daily_counts')->count())->toBe(15)
         ->and($brands->fecha)->toStartWith('2026-10-27')
         ->and($brands->empresa)->toBe('SGX')
         ->and($brands->conjunto)->toBe('MAESTROS')
@@ -126,7 +126,7 @@ it('replaces the result of the day when the full run runs again', function () {
     $this->travel(1)->hours();
     closeFullMaestros($this);
 
-    expect(DB::table('daily_counts')->count())->toBe(12)
+    expect(DB::table('daily_counts')->count())->toBe(15)
         ->and((bool) DB::table('daily_counts')->where('parte', 'marcas')->value('cuadra'))->toBeTrue();
 });
 
