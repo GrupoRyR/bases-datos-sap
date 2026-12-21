@@ -1090,7 +1090,7 @@ Es un cambio menor y compatible, con la excepción de transición de §4.2: se d
 - Como los demás catálogos: nunca se borran filas; las que dejan de llegar en una corrida con la parte quedan con `activo = false`.
 - **Totales (§13.2).** Una clave por parte con `filas` = las de `activo = true`, sin sumas ni nulos. Mientras el robot no las calcule, la comparación nocturna de MAESTROS marca esas tres claves como diferencia: es esperado durante la transición y se acaba con el despliegue del robot.
 - Vistas `v_cuentas_contables`, `v_centros_costo` y `v_unidades_medida`: `empresa`, las columnas de §5.2 en ese orden y `sincronizado_en`.
-- **Llave de `unidades_medida`: `numero_interno`** (`UomEntry`), no `codigo`. En SAP `UomCode` distingue mayúsculas y minúsculas, y en SDC hay códigos que solo difieren en eso; la llave única de MySQL (collation `_ci`) los juntaría. Por eso `codigo` no es único en `v_unidades_medida`: quien lea la vista identifica la unidad por `empresa` y `numero_interno`.
+- **Llave de `unidades_medida`: `numero_interno`** (`UomEntry`), no `codigo`. En SAP `UomCode` distingue mayúsculas y minúsculas, y en SDC hay códigos que solo difieren en eso; el robot compara las llaves sin distinguirlas y rechazaba la parte. `UomEntry` es la llave de SAP y la que usan `OITM` y las líneas. Por eso `codigo` no es único en `v_unidades_medida`: quien lea la vista identifica la unidad por `empresa` y `numero_interno`.
 - Validado con `--catalogo` y `--diagnostico` el 2026-12-21: las columnas existen con esos nombres en las dos empresas y las tres consultas corren.
 
 ### 16.2 Proveedores: `bloqueado` y `correo_contacto`
