@@ -252,7 +252,8 @@ it('refuses what the contract does not allow with 422', function (array $body, s
         ->assertJsonPath('message', 'La consulta no cumple el contrato.')
         ->assertJsonStructure(['errors' => [$field]]);
 })->with([
-    'unknown dataset' => [['conjunto' => 'COMPRAS', 'empresa' => 'SGX'], 'conjunto'],
+    'unknown dataset' => [['conjunto' => 'INVENTARIO', 'empresa' => 'SGX'], 'conjunto'],
+    'COMPRAS' => [['conjunto' => 'COMPRAS', 'empresa' => 'SGX'], 'conjunto'],
     'no dataset' => [['empresa' => 'SGX'], 'conjunto'],
     'PEDIDOS' => [['conjunto' => 'PEDIDOS', 'empresa' => 'SGX'], 'conjunto'],
     'PRODUCCION' => [['conjunto' => 'PRODUCCION', 'empresa' => 'SGX'], 'conjunto'],

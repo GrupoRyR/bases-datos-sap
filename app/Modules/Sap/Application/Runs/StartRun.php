@@ -29,7 +29,7 @@ final class StartRun
     /** The earliest VENTAS window start accepted, in days before today (the formula reaches 37). */
     private const WINDOW_MAX_DAYS = 40;
 
-    /** The earliest PRODUCCION window start, so the initial load can reach back months (contract section 12.3). */
+    /** The earliest PRODUCCION and COMPRAS window start, so the initial load can reach back months (contract sections 12.3 and 16.3). */
     private const PRODUCTION_WINDOW_FROM = '2026-01-01';
 
     /** The first month a historical or complemento VENTAS run may load, the agreed start of the load (contract sections 10.4 and 10.5). */
@@ -50,7 +50,7 @@ final class StartRun
         $type = RunType::tryFrom(is_string($input['tipo'] ?? null) ? $input['tipo'] : '');
 
         if ($dataset === null) {
-            $this->fail('conjunto', 'Conjunto desconocido: solo MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION o CUENTAS_POR_PAGAR.');
+            $this->fail('conjunto', 'Conjunto desconocido: solo MAESTROS, CARTERA, VENTAS, PEDIDOS, PRODUCCION, CUENTAS_POR_PAGAR o COMPRAS.');
         }
 
         if ($company === null) {
@@ -272,19 +272,20 @@ final class StartRun
     }
 
     /**
-     * The first day of the window of VENTAS or PRODUCCION (contract sections
-     * 4.1, 10.1 and 12.3), computed by the robot in HANA, up to tomorrow,
-     * today in Bogota. VENTAS reaches back 40 days at most, so a robot error
-     * never reaches closed months; PRODUCCION, to 2026-01-01, since all of it
-     * comes again from SAP. The other datasets have no window. A historical
-     * or complemento run starts on the first day of a month instead
-     * (sections 10.4 and 10.5).
+     * The first day of the window of VENTAS, PRODUCCION or COMPRAS (contract
+     * sections 4.1, 10.1, 12.3 and 16.3), computed by the robot in HANA, up
+     * to tomorrow, today in Bogota. VENTAS reaches back 40 days at most, so a
+     * robot error never reaches closed months; PRODUCCION and COMPRAS, to
+     * 2026-01-01, since all of PRODUCCION comes again from SAP and COMPRAS
+     * only upserts. The other datasets have no window. A historical or
+     * complemento run starts on the first day of a month instead (sections
+     * 10.4 and 10.5).
      */
     private function window(mixed $date, Dataset $dataset, ?RunType $type): ?string
     {
-        if (! in_array($dataset, [Dataset::Ventas, Dataset::Produccion], true)) {
+        if (! in_array($dataset, [Dataset::Ventas, Dataset::Produccion, Dataset::Compras], true)) {
             if ($date !== null) {
-                $this->fail('ventana_desde', 'Solo VENTAS y PRODUCCION llevan ventana_desde.');
+                $this->fail('ventana_desde', 'Solo VENTAS, PRODUCCION y COMPRAS llevan ventana_desde.');
             }
 
             return null;

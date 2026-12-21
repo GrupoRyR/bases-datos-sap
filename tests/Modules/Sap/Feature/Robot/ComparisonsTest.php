@@ -164,7 +164,8 @@ it('refuses what the contract does not allow with 422 and stores nothing', funct
 
     expect(RobotComparison::count())->toBe(0);
 })->with([
-    'unknown dataset' => [['conjunto' => 'COMPRAS'], 'conjunto'],
+    'unknown dataset' => [['conjunto' => 'INVENTARIO'], 'conjunto'],
+    'COMPRAS' => [['conjunto' => 'COMPRAS'], 'conjunto'],
     'PEDIDOS' => [['conjunto' => 'PEDIDOS'], 'conjunto'],
     'PRODUCCION' => [['conjunto' => 'PRODUCCION'], 'conjunto'],
     'unknown company' => [['empresa' => 'sgx'], 'empresa'],

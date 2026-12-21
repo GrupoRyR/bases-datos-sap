@@ -6,7 +6,7 @@ use App\Modules\Sap\Contracts\Enums\Part;
 
 /**
  * The columns of each part, exactly as docs/contrato-robot.md lists them
- * (sections 5.2, 6, 10, 11.2, 12.2, 14.2 and 16.1), with the SAP source in the comments. Changing this
+ * (sections 5.2, 6, 10, 11.2, 12.2, 14.2, 16.1 and 16.3), with the SAP source in the comments. Changing this
  * list changes the contract: the user approves it first.
  */
 final class PartColumns
@@ -186,6 +186,18 @@ final class PartColumns
             Part::Sales => self::sales(),
             Part::Orders => self::orders(),
             Part::AccountsPayable, Part::SupplierCredits => self::payables(),
+            // Only the header of OPOR (section 16.3).
+            Part::PurchaseOrders => [
+                Column::integer('doc_entry', required: true),                                // DocEntry
+                Column::integer('numero_documento', required: true),                         // DocNum
+                Column::date('fecha', required: true),                                       // DocDate
+                Column::text('codigo_proveedor', 50, required: true),                        // CardCode
+                Column::text('estado', 10, required: true, values: ['abierto', 'cerrado']), // DocStatus O or C
+                Column::boolean('cancelada', required: true),                                // CANCELED <> N
+                // The UDF with the Compras app's number; null until it exists in SAP.
+                Column::text('referencia_app', 50),
+                Column::dateTime('actualizado_en_sap', required: true),                     // UpdateDate + UpdateTS
+            ],
             Part::ProductionFinished => [
                 Column::integer('doc_entry', required: true),          // OIGN.DocEntry
                 Column::integer('numero_documento', required: true),   // OIGN.DocNum

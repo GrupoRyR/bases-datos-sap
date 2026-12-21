@@ -194,6 +194,43 @@ it('rolls the Compras catalog tables and views back and brings them up again', f
     expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->toBe($before);
 });
 
+it('keeps one purchase order per company and doc_entry and lists v_ordenes_compra in contract order', function () {
+    $orders = DB::connection('maestros')->table('ordenes_compra');
+    $order = fn (string $company, int $entry): array => [...inventedRow(Part::PurchaseOrders, $company), 'doc_entry' => $entry];
+
+    $orders->insert([$order('SGX', 7001), $order('SGX', 7002), $order('SDC', 7001)]);
+
+    $row = (array) DB::connection('maestros')->table('v_ordenes_compra')->where('empresa', 'SDC')->sole();
+
+    expect(Schema::connection('maestros')->getColumnListing('v_ordenes_compra'))->toBe([
+        'empresa', 'doc_entry', 'numero_documento', 'fecha', 'codigo_proveedor', 'estado', 'cancelada', 'referencia_app',
+        'actualizado_en_sap', 'sincronizado_en',
+    ])
+        ->and($row)->not->toHaveKeys(['id', 'corrida_id', 'activo'])
+        ->and($orders->count())->toBe(3)
+        ->and(fn () => $orders->insert($order('SGX', 7002)))->toThrow(QueryException::class);
+});
+
+it('rolls the ordenes_compra table and view back and brings them up again', function () {
+    $migration = require base_path('app/Modules/Sap/database/migrations/2026_11_02_000027_create_ordenes_compra_table.php');
+    $schema = Schema::connection('maestros');
+    $names = ['ordenes_compra', 'v_ordenes_compra'];
+
+    // The first query of a test migrates the test databases (LazilyRefreshDatabase),
+    // so it runs here and not inside usingConnection.
+    $before = array_map(fn (string $name): array => $schema->getColumnListing($name), $names);
+
+    DB::usingConnection('maestros', fn () => $migration->down());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->each->toBe([])
+        ->and($schema->getColumnListing('proveedores'))->not->toBe([]);
+
+    // Leave the schema as the migrations left it: DDL commits on MySQL.
+    DB::usingConnection('maestros', fn () => $migration->up());
+
+    expect(array_map(fn (string $name): array => $schema->getColumnListing($name), $names))->toBe($before);
+});
+
 it('keeps many receivable lines of the same document, since CARTERA has no natural key', function () {
     $line = inventedRow(Part::Receivables, 'SGX', 'FV-1001');
 

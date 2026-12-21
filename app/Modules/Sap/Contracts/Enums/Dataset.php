@@ -27,6 +27,9 @@ enum Dataset: string
     /** What each company owes its suppliers and their balances in its favour, replaced whole, plus one photo per day, in cartera_sap next to CARTERA. */
     case CuentasPorPagar = 'CUENTAS_POR_PAGAR';
 
+    /** Purchase order headers, upserted by key and never deleted, in maestros_sap next to MAESTROS (contract section 16.3). */
+    case Compras = 'COMPRAS';
+
     /**
      * The database connection that holds the tables of the dataset
      * (config/database.php).
@@ -34,7 +37,7 @@ enum Dataset: string
     public function connection(): string
     {
         return match ($this) {
-            self::Maestros => 'maestros',
+            self::Maestros, self::Compras => 'maestros',
             self::Cartera, self::CuentasPorPagar => 'cartera',
             self::Ventas, self::Pedidos, self::Produccion => 'ventas',
         };
