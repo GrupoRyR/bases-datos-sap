@@ -837,7 +837,7 @@ Tipos: `total_plazos`, `no_plazo`, `dias` y `trans_id`, enteros; las `fecha_*`, 
 
 ### 14.5 Totales y comparación (§13.2)
 
-En `CUENTAS_POR_PAGAR`, sin `desde` ni `hasta`, un grupo por parte y cuenta, de menor a mayor: `clave` = `cxp-<cuenta>` o `sf-<cuenta>` (p. ej. `cxp-22050505`). `filas` son las filas de la empresa; `sumas.saldo`, la suma de `saldo` con 2 decimales; `nulos.fecha_vencimiento`, las filas con esa columna en `null`. Una cuenta sin filas no sale.
+En `CUENTAS_POR_PAGAR`, sin `desde` ni `hasta`, un grupo por parte y cuenta, de menor a mayor, cuya `clave` es `cxp-<cuenta>` o `sf-<cuenta>` (p. ej. `cxp-22050505`). `filas` son las filas de la empresa; `sumas.saldo`, la suma de `saldo` con 2 decimales; `nulos.fecha_vencimiento`, las filas con esa columna en `null`. Una cuenta sin filas no sale.
 
 ```json
 {"conjunto": "CUENTAS_POR_PAGAR", "empresa": "SDC", "grupos": [{"clave": "cxp-22050550", "filas": 210, "sumas": {"saldo": "-123456789.01"}, "nulos": {"fecha_vencimiento": 0}}]}
@@ -1088,7 +1088,7 @@ Es un cambio menor y compatible, con la excepción de transición de §4.2: se d
 - Partes de MAESTROS (§5.1 y §5.2), siempre en modo `todo`, en la nocturna y en la solicitud `MAESTROS` | `catalogos` (§7.1). Siguen además en las carpetas `CONTABILIDAD` (`OACT`, `OPRC`) e `INVENTARIO` (`OUOM`) de cada domingo (plan §5; decisión del usuario, 2026-12-21), y como toda parte de MAESTROS quedan también en el CSV de cada corrida (`MAESTROS\<EMP>\<parte>\`).
 - Solo las columnas de §5.2. Nunca saldos ni movimientos de `OACT`.
 - Como los demás catálogos: nunca se borran filas; las que dejan de llegar en una corrida con la parte quedan con `activo = false`.
-- **Totales (§13.2).** Una clave por parte con `filas` = las de `activo = true`, sin sumas ni nulos. Mientras el robot no las calcule, la comparación nocturna de MAESTROS marca esas tres claves como diferencia: es esperado durante la transición y se acaba con el despliegue del robot.
+- **Totales (§13.2).** Un total por parte: `filas` es el número de filas con `activo` en `true`, sin sumas ni nulos. Mientras el robot no las calcule, la comparación nocturna de MAESTROS marca esas tres claves como diferencia: es esperado durante la transición y se acaba con el despliegue del robot.
 - Vistas `v_cuentas_contables`, `v_centros_costo` y `v_unidades_medida`: `empresa`, las columnas de §5.2 en ese orden y `sincronizado_en`.
 - **Llave de `unidades_medida`: `numero_interno`** (`UomEntry`), no `codigo`. En SAP `UomCode` distingue mayúsculas y minúsculas, y en SDC hay códigos que solo difieren en eso; el robot compara las llaves sin distinguirlas y rechazaba la parte. `UomEntry` es la llave de SAP y la que usan `OITM` y las líneas. Por eso `codigo` no es único en `v_unidades_medida`: quien lea la vista identifica la unidad por `empresa` y `numero_interno`.
 - Validado con `--catalogo` y `--diagnostico` el 2026-12-21: las columnas existen con esos nombres en las dos empresas y las tres consultas corren.
